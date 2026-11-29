@@ -228,6 +228,12 @@ async def run_round(browser, wh, rnd, devices):
         {'orderNumber': f'DN-{tag}-DROP', 'enteredBy': 'E2E', 'customer': 'Drop Co', 'orderType': 'dropship', 'shipDate': td.isoformat()},
         {'orderNumber': f'DN-{tag}-UPS', 'enteredBy': 'E2E', 'customer': 'UPS Co', 'carrier': 'UPS Ground', 'shipDate': td.isoformat()}], {'source': 'Manual'}]})
     record(wh, rnd, 'Header shows the app version', (await A.text_content('#app-version-badge') or '').strip() == await A.evaluate('APP_VERSION'))
+    dash = await A.evaluate("""(() => { const a = document.getElementById('header-dashboard-btn'), h = document.querySelector('header');
+        if (!a) return null; const r = a.getBoundingClientRect(), hr = h.getBoundingClientRect();
+        return { href: a.href, target: a.target, right: Math.round(hr.right - r.right), top: Math.round(r.top - hr.top), vw: innerWidth }; })()""")
+    record(wh, rnd, 'Dashboard button in the top-right corner opens this warehouse\'s dashboard in a new tab',
+           bool(dash) and dash['href'].endswith(f'dashboard.html?wh={wh}') and dash['target'] == '_blank'
+           and (dash['vw'] < 1024 or (dash['right'] <= 24 and dash['top'] <= 16)), dash)
     await A.click('#header-ship-today-btn')
     shown = await wait_for(A, f"!!document.querySelector('[data-ship-order=\"DN-{tag}-ST1\"]')", 15000)
     rows = await A.evaluate("[...document.querySelectorAll('#ship-today-list [data-ship-order]')].map(e => e.dataset.shipOrder + ' ' + e.textContent.replace(/\\s+/g, ' ').trim())")
