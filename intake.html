@@ -98,6 +98,12 @@
     #orders-table .sel-col { width: 34px; text-align: center; }
     #orders-table .sel-col input { width: 17px; height: 17px; cursor: pointer; accent-color: var(--bad); }
     #orders-table tr.selected td { background: var(--bad-soft); }
+    .explain-box { margin-top: 14px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--surface-2, #f8fafc); }
+    .explain-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; background: #fff; }
+    .explain-row.ok { border-color: #86efac; background: #f0fdf4; }
+    .explain-row.no { border-color: #fca5a5; background: #fef2f2; }
+    .explain-row ul { margin: 6px 0 0 18px; }
+    .explain-row .facts { font-size: 12px; color: var(--muted, #64748b); margin-top: 4px; }
     .bulk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--line); background: #fff7ed; }
     .bulk-bar .spacer { flex: 1; }
     .bulk-bar select { max-width: 380px; }
@@ -837,6 +843,14 @@
                     </div>
                 </form>
                 <div id="wms-test-out" style="margin-top:12px"></div>
+                <div class="explain-box">
+                    <label for="wms-explain-q"><b>Why isn't an order pulled?</b> Enter a DN, pick list (SPK…) or OB number</label>
+                    <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+                        <input type="text" id="wms-explain-q" class="mono" maxlength="60" placeholder="SPK202611300121" style="flex:1;min-width:220px">
+                        <button type="button" class="btn" id="wms-explain-btn">Check</button>
+                    </div>
+                    <div id="wms-explain-out" style="margin-top:10px"></div>
+                </div>
             </div>
         </div>
         <div class="card" id="picker-names-card">
@@ -921,7 +935,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.60';
+    const APP_VERSION = '1.61';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -2980,6 +2994,41 @@
         $('wms-test-out').innerHTML = `<div class="note warn"><b>Choose the WMS warehouse (wh_no) first.</b>${warehouseLine(r)}</div>`;
         $('wms-wh-no').focus();
     };
+
+    // "Why isn't an order pulled?" — explains one DN / pick list / OB number against the pull rules (nothing is saved)
+    async function wmsExplain() {
+        const q = $('wms-explain-q').value.trim();
+        if (!q) { $('wms-explain-q').focus(); return; }
+        if (!(await wmsSave(true))) return;
+        $('wms-explain-btn').disabled = true;
+        const out = $('wms-explain-out');
+        const t0 = Date.now();
+        const tick = () => { out.innerHTML = `<div class="sub2">Reading the WMS like a pull… ${Math.round((Date.now() - t0) / 1000)} s</div>`; };
+        tick();
+        const iv = setInterval(tick, 1000);
+        let r;
+        try { r = await cloud('wmsExplain', [q], { timeout: WMS_TIMEOUT_MS }); } finally { clearInterval(iv); $('wms-explain-btn').disabled = false; }
+        if (!r.ok) { out.innerHTML = `<div class="note warn"><b>Could not check:</b> ${esc(r.error || 'No answer')}</div>`; return; }
+        const readLine = `<div class="sub2">Read ${r.read.orders} order(s) in ${r.read.pages} page(s)${r.read.tasks != null ? ` and ${r.read.tasks} picking task(s)` : ''}. Nothing was saved.</div>`;
+        if (!r.found) {
+            out.innerHTML = `<div class="explain-row no"><b>${esc(r.query)} is not in what the pull reads.</b><ul>${r.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>${readLine}`;
+            return;
+        }
+        out.innerHTML = r.rows.map(x => `<div class="explain-row ${x.wouldImport ? 'ok' : 'no'}">
+            <div><b class="mono">${esc(x.dn)}</b>${x.pickList ? ` · pick list <b class="mono">${esc(x.pickList)}</b>` : ''} → ${x.wouldImport
+                ? `<b>would be pulled as Order # <span class="mono">${esc(x.orderNumber)}</span></b>`
+                : `<b>not pulled</b> (Order # would be <span class="mono">${esc(x.orderNumber)}</span>)`}</div>
+            <div class="facts">${[x.orderNo && 'OB ' + esc(x.orderNo), x.status && 'status ' + esc(x.status), x.whNo && esc(x.whNo),
+                x.orderType && 'type ' + esc(x.orderType), (x.carrier || x.scac || x.shipMethod) && 'carrier ' + esc([x.carrier, x.scac, x.shipMethod].filter(Boolean).join(' / ')),
+                x.smallParcel ? '<b>small parcel</b> (Order # = pick list)' : 'regular (Order # = DN)',
+                x.dnsOnPickList && x.dnsOnPickList.length > 1 ? 'DNs on the pick list: ' + esc(x.dnsOnPickList.join(', ')) : '',
+                x.task === undefined ? '' : x.task ? `picking task: ${esc(x.task.picker || 'no picker yet')}${x.task.committedAt ? ' · committed ' + esc(x.task.committedAt) : ''}` : 'no picking task found'
+            ].filter(Boolean).join(' · ')}</div>
+            ${x.reasons.length ? `<ul>${x.reasons.map(y => `<li>${esc(y)}</li>`).join('')}</ul>` : ''}
+        </div>`).join('') + readLine;
+    }
+    $('wms-explain-btn').addEventListener('click', wmsExplain);
+    $('wms-explain-q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wmsExplain(); } });
 
     $('wms-test-btn').addEventListener('click', async () => {
         if (!(await wmsSave(true))) return;

@@ -720,6 +720,19 @@ async def main():
         record('WMS template: the next pull (after a reload) uses the saved matching, even with a field missing',
                again['t'] == 'ONUS custom' and again['ref'] == ['order_no'] and again['notes'] == ['outbound_note'] and again['ord'] == ['order_number'] and 'ghost_field' in again['msg'], again)
         await pg.evaluate("setWmsImportLock(false); showView('orders')")
+        # "Why isn't an order pulled?"
+        await pg.click('#tabs button[data-view="api"]'); await pg.wait_for_timeout(300)
+        await pg.fill('#wms-explain-q', 'SPK202611200082'); await pg.click('#wms-explain-btn'); await pg.wait_for_timeout(3000)
+        ex1 = await pg.text_content('#wms-explain-out') or ''
+        await pg.fill('#wms-explain-q', 'DN-CHINO-1'); await pg.press('#wms-explain-q', 'Enter'); await pg.wait_for_timeout(3000)
+        ex2 = await pg.text_content('#wms-explain-out') or ''
+        await pg.fill('#wms-explain-q', 'DN-NOT-THERE'); await pg.click('#wms-explain-btn'); await pg.wait_for_timeout(3000)
+        ex3 = await pg.text_content('#wms-explain-out') or ''
+        record('Why isn\'t it pulled: explains already-imported, other warehouse and not-in-the-WMS cases',
+               'SPK202611200082 is already in Order Intake' in ex1 and 'small parcel' in ex1
+               and 'not the chosen ONUS-ONT' in ex2 and 'is not in what the pull reads' in ex3, [ex1[:200], ex2[:200], ex3[:160]])
+        await pg.locator('#wms-pull-card').screenshot(path=f'{OUT}/wms_explain.png')
+        await pg.evaluate("showView('orders')")
         # Fill missing pickers on orders already here (DN-OLD-7 has none): list, then fill only that cell
         await pg.click('#tabs button[data-view="api"]'); await pg.wait_for_timeout(300)
         before3 = dump()['Orders']

@@ -57,10 +57,10 @@ WAREHOUSES_.TEST.pickerNamesProperty = 'PICKER_NAMES_TEST';
 const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames'],
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames'],
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -173,6 +173,7 @@ function runRequest_(req, role) {
     case 'wmsPullSaveConfig': return wmsPullSaveConfig_(args[0], args[1], args[2]);
     case 'wmsPullFetch': return wmsPullFetch_(args[0]);
     case 'wmsFillPickers': return wmsFillPickers_(args[0]);
+    case 'wmsExplain': return wmsExplain_(args[0]);
     case 'wmsLogin': return wmsLogin_(args[0], args[1]);
     case 'wmsSignOut': return wmsSignOut_();
     case 'getPickerNames': return { ok: true, names: readPickerNames_() };
@@ -1370,6 +1371,70 @@ function wmsPullParse_(resp, cfg) {
  * Reads orders from the WMS (read-only — nothing is saved here). options.test = first page only.
  * Returns flat records for the portal's import matching.
  */
+/**
+ * "Why isn't this order pulled?" — reads the WMS like a pull (nothing is saved) and explains, for an outbound DN,
+ * a pick list (SPK…) or an OB number, what the WMS sent and which rule keeps it out, or which Order # it would get.
+ */
+function wmsExplain_(query) {
+  const q = normalizeOrderNumber_(query);
+  if (!q) return { ok: false, error: 'Enter a DN, pick list (SPK…) or OB number' };
+  const cfg = readWmsPullConfig_();
+  if (!cfg.url) return { ok: false, error: 'Enter and save the WMS API address first' };
+  const p = wmsPullProps_();
+  const secret = p.props.getProperty(p.secret) || '';
+  if (!['none', 'login'].includes(cfg.auth || 'none') && !secret) return { ok: false, error: 'Enter and save the API key / password first' };
+  const dnField = cfg.orderKeyField || 'outbound_no';
+  const plField = cfg.groupField || 'pickinglist_no_byproduct';
+  const str = v => String(v == null ? '' : v).trim();
+  let got, pick = null;
+  try {
+    got = wmsPullRecords_(cfg, secret, { noSkip: true, extra: cfg.taskUrl ? [wmsTaskFirstRequest_(cfg, secret)] : [] });
+    if (cfg.taskUrl) pick = wmsAddPickers_(cfg, secret, got.records, got.extraAnswers[0]);
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+  const read = { orders: got.records.length, pages: got.pages, morePages: got.morePages,
+    limit: (Number(cfg.pageSize) || 100) * (Number(cfg.maxPages) || 10), tasks: pick ? pick.tasks : null };
+  const hits = got.records.filter(r => [r[dnField], r[plField], r.order_no].some(v => normalizeOrderNumber_(v) === q));
+  if (!hits.length) {
+    return { ok: true, query: q, found: false, read: read,
+      reasons: ['Not in the ' + read.orders + ' orders this pull reads (the newest ' + read.limit + ': Page size × Max pages)' +
+        (read.morePages ? ' — the WMS has more. Raise Max pages in More options, or the order is older than that.' : '.') +
+        ' Also check the number, and that it is an outbound order of this WMS account\'s warehouse.'] };
+  }
+  const existing = wmsExistingOrderNumbers_();
+  const skipValues = String(cfg.skipValues || '').split(',').map(v => v.trim().toUpperCase()).filter(Boolean);
+  const want = String(cfg.whNo || '').trim().toUpperCase();
+  const pickLists = {};
+  got.records.forEach(r => { const pl = wmsPickList_(r, plField); if (pl) (pickLists[pl] = pickLists[pl] || []).push(r); });
+  const rows = hits.map(r => {
+    const dn = str(r[dnField]);
+    const pl = wmsPickList_(r, plField);
+    const parcel = (plField in r) && wmsIsSmallParcel_(r);
+    const reasons = [];
+    const status = str(r[cfg.skipField || 'outbound_status']);
+    if (cfg.skipField && skipValues.indexOf(status.toUpperCase()) !== -1) reasons.push('Its ' + cfg.skipField + ' is ' + status + ' — these are left out (More options → Leave out records).');
+    if (want && 'wh_no' in r && str(r.wh_no).toUpperCase() !== want) reasons.push('Its warehouse is ' + (str(r.wh_no) || 'blank') + ', not the chosen ' + cfg.whNo + '.');
+    if (!pl) reasons.push('It has no pick list yet (' + plField + ' is ' + (str(r[plField]) || 'blank') + ') — not committed in the WMS, so not released yet.');
+    else if (pick && !r.__committed) reasons.push('No ' + (cfg.taskType || 'PICKING') + ' task with group_no ' + pl + ' was found in the ' + pick.tasks + ' picking tasks read — not committed yet, or its task has another type / warehouse.');
+    const orderNumber = parcel && pl ? pl : dn;
+    const dnsOnList = parcel && pl ? (pickLists[pl] || []).filter(x => wmsIsSmallParcel_(x)).map(x => str(x[dnField])) : [];
+    if (parcel && pl) {
+      const already = dnsOnList.filter(d => existing[normalizeOrderNumber_(d)]);
+      if (already.length) reasons.push('DN ' + already.join(', ') + ' on this pick list is already in Order Intake, so the pick list is left out (it would be entered twice). Delete that DN in Order Intake (Select → Delete) if the pick list should come in instead.');
+    }
+    if (existing[normalizeOrderNumber_(orderNumber)]) reasons.push(orderNumber + ' is already in Order Intake — a pull skips it and never changes it.');
+    return {
+      dn: dn, pickList: pl, orderNo: str(r.order_no), status: status, whNo: str(r.wh_no), carrier: str(r.carrier_name),
+      scac: str(r.scac), shipMethod: str(r.ship_method), orderType: str(r.outbound_type),
+      smallParcel: parcel, orderNumber: orderNumber, dnsOnPickList: dnsOnList,
+      task: pick ? (r.__committed ? { picker: str(r.picker_account || r.picker_name), committedAt: str(r.committed_at), exception: str(r.picker_exception) } : null) : undefined,
+      reasons: reasons, wouldImport: !reasons.length
+    };
+  });
+  return { ok: true, query: q, found: true, read: read, rows: rows };
+}
+
 function wmsPullFetch_(options) {
   const opts = options || {};
   const cfg = readWmsPullConfig_();

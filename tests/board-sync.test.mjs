@@ -1539,3 +1539,45 @@ test('lane flash: the staging page sends a search, the dashboard reads it with t
     assert.equal(api('flashLanes', [{ label: 'y', kind: 'weird', lanes: ['S1'] }]).ok, true);
     assert.equal(api('loadBoardState', []).flash.kind, 'search');
 });
+
+test('wmsExplain: says why a DN / pick list is not pulled, or which Order # it would get (nothing saved)', () => {
+    const outbound = [
+        { outbound_no: 'DN1', order_no: 'OB1', pickinglist_no_byproduct: 'SPK202611300121', outbound_type: 'dropship', outbound_status: 'ALLOCATED' },
+        { outbound_no: 'DN2', order_no: 'OB2', pickinglist_no_byproduct: 'SPK202611300121', outbound_type: 'dropship', outbound_status: 'ALLOCATED' },
+        { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK8', carrier_name: 'UPS', outbound_status: 'ALLOCATED' },
+        { outbound_no: 'DN9', pickinglist_no_byproduct: 'SPK9', carrier_name: 'Saia', outbound_status: 'ALLOCATED' },
+        { outbound_no: 'DN10', pickinglist_no_byproduct: 'SPK10', carrier_name: 'Saia', outbound_status: 'SHIPPED' }
+    ];
+    const tasks = [{ type: 'PICKING', group_no: 'SPK202611300121', assigned_to: 'picker4', created_at: '2026-11-30 09:00:00' },
+                   { type: 'PICKING', group_no: 'SPK9', assigned_to: 'picker1', created_at: '2026-11-30 10:00:00' },
+                   { type: 'PICKING', group_no: 'SPK10', created_at: '2026-11-29 10:00:00' }];
+    const { call, sheets } = wmsGs(onusFake(outbound, tasks));
+    call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
+    call('upsertOrders', [[{ orderNumber: 'DN2', customer: 'Acme' }], { enteredBy: 'Amy' }]);
+    const before = JSON.stringify(sheets.get('Orders').rows);
+    // Pick list blocked by a DN already in Order Intake
+    const a = call('wmsExplain', ['spk202611300121']);
+    assert.equal(a.ok, true, a.error);
+    assert.equal(a.found, true);
+    assert.equal(a.rows.length, 2);
+    assert.equal(a.rows[0].orderNumber, 'SPK202611300121');
+    assert.equal(a.rows[0].smallParcel, true);
+    assert.deepEqual(a.rows[0].dnsOnPickList, ['DN1', 'DN2']);
+    assert.equal(a.rows[0].task.picker, 'picker4');
+    assert.equal(a.rows[0].wouldImport, false);
+    assert.match(a.rows[0].reasons.join(' '), /DN2 on this pick list is already in Order Intake/);
+    // No picking task
+    assert.match(call('wmsExplain', ['DN3']).rows[0].reasons.join(' '), /No PICKING task with group_no SPK8/);
+    // Fine: would come in under its DN
+    const ok = call('wmsExplain', ['SPK9']).rows[0];
+    assert.equal(ok.wouldImport, true);
+    assert.equal(ok.orderNumber, 'DN9');
+    // Shipped: left out by the rule
+    assert.match(call('wmsExplain', ['DN10']).rows[0].reasons.join(' '), /SHIPPED/);
+    // Not sent by the WMS at all; OB number also works
+    const nf = call('wmsExplain', ['NOPE']);
+    assert.equal(nf.found, false);
+    assert.match(nf.reasons[0], /Not in the \d+ orders/);
+    assert.equal(call('wmsExplain', ['OB1']).rows[0].dn, 'DN1');
+    assert.equal(JSON.stringify(sheets.get('Orders').rows), before, 'nothing saved');
+});
