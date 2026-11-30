@@ -138,6 +138,28 @@ async def main():
                 print(f"    {'PASS' if ok2 else 'FAIL'} parcel reminder ticked: late small parcel counted on the card:", on)
                 req({'fn':'saveBoardState','args':[json.dumps(state)],'key':'ont-e2e','warehouse':'ONT'})
                 await pg.reload(); await pg.wait_for_timeout(3500)
+                # 3D: a newly staged pallet drops in (only that one), the changed card flips; the 3D switch works
+                st3=json.loads(json.dumps(state)); newp=dict(st3['pallets'][0]); newp['id']='p-new-3d'; newp['dockNumber']=''
+                st3['pallets'].append(newp)
+                req({'fn':'saveBoardState','args':[json.dumps(st3)],'key':'ont-e2e','warehouse':'ONT'})
+                await pg.evaluate('refresh()'); await pg.wait_for_timeout(300)
+                fx=await pg.evaluate("({enter:[...document.querySelectorAll('.tile.enter')].map(t=>t.dataset.pid), bump:[...document.querySelectorAll('.kpi.bump .label')].map(e=>e.textContent), fx: document.body.classList.contains('fx3d')})")
+                await pg.evaluate('refresh()'); await pg.wait_for_timeout(300)
+                again3=await pg.evaluate("document.querySelectorAll('.tile.enter').length")
+                ok4 = fx['fx'] and fx['enter']==['p-new-3d'] and 'Pallets staged' in fx['bump'] and again3==0
+                print(f"    {'PASS' if ok4 else 'FAIL'} 3D: only the new pallet drops in, its card flips, nothing replays on the next refresh:", fx, again3)
+                await pg.click('#fx-btn'); await pg.wait_for_timeout(200)
+                off=await pg.evaluate("[document.body.classList.contains('fx3d'), document.getElementById('fx-btn').textContent]")
+                await pg.reload(); await pg.wait_for_timeout(2500)
+                off2=await pg.evaluate("document.body.classList.contains('fx3d')")
+                await pg.click('#fx-btn'); await pg.wait_for_timeout(200)
+                on2=await pg.evaluate("document.body.classList.contains('fx3d')")
+                print(f"    {'PASS' if (off==[False,'3D off'] and off2 is False and on2) else 'FAIL'} 3D switch turns it off, remembers it, and back on:", off, off2, on2)
+                await pg.evaluate("toggleTheme()"); await pg.wait_for_timeout(3000)
+                await pg.screenshot(path=f'{E2E}/out/dashboard_3d_dark.png')
+                await pg.evaluate("toggleTheme()")
+                req({'fn':'saveBoardState','args':[json.dumps(state)],'key':'ont-e2e','warehouse':'ONT'})
+                await pg.evaluate('refresh()'); await pg.wait_for_timeout(800)
                 # A search on the staging page → the matching lanes flash here for ~12 s
                 req({'fn':'flashLanes','args':[{'kind':'order','label':'SO-40122','lanes':['S30','S31','S32','S54']}],'key':'ont-e2e','warehouse':'ONT'})
                 await pg.evaluate('refresh()'); await pg.wait_for_timeout(1500)
