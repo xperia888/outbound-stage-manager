@@ -533,6 +533,110 @@
     body.phone #banner { position: fixed; top: 10px; width: max-content; max-width: 92vw; font-size: 14px; }
     body.phone #signin form { width: auto; max-width: 92vw; padding: 20px; }
     body.phone .theme-btn { font-size: 12px; }
+
+    /* =====================================================================================
+       Modern 3D look (body.fx3d, on by default; the "3D" button or key 3 turns it off).
+       Depth comes from light and shadow on pallets, lanes and cards — the floor plan itself is
+       not tilted, so it stays readable from across the floor.
+       ===================================================================================== */
+    body.fx3d #stage {
+        background:
+            radial-gradient(1200px 600px at 15% -10%, rgba(14, 165, 233, 0.10), transparent 60%),
+            radial-gradient(1000px 500px at 100% 110%, rgba(245, 158, 11, 0.08), transparent 60%),
+            linear-gradient(180deg, #eef2f7, #dde4ed);
+    }
+    body.fx3d.dark #stage {
+        background:
+            radial-gradient(1200px 600px at 15% -10%, rgba(14, 165, 233, 0.16), transparent 60%),
+            radial-gradient(1000px 500px at 100% 110%, rgba(245, 158, 11, 0.10), transparent 60%),
+            linear-gradient(180deg, #0b1220, #020617);
+    }
+    /* Header: deep glass band with a slow light sweep */
+    body.fx3d header {
+        background: linear-gradient(115deg, #0b1220 0%, #13203a 45%, #0b1220 100%);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+        box-shadow: 0 10px 30px -12px rgba(2, 6, 23, 0.6);
+        position: relative; overflow: hidden;
+    }
+    body.fx3d header::after {
+        content: ""; position: absolute; inset: 0; pointer-events: none;
+        background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.06) 45%, transparent 60%);
+        transform: translateX(-100%); animation: fx-sheen 9s ease-in-out infinite;
+    }
+    @keyframes fx-sheen { 0%, 55% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+    body.fx3d header > * { position: relative; z-index: 1; }
+    /* Brand mark: a little cube that turns now and then */
+    body.fx3d .brand { perspective: 400px; }
+    body.fx3d .brand-mark {
+        background: linear-gradient(145deg, #fbbf24, #f59e0b 55%, #d97706);
+        box-shadow: 0 8px 18px -6px rgba(245, 158, 11, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -3px 0 rgba(146, 64, 14, 0.35);
+        transform-style: preserve-3d; animation: fx-turn 14s ease-in-out infinite;
+    }
+    @keyframes fx-turn { 0%, 80% { transform: rotateY(0deg); } 90% { transform: rotateY(180deg); } 100% { transform: rotateY(360deg); } }
+    /* KPI cards: frosted glass, lit from the top */
+    body.fx3d .kpis { perspective: 700px; }
+    body.fx3d .kpi {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.03));
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 10px 22px -12px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(6px);
+    }
+    body.fx3d .kpi.bump { animation: fx-flip 0.8s cubic-bezier(.2, .8, .2, 1); }
+    @keyframes fx-flip { 0% { transform: rotateX(0); } 45% { transform: rotateX(-100deg); } 100% { transform: rotateX(0); } }
+    body.fx3d #kpi-ship.todo { background-color: #f59e0b; background-image: linear-gradient(180deg, #fbbf24, #f59e0b); }
+    /* Floor panel and sections: raised cards */
+    body.fx3d .floor {
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid rgba(255, 255, 255, 0.8);
+        box-shadow: 0 24px 50px -24px rgba(15, 23, 42, 0.35), 0 2px 6px rgba(15, 23, 42, 0.06);
+        backdrop-filter: blur(4px);
+    }
+    body.fx3d.dark .floor { background: rgba(15, 23, 42, 0.72); border-color: rgba(148, 163, 184, 0.14); box-shadow: 0 24px 50px -24px rgba(0, 0, 0, 0.8); }
+    body.fx3d .section {
+        border-radius: 12px;
+        box-shadow: 0 8px 18px -12px rgba(15, 23, 42, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+    body.fx3d.dark .section { box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+    /* Lanes: slots set into the floor; used lanes stand up a little */
+    body.fx3d .lane { border-radius: 7px; box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.07); transition: transform 0.3s, box-shadow 0.3s; }
+    body.fx3d .lane.used { box-shadow: 0 6px 12px -8px rgba(15, 23, 42, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.7); }
+    body.fx3d.dark .lane.used { box-shadow: 0 6px 12px -8px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+    body.fx3d .spot:not(.filled) { border-style: solid; border-color: rgba(148, 163, 184, 0.28); background: rgba(15, 23, 42, 0.025);
+        box-shadow: inset 0 2px 3px rgba(15, 23, 42, 0.10); }
+    body.fx3d.dark .spot:not(.filled) { background: rgba(0, 0, 0, 0.18); box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.45); }
+    /* Pallets: little 3D blocks — a lit top face and a darker front edge underneath */
+    body.fx3d .tile { position: relative; isolation: isolate; border-radius: 4px; }
+    body.fx3d .tile::before {
+        content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+        background: linear-gradient(170deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.10) 38%, rgba(0, 0, 0, 0.14) 100%);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+    body.fx3d .tile::after {
+        content: ""; position: absolute; left: 1px; right: 1px; bottom: -3px; height: 3px; z-index: -1;
+        border-radius: 0 0 3px 3px; background: rgba(15, 23, 42, 0.38); pointer-events: none;
+    }
+    body.fx3d .tile.open-half::before, body.fx3d .tile.open-half::after { display: none; }
+    /* A new pallet drops into its slot */
+    body.fx3d .tile.enter { animation: fx-drop 0.7s cubic-bezier(.2, .9, .25, 1.15) both; transform-origin: 50% 100%; }
+    @keyframes fx-drop {
+        0% { transform: perspective(240px) rotateX(-85deg) translateY(-14px); opacity: 0; }
+        70% { opacity: 1; }
+        100% { transform: perspective(240px) rotateX(0) translateY(0); opacity: 1; }
+    }
+    /* Loading docks: raised panels; active ones breathe */
+    body.fx3d .door { box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.06); }
+    body.fx3d .door.active {
+        box-shadow: 0 10px 18px -10px rgba(3, 105, 161, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+        animation: fx-breathe 3.6s ease-in-out infinite;
+    }
+    @keyframes fx-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+    /* First load: sections rise into place */
+    body.fx3d.intro .section, body.fx3d.intro .floor-title { animation: fx-rise 0.9s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 90ms); }
+    @keyframes fx-rise { from { transform: perspective(1400px) rotateX(16deg) translateY(28px); opacity: 0; } to { transform: none; opacity: 1; } }
+    .fx-btn.on { color: #fbbf24; border-color: rgba(251, 191, 36, 0.6); }
+    @media (prefers-reduced-motion: reduce) {
+        body.fx3d *, body.fx3d *::before, body.fx3d *::after { animation: none !important; transition: none !important; }
+    }
 </style>
 </head>
 <body>
@@ -550,7 +654,8 @@
             <div class="brand-text">
                 <h1>Outbound Staging — Live</h1>
                 <div class="sub"><span class="wh-chip" id="wh-chip">ONUS-ONT</span><span class="app-ver" id="app-ver"></span>
-                    <button type="button" class="theme-btn" id="theme-btn" onclick="toggleTheme()" title="Switch light / dark (shortcut: T)"></button></div>
+                    <button type="button" class="theme-btn" id="theme-btn" onclick="toggleTheme()" title="Switch light / dark (shortcut: T)"></button>
+                    <button type="button" class="theme-btn fx-btn" id="fx-btn" onclick="toggle3d()" title="3D look and animations on / off (shortcut: 3)">3D</button></div>
             </div>
         </div>
         <div class="kpis" id="kpis"></div>
@@ -611,7 +716,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.64';
+    const APP_VERSION = '1.65';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -744,6 +849,10 @@
             el.innerHTML = `<span class="fb-icon">🔍</span><span>${what} <b>${esc(laneFlash.label)}</b> · ${n} lane${n === 1 ? '' : 's'}</span>`;
         }
     }
+
+    // 3D: which pallets were on screen last time (a new one drops in), and the KPI values (a changed one flips)
+    let tilesSeen = new Set(), tilesNow = new Set(), tilesSeenBefore = false;
+    let kpiValues = {};
 
     // Regular orders past their ship date and not shipped (from Order Intake): pallets drawn red
     let lateOrders = new Set();
@@ -888,6 +997,7 @@
         renderSync();
         renderLaneFlashBanner();
         if (!board) return;
+        tilesNow = new Set();
         const cols = board.columns;
         const pallets = board.pallets;
         const colByName = new Map(cols.map(c => [norm(c.name), c]));
@@ -932,6 +1042,13 @@
                 <div class="note">${ship.due ? `of ${ship.due} due · ${ship.floorPallets} plts on floor` : 'no regular orders due'}${ship.late.length ? ` · <b class="late-note">${ship.latePallets} late plts</b>` : ''}</div></div>` : ''}
             <div class="kpi"><div class="label">Staged today</div><div class="value">${stagedToday}</div></div>
             <div class="kpi"><div class="label">Shipped today</div><div class="value">${shippedToday.length}</div></div>`;
+        // 3D: a card whose number changed flips once
+        document.querySelectorAll('#kpis .kpi').forEach(card => {
+            const label = (card.querySelector('.label') || {}).textContent || '';
+            const value = (card.querySelector('.value') || {}).textContent || '';
+            if (label in kpiValues && kpiValues[label] !== value) card.classList.add('bump');
+            kpiValues[label] = value;
+        });
 
         // ---- Loading doors, left → right ----
         const L = FLOOR_LAYOUT;
@@ -1016,6 +1133,16 @@
             otherDocks.length ? 'Other docks in use: ' + otherDocks.map(d => `<b>${esc(d)}</b> ${pallets.filter(p => norm(p.dockNumber) === d).length} plts`).join(' · ') : '',
             `updated <b>${new Date(lastOkAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b>`
         ].filter(Boolean).join(' &nbsp;·&nbsp; ');
+        // 3D: remember which pallets are on screen; first time, the sections rise in
+        tilesSeen = tilesNow;
+        if (!tilesSeenBefore) {
+            tilesSeenBefore = true;
+            if (document.body.classList.contains('fx3d')) {
+                document.querySelectorAll('.floor .section, .floor .floor-title').forEach((el, n) => el.style.setProperty('--i', n));
+                document.body.classList.add('intro');
+                setTimeout(() => document.body.classList.remove('intro'), 2600);
+            }
+        }
     }
 
     /** Lanes in floor order. Fills laneNames (same order) so missing lanes can still be labelled. */
@@ -1129,7 +1256,9 @@
                 const tier = p.doubleStacked ? (p === s[0] ? ' · BTM' : ' · TOP') : '';
                 const tip = `${p.slp} · ${norm(p.orderNumber) || 'no order'}${p.dockNumber ? ' · ' + p.dockNumber : ''} · ${age(p.createdAt)}${tier}`;
                 const late = lateOrders.has(norm(p.orderNumber));
-                return `<div class="tile lvl-${lvl}${p.dockNumber ? ' docked' : ''}${late ? ' late-order' : ''}" title="${esc(tip)}${late ? ' · LATE: past its ship date' : ''}">${late ? '!' : lvl !== 'normal' ? LEVEL_ICON[lvl] : ''}</div>`;
+                const fresh = tilesSeenBefore && p.id && !tilesSeen.has(p.id);
+                tilesNow.add(p.id);
+                return `<div class="tile lvl-${lvl}${p.dockNumber ? ' docked' : ''}${late ? ' late-order' : ''}${fresh ? ' enter' : ''}" data-pid="${esc(p.id || '')}" title="${esc(tip)}${late ? ' · LATE: past its ship date' : ''}">${late ? '!' : lvl !== 'normal' ? LEVEL_ICON[lvl] : ''}</div>`;
             }).join('')}</div>`;
         }
         const docks = [...new Set(inLane.map(p => norm(p.dockNumber)).filter(Boolean))];
@@ -1241,6 +1370,26 @@
         const btn = document.getElementById('theme-btn');
         if (btn) btn.textContent = dark ? '☀ Light theme' : '☾ Dark theme';
     }
+    // ---- 3D look (on by default; saved on this screen; ?fx=off in the address turns it off)
+    const FX_KEY = 'outbound_dashboard_fx3d';
+    function applyFx(on) {
+        document.body.classList.toggle('fx3d', on);
+        const b = document.getElementById('fx-btn');
+        if (b) { b.classList.toggle('on', on); b.textContent = on ? '3D on' : '3D off'; }
+    }
+    function toggle3d() {
+        const on = !document.body.classList.contains('fx3d');
+        store.set(FX_KEY, on ? 'on' : 'off');
+        applyFx(on);
+    }
+    window.toggle3d = toggle3d;
+    (() => {
+        const fromUrl = (new URLSearchParams(location.search).get('fx') || '').toLowerCase();
+        if (fromUrl === 'on' || fromUrl === 'off') store.set(FX_KEY, fromUrl);
+        applyFx(store.get(FX_KEY) !== 'off');
+    })();
+    document.addEventListener('keydown', e => { if (e.key === '3' && !e.ctrlKey && !e.metaKey && !/input|textarea/i.test((e.target && e.target.tagName) || '')) toggle3d(); });
+
     function toggleTheme() {
         const next = document.body.classList.contains('dark') ? 'light' : 'dark';
         store.set(THEME_KEY, next);
