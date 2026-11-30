@@ -935,7 +935,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.61';
+    const APP_VERSION = '1.62';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -3022,7 +3022,7 @@
                 x.orderType && 'type ' + esc(x.orderType), (x.carrier || x.scac || x.shipMethod) && 'carrier ' + esc([x.carrier, x.scac, x.shipMethod].filter(Boolean).join(' / ')),
                 x.smallParcel ? '<b>small parcel</b> (Order # = pick list)' : 'regular (Order # = DN)',
                 x.dnsOnPickList && x.dnsOnPickList.length > 1 ? 'DNs on the pick list: ' + esc(x.dnsOnPickList.join(', ')) : '',
-                x.task === undefined ? '' : x.task ? `picking task: ${esc(x.task.picker || 'no picker yet')}${x.task.committedAt ? ' · committed ' + esc(x.task.committedAt) : ''}` : 'no picking task found'
+                x.task === undefined ? '' : x.task ? `picking task: ${esc(x.task.picker || 'no picker yet — Fill missing pickers adds it later')}${x.task.committedAt ? ' · committed ' + esc(x.task.committedAt) : ''}` : 'no picking task yet — comes in without a picker (Fill missing pickers adds it later)'
             ].filter(Boolean).join(' · ')}</div>
             ${x.reasons.length ? `<ul>${x.reasons.map(y => `<li>${esc(y)}</li>`).join('')}</ul>` : ''}
         </div>`).join('') + readLine;
@@ -3109,7 +3109,7 @@
         renderImportMatching();
         setImportStep(2);
         showView('import');
-        toast(`${r.records.length} order(s) read from the WMS${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list / picking task)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
+        toast(`${r.records.length} order(s) read from the WMS${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
     }
 
     /** Small parcel orders use the pick list number (SPK…) as the Order # */
@@ -3121,7 +3121,7 @@
     /** " · Pick tasks: 40 with a picker, 3 without a task, 1 to check" */
     function pickerLine(pk) {
         if (!pk) return '';
-        return ` Pick tasks: ${pk.tasks} read · ${pk.matched} order(s) with a picker${pk.notCommitted ? `, ${pk.notCommitted} not committed yet (left out until they are — the release date is the committed date)` : pk.noTask ? `, ${pk.noTask} without a task yet` : ''}${pk.noPicker ? `, ${pk.noPicker} not assigned yet` : ''}${pk.conflicts ? `, <b>${pk.conflicts} with more than one picking task (left blank — check in the WMS)</b>` : ''}.`;
+        return ` Pick tasks: ${pk.tasks} read · ${pk.matched} order(s) with a picker${pk.notCommitted ? `, ${pk.notCommitted} not committed yet (no pick list — left out until they are)` : ''}${pk.noTask ? `, ${pk.noTask} without a picking task yet (they come in without a picker; Fill missing pickers adds it later)` : ''}${pk.noPicker ? `, ${pk.noPicker} not assigned yet` : ''}${pk.conflicts ? `, <b>${pk.conflicts} with more than one picking task (left blank — check in the WMS)</b>` : ''}.`;
     }
 
     // Fill missing pickers: list first, then fill only blank Pickers on confirm

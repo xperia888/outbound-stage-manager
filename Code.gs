@@ -1416,7 +1416,7 @@ function wmsExplain_(query) {
     if (cfg.skipField && skipValues.indexOf(status.toUpperCase()) !== -1) reasons.push('Its ' + cfg.skipField + ' is ' + status + ' — these are left out (More options → Leave out records).');
     if (want && 'wh_no' in r && str(r.wh_no).toUpperCase() !== want) reasons.push('Its warehouse is ' + (str(r.wh_no) || 'blank') + ', not the chosen ' + cfg.whNo + '.');
     if (!pl) reasons.push('It has no pick list yet (' + plField + ' is ' + (str(r[plField]) || 'blank') + ') — not committed in the WMS, so not released yet.');
-    else if (pick && !r.__committed) reasons.push('No ' + (cfg.taskType || 'PICKING') + ' task with group_no ' + pl + ' was found in the ' + pick.tasks + ' picking tasks read — not committed yet, or its task has another type / warehouse.');
+    // (No picking task / no picker yet is fine: it comes in without a picker — see "task" below)
     const orderNumber = parcel && pl ? pl : dn;
     const dnsOnList = parcel && pl ? (pickLists[pl] || []).filter(x => wmsIsSmallParcel_(x)).map(x => str(x[dnField])) : [];
     if (parcel && pl) {
@@ -1458,12 +1458,13 @@ function wmsPullFetch_(options) {
     got.seconds = { wms: Math.round((t1 - t0) / 100) / 10, total: Math.round((Date.now() - t0) / 100) / 10 };
     delete got.extraAnswers;
     // Released to Warehouse = the committed date. Not committed yet → not released: comes in on a later pull.
-    // Committed = it has a pick list (SPK…) and, when the task API is set, a picking task for it.
+    // Committed = it has a pick list (SPK…). A picking task (and its picker) may come later — the WMS only
+    // creates it when a picker is assigned — so orders without one still come in; Fill missing pickers adds the picker.
     const plField = cfg.groupField || 'pickinglist_no_byproduct';
     // This WMS uses pick lists if any record has the field (some answers leave the field out when it's empty)
     const usesPickLists = Boolean(pick) || got.records.some(r => plField in r);
     const before = got.records.length;
-    got.records = got.records.filter(r => (pick ? r.__committed : true) && (!usesPickLists || wmsPickList_(r, plField)));
+    got.records = got.records.filter(r => !usesPickLists || wmsPickList_(r, plField));
     got.notCommitted = before - got.records.length;
     if (pick) pick.notCommitted = got.notCommitted;
     const parcel = wmsOrderNumbers_(cfg, got.records, wmsExistingOrderNumbers_());
