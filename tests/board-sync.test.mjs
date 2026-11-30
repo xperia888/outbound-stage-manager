@@ -1374,7 +1374,8 @@ test('WMS pull: a WMS warehouse (wh_no) must be chosen; only its orders and pick
     assert.equal(call('wmsPullGetConfig', []).config.whNo, 'ONUS-ONT');
     const r = call('wmsPullFetch', [{}]);
     assert.equal(r.ok, true, r.error);
-    assert.deepEqual(r.records.map(x => x.outbound_no), ['DN1'], 'CHINO left out; DN3 has no ONT picking task = not committed');
+    assert.deepEqual(r.records.map(x => x.outbound_no), ['DN1', 'DN3'], 'CHINO left out; DN3 comes in without a picker (its task is of another warehouse)');
+    assert.equal(r.records[1].picker_name, '', 'no picker from another warehouse\'s task');
     assert.equal(r.otherWarehouse, 1);
     assert.equal(r.records[0].picker_name, 'Maria L');
 });
@@ -1566,8 +1567,11 @@ test('wmsExplain: says why a DN / pick list is not pulled, or which Order # it w
     assert.equal(a.rows[0].task.picker, 'picker4');
     assert.equal(a.rows[0].wouldImport, false);
     assert.match(a.rows[0].reasons.join(' '), /DN2 on this pick list is already in Order Intake/);
-    // No picking task
-    assert.match(call('wmsExplain', ['DN3']).rows[0].reasons.join(' '), /No PICKING task with group_no SPK8/);
+    // No picking task / no picker yet: still pulled, without a picker
+    const nt = call('wmsExplain', ['DN3']).rows[0];
+    assert.equal(nt.wouldImport, true);
+    assert.equal(nt.task, null);
+    assert.equal(nt.orderNumber, 'SPK8');
     // Fine: would come in under its DN
     const ok = call('wmsExplain', ['SPK9']).rows[0];
     assert.equal(ok.wouldImport, true);
@@ -1580,4 +1584,22 @@ test('wmsExplain: says why a DN / pick list is not pulled, or which Order # it w
     assert.match(nf.reasons[0], /Not in the \d+ orders/);
     assert.equal(call('wmsExplain', ['OB1']).rows[0].dn, 'DN1');
     assert.equal(JSON.stringify(sheets.get('Orders').rows), before, 'nothing saved');
+});
+
+test('WMS pull: a pick list without a picking task or picker still comes in; the picker is filled later', () => {
+    const outbound = [
+        { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK202611300121', outbound_type: 'dropship', outbound_status: 'ALLOCATED' },   // no task yet
+        { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK5', carrier_name: 'Saia', outbound_status: 'ALLOCATED' },                    // task, no picker
+        { outbound_no: 'DN3', pickinglist_no_byproduct: null, carrier_name: 'Saia', outbound_status: 'ALLOCATED' }                       // no pick list: not committed
+    ];
+    const tasks = [{ type: 'PICKING', group_no: 'SPK5', assigned_to: null, created_at: '2026-11-30 10:00:00' }];
+    const { call } = wmsGs(onusFake(outbound, tasks));
+    call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
+    const r = call('wmsPullFetch', [{}]);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.records.map(x => x.order_number), ['SPK202611300121', 'DN2']);
+    assert.equal(r.records[0].picker_name, '');
+    assert.equal(r.records[0].committed_at, '', 'no task: release date is set at import');
+    assert.equal(r.records[1].committed_at, '2026-11-30 10:00:00');
+    assert.equal(r.notCommitted, 1);
 });
