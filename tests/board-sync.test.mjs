@@ -267,7 +267,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
                 put: (k, v) => cacheStore.set(k, v)
             })
         },
-        Session: { getActiveUser: () => ({ getEmail: () => 'lead@example.com' }) },
+        Session: { getActiveUser: () => ({ getEmail: () => 'lead@example.com' }), getScriptTimeZone: () => 'America/Los_Angeles' },
         PropertiesService: {
             getScriptProperties: () => ({
                 getProperty: k => (k in extraProps ? extraProps[k] : k === 'ACCESS_CODE' ? accessCode : k === 'ACCESS_CODE_CHINO' ? chinoCode : k === 'TEST_MODE' ? testMode : null),
@@ -284,7 +284,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
             // Requests sent together: logged as one batch
             fetchAll: reqs => { fetchBatches.push(reqs.map(r => r.url)); return reqs.map(r => ctx.UrlFetchApp.fetch(r.url, r)); }
         },
-        Utilities: { base64Encode: t => Buffer.from(String(t)).toString('base64'), formatDate: d => new Date(d).toISOString() },
+        Utilities: { base64Encode: t => Buffer.from(String(t)).toString('base64'), formatDate: (d, tz, f) => (f === 'yyyy-MM-dd' ? new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d)) : new Date(d).toISOString()) },
         ContentService: {
             MimeType: { JSON: 'json' },
             createTextOutput: text => ({ text, setMimeType() { return this; } })
@@ -1602,4 +1602,31 @@ test('WMS pull: a pick list without a picking task or picker still comes in; the
     assert.equal(r.records[0].committed_at, '', 'no task: release date is set at import');
     assert.equal(r.records[1].committed_at, '2026-11-30 10:00:00');
     assert.equal(r.notCommitted, 1);
+});
+
+test('WMS pull: created date range (warehouse day); a pick list stays whole; no created_at → no filter', () => {
+    const outbound = [
+        { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', carrier_name: 'Saia', created_at: '2026-11-30T17:00:00+00:00', outbound_status: 'ALLOCATED' },   // Nov 30 9am PT
+        { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK2', carrier_name: 'Saia', created_at: '2026-11-30T05:00:00+00:00', outbound_status: 'ALLOCATED' },   // Nov 29 9pm PT
+        { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK3', carrier_name: 'Saia', created_at: '2026-11-28T20:00:00+00:00', outbound_status: 'ALLOCATED' },   // Nov 28 → out
+        { outbound_no: 'DN4', pickinglist_no_byproduct: 'SPK9', outbound_type: 'dropship', created_at: '2026-11-30 08:00:00', outbound_status: 'ALLOCATED' },    // no zone: Nov 30
+        { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK9', outbound_type: 'dropship', created_at: '2026-11-20 08:00:00', outbound_status: 'ALLOCATED' }     // old, but on SPK9 → kept
+    ];
+    const { call } = wmsGs(onusFake(outbound, []));
+    call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
+    const r = call('wmsPullFetch', [{ createdFrom: '2026-11-29', createdTo: '2026-11-30' }]);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.records.map(x => x.order_number), ['DN1', 'DN2', 'SPK9']);
+    assert.equal(r.records[2].parcel_dns, 'DNs: DN4, DN5', 'the pick list stays whole');
+    assert.equal(r.created.outOfRange, 1);
+    // Only today: the 9pm-yesterday (Pacific) order is out
+    assert.deepEqual(call('wmsPullFetch', [{ createdFrom: '2026-11-30', createdTo: '2026-11-30' }]).records.map(x => x.order_number), ['DN1', 'SPK9']);
+    // No range: everything
+    assert.equal(call('wmsPullFetch', [{}]).records.length, 4);
+    // A WMS without created_at: the range isn't applied
+    const { call: call2 } = wmsGs(onusFake(outbound.map(({ created_at, ...o }) => o), []));
+    call2('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
+    const r2 = call2('wmsPullFetch', [{ createdFrom: '2026-11-30', createdTo: '2026-11-30' }]);
+    assert.equal(r2.records.length, 4);
+    assert.equal(r2.created.noField, true);
 });
