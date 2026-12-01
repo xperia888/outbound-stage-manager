@@ -68,11 +68,21 @@ const ctx = {
             getAll: ks => Object.fromEntries(ks.filter(k => cache.has(k)).map(k => [k, '1'])),
             putAll: o => Object.keys(o).forEach(k => cache.set(k, '1')),
             get: k => (valueCache.has(k) ? valueCache.get(k) : null),
-            put: (k, v) => valueCache.set(k, v)
+            put: (k, v) => valueCache.set(k, v),
+            remove: k => valueCache.delete(k)
         })
     },
     Session: { getActiveUser: () => ({ getEmail: () => '' }), getScriptTimeZone: () => 'America/Los_Angeles' },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => PROPS[k] ?? null, setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; } }) },
+    ScriptApp: (() => {
+        const triggers = [];
+        return {
+            getProjectTriggers: () => triggers.slice(),
+            newTrigger: fn => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => { const t = { getHandlerFunction: () => fn }; triggers.push(t); return t; } }) }) }),
+            deleteTrigger: t => { const i = triggers.indexOf(t); if (i !== -1) triggers.splice(i, 1); }
+        };
+    })(),
+    MailApp: { sendEmail: () => {}, getRemainingDailyQuota: () => 100 },
     UrlFetchApp: { fetch: fakeFetch, fetchAll: reqs => reqs.map(r => fakeFetch(r.url, r)) },
     Utilities: { base64Encode: t => Buffer.from(String(t)).toString('base64'), formatDate: (d, tz, f) => (f === 'yyyy-MM-dd' ? new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d)) : new Date(d).toISOString().replace('T', ' ').slice(0, 19)) },
     console,

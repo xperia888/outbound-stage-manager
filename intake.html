@@ -98,6 +98,12 @@
     #orders-table .sel-col { width: 34px; text-align: center; }
     #orders-table .sel-col input { width: 17px; height: 17px; cursor: pointer; accent-color: var(--bad); }
     #orders-table tr.selected td { background: var(--bad-soft); }
+    .paused-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; padding: 12px 16px; border-radius: 12px;
+        background: #dc2626; color: #fff; font-weight: 600; box-shadow: 0 6px 18px rgba(220,38,38,.25); }
+    .paused-banner .btn { background: #fff; color: #991b1b; border-color: #fff; }
+    .paused-banner .why { font-weight: 400; opacity: .92; }
+    .auto-box { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+    .auto-box h3 { margin: 0 0 4px; font-size: 15px; }
     .created-range { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding: 10px 12px;
         border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
     .created-range label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
@@ -458,6 +464,10 @@
 </header>
 
 <main>
+    <div class="paused-banner hidden" id="auto-paused-banner" role="alert">
+        <span>⚠ <span id="auto-paused-text">Automatic pull paused</span> <span class="why" id="auto-paused-why"></span></span>
+        <button type="button" class="btn" id="auto-paused-btn">Sign in</button>
+    </div>
     <!-- ============================== ORDERS ============================== -->
     <section id="view-orders">
         <div class="tiles" id="tiles"></div>
@@ -820,6 +830,14 @@
                             <div class="field"><label for="wms-first-page">First page</label><select id="wms-first-page"><option value="1">1</option><option value="0">0</option></select></div>
                             <div class="field"><label for="wms-max-pages">Max pages</label><input type="number" id="wms-max-pages" min="1" max="100" placeholder="10">
                                 <div class="hint" id="wms-limit-hint"></div></div>
+                            <div class="field"><label for="wms-incremental">Read only what changed since the last pull</label>
+                                <select id="wms-incremental"><option value="off">Off — read the newest orders every time</option><option value="on">On — stop at the last pull</option></select>
+                                <div class="hint" id="wms-mark-line"></div></div>
+                            <div class="field"><label for="wms-changed-field">"Changed at" field</label><input type="text" id="wms-changed-field" maxlength="80" placeholder="updated_at">
+                                <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+                                    <button type="button" class="btn" id="wms-check-inc-btn" title="Read one page sorted by the changed-at field and check the WMS sorts it">Check sorting</button>
+                                    <button type="button" class="btn" id="wms-mark-reset-btn" title="The next pull reads everything again">Reset mark</button>
+                                </div></div>
                             <div class="field"><label for="wms-lookback">Look back (days)</label><input type="number" id="wms-lookback" min="0" max="365" placeholder="7"></div>
                             <div class="field"><label for="wms-skip-field">Leave out records where field…</label><input type="text" id="wms-skip-field" maxlength="100" placeholder="outbound_status"></div>
                             <div class="field"><label for="wms-skip-values">…is one of (comma-separated)</label><input type="text" id="wms-skip-values" maxlength="300" placeholder="SHIPPED, CANCELLED"></div>
@@ -842,6 +860,22 @@
                             <div class="field"><label for="wms-order-key-field">Order # field (for filling pickers)</label><input type="text" id="wms-order-key-field" maxlength="80" placeholder="outbound_no"></div>
                         </div>
                     </details>
+                    <div class="auto-box" id="wms-auto-box">
+                        <h3>Automatic pull</h3>
+                        <p class="sub2" style="margin:0 0 8px">Apps Script pulls new orders by itself and adds them (add-new-only, same rules as Pull orders). It uses the WMS sign-in saved here — nobody has to keep this page open. If the sign-in expires it pauses, shows a red banner here and on the dashboard, and starts again on its own after someone presses <b>Sign in to WMS</b>.</p>
+                        <div class="form-grid">
+                            <div class="field"><label for="wms-auto-pull">Automatic pull</label><select id="wms-auto-pull"><option value="off">Off</option><option value="on">On</option></select></div>
+                            <div class="field"><label for="wms-auto-minutes">Every</label><select id="wms-auto-minutes"><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">hour</option></select></div>
+                            <div class="field"><label for="wms-auto-days">Only orders created in the last</label><select id="wms-auto-days"><option value="1">1 day (today)</option><option value="2">2 days</option><option value="3">3 days</option><option value="7">7 days</option><option value="14">14 days</option></select>
+                                <div class="hint">So old open orders nobody imported don't flood in. Pull by hand for older ones.</div></div>
+                            <div class="field"><label for="wms-auto-template">Import template</label><select id="wms-auto-template"><option value="">ONUS WMS outbound (built-in)</option></select></div>
+                            <div class="field"><label for="wms-auto-email">Email when it pauses (optional)</label><input type="email" id="wms-auto-email" maxlength="200" placeholder="lead@yourcompany.com"></div>
+                        </div>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+                            <span class="sub2" id="wms-auto-status" style="flex:1"></span>
+                            <button type="button" class="btn" id="wms-auto-run-btn">Run now</button>
+                        </div>
+                    </div>
                     <div class="created-range" id="wms-created-range">
                         <b>Pull orders created</b>
                         <label>from <input type="date" id="wms-created-from"></label>
@@ -853,6 +887,7 @@
                             <button type="button" class="chip-btn" data-range="all" title="No date filter">Any date</button>
                         </span>
                         <span class="sub2">By the WMS created date (warehouse time). A pick list comes in whole if any of its DNs was created in the range.</span>
+                        <label class="hidden" id="wms-full-wrap" title="Ignore the last-pull mark and read every page (e.g. to get back orders deleted by mistake)"><input type="checkbox" id="wms-full"> Read everything (ignore the last pull)</label>
                     </div>
                     <div class="actions-row" style="margin-top:14px">
                         <span class="sub2" id="wms-msg"></span>
@@ -956,7 +991,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.64';
+    const APP_VERSION = '1.65';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -2419,6 +2454,12 @@
         $('imp-result').innerHTML = `<div class="note ${total.errors.length ? 'warn' : 'ok'}"><b>Import finished:</b> ${total.inserted} added, ${total.updated} updated${total.skipped ? `, ${total.skipped} skipped` : ''}${total.errors.length ? `, ${total.errors.length} not saved` : ''}. Saved to the “${esc(WAREHOUSES[WH].name)}” Orders tab.
             ${total.errors.length ? '<ul style="margin:6px 0 0 18px">' + total.errors.slice(0, 20).map(e => `<li><b class="mono">${esc(e.orderNumber || '')}</b> ${esc(e.error)}</li>`).join('') + '</ul>' : ''}</div>`;
         $('imp-go-btn').textContent = 'Done';
+        // A complete "changed since" pull imported without errors: the next pull starts from here
+        if (imp.fromWms && imp.wmsChanged && imp.wmsChanged.markable && !total.errors.length) {
+            const m = await cloud('wmsPullMark', [imp.wmsChanged.mark]);
+            if (m && m.ok) { wmsState.mark = m.mark; wmsIncrementalLine(); }
+            imp.wmsChanged = null;
+        }
         toast(`Imported: ${total.inserted} added, ${total.updated} updated`);
         await loadOrders();
     }
@@ -2836,7 +2877,9 @@
         skipField: 'wms-skip-field', skipValues: 'wms-skip-values',
         taskUrl: 'wms-task-url', taskBody: 'wms-task-body', taskPageSize: 'wms-task-page-size', taskType: 'wms-task-type',
         taskGroupField: 'wms-task-group-field', groupField: 'wms-group-field', pickerField: 'wms-picker-field', pickerIdField: 'wms-picker-id-field',
-        orderKeyField: 'wms-order-key-field', whNo: 'wms-wh-no', loginUrl: 'wms-login-url', loginBody: 'wms-login-body', tokenPath: 'wms-token-path' };
+        orderKeyField: 'wms-order-key-field', whNo: 'wms-wh-no', loginUrl: 'wms-login-url', loginBody: 'wms-login-body', tokenPath: 'wms-token-path',
+        incremental: 'wms-incremental', changedField: 'wms-changed-field',
+        autoPull: 'wms-auto-pull', autoMinutes: 'wms-auto-minutes', autoTemplate: 'wms-auto-template', autoEmail: 'wms-auto-email', autoDays: 'wms-auto-days' };
 
     // ONUS WMS "Outbound Query" (POST /api/outbound/query, AG Grid row model, Bearer token, answer = plain array)
     const ONUS_WMS_PRESET = {
@@ -2846,7 +2889,7 @@
         loginBody: '{"username":"{{username}}","password":"{{password}}","client":"web_client"}', tokenPath: '',
         body: JSON.stringify({ startRow: 0, endRow: 500, rowGroupCols: [], valueCols: [], pivotCols: [], pivotMode: false, groupKeys: [], filterModel: {}, sortModel: [{ colId: 'created_at', sort: 'desc' }] }, null, 1),
         // Page size 500 × Max pages 20: up to 10,000 orders a pull (busy Mondays)
-        paging: 'rows', pageSize: '500', maxPages: '20', listPath: '', skipField: 'outbound_status', skipValues: 'SHIPPED, CANCELLED, CANCELED, VOID',
+        paging: 'rows', pageSize: '500', maxPages: '20', listPath: '', incremental: 'on', changedField: 'updated_at', skipField: 'outbound_status', skipValues: 'SHIPPED, CANCELLED, CANCELED, VOID',
         // Outbound Task Query: picking tasks (status spelling "CANCLE" is the WMS's own)
         taskUrl: 'https://prd-onus.target-ai.com:18890/api/task/query/for/outbound', taskPageSize: '50000', taskType: 'PICKING',
         taskBody: JSON.stringify({ startRow: 0, endRow: 50000, rowGroupCols: [], valueCols: [], pivotCols: [], pivotMode: false, groupKeys: [],
@@ -2866,7 +2909,7 @@
     $('wms-preset-btn').addEventListener('click', () => {
         Object.entries(WMS_FIELDS).forEach(([k, id]) => {
             const el = $(id);
-            if (k === 'username' || k === 'whNo') return;   // keep the username and the chosen warehouse
+            if (k === 'username' || k === 'whNo' || /^auto/.test(k)) return;   // keep the username, warehouse and automatic pull
             if (k in ONUS_WMS_PRESET) el.value = ONUS_WMS_PRESET[k];
             else el.value = el.tagName === 'SELECT' ? el.options[0].value : '';   // clear leftovers from another setup
         });
@@ -2936,11 +2979,12 @@
 
     function wmsApply(r) {
         wmsWarehouseOptions((r.config || {}).whNo || '', null);
-        wmsState = { hasSecret: !!r.hasSecret, lastPullAt: r.lastPullAt || '', login: r.login || null };
+        wmsState = { hasSecret: !!r.hasSecret, lastPullAt: r.lastPullAt || '', login: r.login || null, auto: r.auto || null, mark: r.mark || 0 };
         const c = r.config || {};
+        autoTemplateOptions(c.autoTemplate || '');
         Object.entries(WMS_FIELDS).forEach(([k, id]) => {
             const el = $(id);
-            if (el.tagName === 'SELECT') el.value = c[k] || el.options[0].value;
+            if (el.tagName === 'SELECT') el.value = c[k] || ({ autoMinutes: '10', autoDays: '3' }[k] || el.options[0].value);
             else el.value = c[k] || '';
         });
         if (c.auth === 'login') $('wms-username').value = store.get(wmsUserKey(WH)) || '';   // kept on this PC
@@ -2950,8 +2994,91 @@
             : `<span class="chip shipped">Set up${c.name ? ' · ' + esc(c.name) : ''}</span>`;
         $('wms-msg').textContent = wmsState.lastPullAt ? `Last pull ${fmtShort(Date.parse(wmsState.lastPullAt))}` : '';
         wmsShowFields();
+        wmsIncrementalLine();
+        renderAutoPull(r.auto);
     }
+
+    // ---- Read only what changed since the last pull
+    function wmsIncrementalLine() {
+        const on = $('wms-incremental').value === 'on';
+        $('wms-full-wrap').classList.toggle('hidden', !on);
+        if (!on) $('wms-full').checked = false;
+        $('wms-mark-line').textContent = !on ? '' : wmsState.mark
+            ? `Last pull read changes up to ${fmtShort(wmsState.mark)}; the next pull starts there (15 min overlap).`
+            : 'No mark yet — the next pull reads everything once, then only changes.';
+    }
+    $('wms-incremental').addEventListener('change', wmsIncrementalLine);
+    $('wms-check-inc-btn').addEventListener('click', async () => {
+        if (!(await wmsSave(true))) return;
+        $('wms-check-inc-btn').disabled = true;
+        const r = await wmsCall('wmsCheckIncremental', [], 'Checking the WMS sorts by the changed-at field');
+        $('wms-check-inc-btn').disabled = false;
+        if (!r.ok) { $('wms-test-out').innerHTML = `<div class="note warn"><b>Could not check:</b> ${esc(r.error || 'No answer')}</div>`; return; }
+        const facts = `Read ${r.read} order(s): ${r.withTime} have <span class="mono">${esc(r.field)}</span>${r.newest ? ` (newest ${esc(r.newest)}, oldest ${esc(r.oldest)})` : ''}; ${r.withPickList} with a pick list, ${r.committedLater} of them changed after they were created.`;
+        $('wms-test-out').innerHTML = r.works
+            ? `<div class="note ok"><b>Works:</b> the WMS sorts by <span class="mono">${esc(r.field)}</span>, newest first, and committing an order moves it to the top. Turn on “Read only what changed since the last pull”. ${facts}</div>`
+            : `<div class="note warn"><b>Don't turn it on yet:</b> ${!r.read ? 'the WMS sent no orders to check.' : !r.sorted ? `the WMS doesn't sort by <span class="mono">${esc(r.field)}</span> (or doesn't send it) — pulls would miss orders.` : 'committed orders don\'t get a newer changed-at time, so newly committed pick lists would be missed.'} Pulls read everything as before. ${facts}</div>`;
+    });
+    $('wms-mark-reset-btn').addEventListener('click', async () => {
+        const r = await cloud('wmsPullResetMark');
+        if (!r.ok) { toast(r.error || 'Could not reset', true); return; }
+        wmsState.mark = 0; wmsIncrementalLine();
+        toast('Mark reset — the next pull reads everything');
+    });
+
+    // ---- Automatic pull
+    function autoTemplateOptions(chosen) {
+        const sel = $('wms-auto-template');
+        const names = importTemplates.map(t => t.name);
+        if (chosen && !names.some(n => sameHeader(n, chosen))) names.push(chosen);
+        sel.innerHTML = '<option value="">ONUS WMS outbound (built-in)</option>' + names.map(n => `<option>${esc(n)}</option>`).join('');
+        sel.value = chosen || '';
+    }
+    function renderAutoPull(a) {
+        const st = $('wms-auto-status');
+        const banner = $('auto-paused-banner');
+        if (!a || !a.on) { st.textContent = 'Off.'; banner.classList.add('hidden'); return; }
+        const l = a.last;
+        const every = `On — every ${a.minutes} min, orders created in the last ${a.days} day(s).`;
+        st.innerHTML = !l ? `${every} First run within 5 minutes.`
+            : l.ok ? `${every} Last run ${fmtShort(l.at)}: <b>${l.added} new order(s) added</b>${l.problems ? `, ${l.problems} need checking (pull by hand to see them)` : ''}.`
+            : `<b style="color:#b91c1c">Paused since ${fmtShort(a.paused ? a.paused.since : l.at)}</b> — ${esc(l.error || '')}`;
+        banner.classList.toggle('hidden', !a.paused);
+        if (a.paused) {
+            const signin = a.paused.reason === 'signin';
+            $('auto-paused-text').textContent = `Automatic pull paused since ${fmtShort(a.paused.since)}${signin ? ' — WMS sign-in expired' : ''}`;
+            $('auto-paused-why').textContent = signin ? 'New orders are not coming in. Sign in again and it resumes by itself.' : (a.paused.error || '');
+            $('auto-paused-btn').textContent = signin ? 'Sign in' : 'Open API Connector';
+        }
+    }
+    $('auto-paused-btn').addEventListener('click', () => {
+        showView('api');
+        $('wms-pull-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setTimeout(() => ($('wms-username').value ? $('wms-secret') : $('wms-username')).focus(), 300);
+    });
+    $('wms-auto-pull').addEventListener('change', async () => {
+        if ($('wms-auto-pull').value === 'on' && !$('wms-wh-no').value) { toast('Choose the WMS warehouse (wh_no) first', true); $('wms-auto-pull').value = 'off'; $('wms-wh-no').focus(); return; }
+        if (await wmsSave(true)) toast($('wms-auto-pull').value === 'on' ? 'Automatic pull on' : 'Automatic pull off');
+        else $('wms-auto-pull').value = (wmsState.auto && wmsState.auto.on) ? 'on' : 'off';
+    });
+    ['wms-auto-minutes', 'wms-auto-template', 'wms-auto-days'].forEach(id => $(id).addEventListener('change', () => { if ($('wms-auto-pull').value === 'on') wmsSave(true); }));
+    $('wms-auto-run-btn').addEventListener('click', async () => {
+        if (!(await wmsSave(true))) return;
+        $('wms-auto-run-btn').disabled = true;
+        const r = await wmsCall('wmsAutoRunNow', [], 'Running the automatic pull');
+        $('wms-auto-run-btn').disabled = false;
+        $('wms-test-out').innerHTML = '';
+        if (!r.ok) { toast(r.error || 'Could not run', true); return; }
+        renderAutoPull(r.auto);
+        wmsState.auto = r.auto;
+        if (r.status.ok) { toast(`Automatic pull: ${r.status.added} new order(s) added`); if (r.status.added) loadOrders(); }
+        else toast(`Automatic pull paused: ${r.status.error}`, true);
+        wmsLoad();
+    });
+    // Keep the banner current while the page is open
+    setInterval(() => { if (currentKey() && !document.hidden) wmsLoad(); }, 3 * 60000);
     async function wmsLoad() {
+        if (!importTemplates.length) { try { await loadImportTemplates(); } catch (e) { /* templates load later */ } }
         const r = await cloud('wmsPullGetConfig');
         if (r && r.ok) wmsApply(r);
         else if (r && r.error) $('wms-status').innerHTML = `<span class="chip cancelled">${esc(r.error)}</span>`;
@@ -2966,7 +3093,11 @@
             delete cfg.username;
         }
         const r = await cloud('wmsPullSaveConfig', [cfg, cfg.auth === 'login' ? '' : $('wms-secret').value]);   // a WMS login password is never saved
-        if (!r.ok) { toast(r.error || 'Could not save', true); return false; }
+        if (!r.ok) {
+            toast(r.error || 'Could not save', true);
+            if (r.needAuthorize) { $('wms-auto-pull').value = 'off'; $('wms-auto-status').textContent = r.error; }
+            return false;
+        }
         wmsApply(r);
         if (!quiet) toast('WMS settings saved');
         return true;
@@ -2983,6 +3114,11 @@
         if (!r.ok) { toast(r.error || 'Could not sign in', true); return; }
         wmsApply(r);
         toast('Signed in to the WMS');
+        // The automatic pull was paused: run it now so the banner clears right away
+        if (r.auto && r.auto.paused) {
+            const a = await cloud('wmsAutoRunNow', [], { timeout: WMS_TIMEOUT_MS });
+            if (a && a.ok) { renderAutoPull(a.auto); wmsState.auto = a.auto; if (a.status.ok) toast(`Automatic pull running again — ${a.status.added} new order(s) added`); if (a.status.added) loadOrders(); }
+        }
     });
     $('wms-signout-btn').addEventListener('click', async () => {
         const r = await cloud('wmsSignOut');
@@ -3081,9 +3217,10 @@
         if (!(await ensureName())) return;
         if (!(await wmsWarehouseReady())) return;
         if (!(await wmsSave(true))) return;
-        $('wms-pull-btn').disabled = true;
         const range = createdRange();
         if (range.createdFrom && range.createdTo && range.createdFrom > range.createdTo) { toast('The From date is after the To date', true); $('wms-created-from').focus(); return; }
+        if ($('wms-full').checked) range.full = true;
+        $('wms-pull-btn').disabled = true;
         const r = await wmsCall('wmsPullFetch', [range], `Reading ${$('wms-wh-no').value} orders${range.createdFrom || range.createdTo ? ` created ${rangeText(range)}` : ''} and pick tasks from the WMS`);
         $('wms-pull-btn').disabled = false;
         if (r.needWarehouse) { showNeedWarehouse(r); return; }
@@ -3149,7 +3286,8 @@
         const createdNote = r.created && !r.created.noField ? ` · created ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })}` : '';
         if (r.created && r.created.noField) toast('The WMS sends no created date (created_at), so the date range was not applied', true);
         Object.assign(imp, { fileName: `WMS pull · ${name} · ${r.records.length} order(s)${createdNote}${r.truncated || r.morePages ? ' (more available)' : ''}`,
-            sheets: { WMS: aoa }, sheetNames: ['WMS'], sheetOffsets: { WMS: { row: 0, col: 0 } }, template: '', selectedCol: null, mapping: {}, defaults: {}, fromWms: true });
+            sheets: { WMS: aoa }, sheetNames: ['WMS'], sheetOffsets: { WMS: { row: 0, col: 0 } }, template: '', selectedCol: null, mapping: {}, defaults: {}, fromWms: true,
+            wmsChanged: r.changed || null });
         loadSheet('WMS', 1);
         $('imp-file-name').textContent = imp.fileName;
         // The WMS had more orders than this pull reads: say so plainly
