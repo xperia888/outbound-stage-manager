@@ -98,6 +98,13 @@
     #orders-table .sel-col { width: 34px; text-align: center; }
     #orders-table .sel-col input { width: 17px; height: 17px; cursor: pointer; accent-color: var(--bad); }
     #orders-table tr.selected td { background: var(--bad-soft); }
+    .created-range { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding: 10px 12px;
+        border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+    .created-range label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+    .created-range input[type=date] { width: auto; }
+    .range-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .chip-btn { font: inherit; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+    .chip-btn.on { background: var(--ink, #0f172a); color: #fff; border-color: var(--ink, #0f172a); }
     .explain-box { margin-top: 14px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--surface-2, #f8fafc); }
     .explain-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; background: #fff; }
     .explain-row.ok { border-color: #86efac; background: #f0fdf4; }
@@ -835,6 +842,18 @@
                             <div class="field"><label for="wms-order-key-field">Order # field (for filling pickers)</label><input type="text" id="wms-order-key-field" maxlength="80" placeholder="outbound_no"></div>
                         </div>
                     </details>
+                    <div class="created-range" id="wms-created-range">
+                        <b>Pull orders created</b>
+                        <label>from <input type="date" id="wms-created-from"></label>
+                        <label>to <input type="date" id="wms-created-to"></label>
+                        <span class="range-chips">
+                            <button type="button" class="chip-btn" data-range="today">Today</button>
+                            <button type="button" class="chip-btn" data-range="2d">Yesterday + today</button>
+                            <button type="button" class="chip-btn" data-range="7d">Last 7 days</button>
+                            <button type="button" class="chip-btn" data-range="all" title="No date filter">Any date</button>
+                        </span>
+                        <span class="sub2">By the WMS created date (warehouse time). A pick list comes in whole if any of its DNs was created in the range.</span>
+                    </div>
                     <div class="actions-row" style="margin-top:14px">
                         <span class="sub2" id="wms-msg"></span>
                         <button type="button" class="btn" id="wms-preset-btn" title="Fill in the ONUS WMS Outbound Query settings">Use ONUS WMS settings</button>
@@ -937,7 +956,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.63';
+    const APP_VERSION = '1.64';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -3063,7 +3082,9 @@
         if (!(await wmsWarehouseReady())) return;
         if (!(await wmsSave(true))) return;
         $('wms-pull-btn').disabled = true;
-        const r = await wmsCall('wmsPullFetch', [{}], `Reading ${$('wms-wh-no').value} orders and pick tasks from the WMS`);
+        const range = createdRange();
+        if (range.createdFrom && range.createdTo && range.createdFrom > range.createdTo) { toast('The From date is after the To date', true); $('wms-created-from').focus(); return; }
+        const r = await wmsCall('wmsPullFetch', [range], `Reading ${$('wms-wh-no').value} orders${range.createdFrom || range.createdTo ? ` created ${rangeText(range)}` : ''} and pick tasks from the WMS`);
         $('wms-pull-btn').disabled = false;
         if (r.needWarehouse) { showNeedWarehouse(r); return; }
         if (!r.ok) { $('wms-test-out').innerHTML = `<div class="note warn"><b>Could not read orders:</b> ${esc(r.error || 'No answer')}</div>`; return; }
@@ -3097,13 +3118,37 @@
         return fromPull[0] || null;
     }
 
+    // ---- Created date range for a pull (default: yesterday + today)
+    const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return isoDay(d); };
+    function setCreatedRange(kind) {
+        const today = isoDay(new Date());
+        const from = { today: today, '2d': daysAgo(1), '7d': daysAgo(6), all: '' }[kind];
+        $('wms-created-from').value = from == null ? daysAgo(1) : from;
+        $('wms-created-to').value = kind === 'all' ? '' : today;
+        markRangeChip();
+    }
+    function markRangeChip() {
+        const f = $('wms-created-from').value, t = $('wms-created-to').value, today = isoDay(new Date());
+        const on = !f && !t ? 'all' : t === today ? { [today]: 'today', [daysAgo(1)]: '2d', [daysAgo(6)]: '7d' }[f] : '';
+        document.querySelectorAll('#wms-created-range .chip-btn').forEach(b => b.classList.toggle('on', b.dataset.range === on));
+    }
+    const createdRange = () => ({ createdFrom: $('wms-created-from').value || '', createdTo: $('wms-created-to').value || '' });
+    const rangeText = r => (r.createdFrom && r.createdTo ? (r.createdFrom === r.createdTo ? shortDay(r.createdFrom) : `${shortDay(r.createdFrom)} – ${shortDay(r.createdTo)}`)
+        : r.createdFrom ? `from ${shortDay(r.createdFrom)}` : r.createdTo ? `until ${shortDay(r.createdTo)}` : 'any date');
+    document.querySelectorAll('#wms-created-range .chip-btn').forEach(b => b.addEventListener('click', () => setCreatedRange(b.dataset.range)));
+    ['wms-created-from', 'wms-created-to'].forEach(id => $(id).addEventListener('change', markRangeChip));
+    setCreatedRange('2d');
+
     async function startWmsImport(r) {
         const all = await cloud('listOrders', [{ days: 0 }]);
         imp.allOrderNumbers = all && all.ok ? new Set(all.orders.map(o => norm(o.orderNumber))) : null;
         const keys = r.keys;
         const aoa = [keys].concat(r.records.map(rec => keys.map(k => (rec[k] == null ? '' : rec[k]))));
         const name = $('wms-name').value.trim() || 'WMS';
-        Object.assign(imp, { fileName: `WMS pull · ${name} · ${r.records.length} order(s)${r.truncated || r.morePages ? ' (more available)' : ''}`,
+        const createdNote = r.created && !r.created.noField ? ` · created ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })}` : '';
+        if (r.created && r.created.noField) toast('The WMS sends no created date (created_at), so the date range was not applied', true);
+        Object.assign(imp, { fileName: `WMS pull · ${name} · ${r.records.length} order(s)${createdNote}${r.truncated || r.morePages ? ' (more available)' : ''}`,
             sheets: { WMS: aoa }, sheetNames: ['WMS'], sheetOffsets: { WMS: { row: 0, col: 0 } }, template: '', selectedCol: null, mapping: {}, defaults: {}, fromWms: true });
         loadSheet('WMS', 1);
         $('imp-file-name').textContent = imp.fileName;
@@ -3128,7 +3173,7 @@
         renderImportMatching();
         setImportStep(2);
         showView('import');
-        toast(`${r.records.length} order(s) read from the WMS${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
+        toast(`${r.records.length} order(s) read from the WMS${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.created && r.created.outOfRange ? `, ${r.created.outOfRange} created outside ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })} left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
     }
 
     /** Small parcel orders use the pick list number (SPK…) as the Order # */

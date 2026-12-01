@@ -1454,6 +1454,12 @@ function wmsPullFetch_(options) {
     }
     got.records = wh.records;
     got.otherWarehouse = wh.otherWarehouse;
+    // Created date range (e.g. yesterday → today). A pick list stays whole: if any DN on it is in range, all come in.
+    if (opts.createdFrom || opts.createdTo) {
+      const cr = wmsByCreated_(cfg, got.records, opts.createdFrom, opts.createdTo);
+      got.records = cr.records;
+      got.created = cr.stats;
+    }
     const pick = cfg.taskUrl ? wmsAddPickers_(cfg, secret, got.records, got.extraAnswers[0]) : null;
     got.seconds = { wms: Math.round((t1 - t0) / 100) / 10, total: Math.round((Date.now() - t0) / 100) / 10 };
     delete got.extraAnswers;
@@ -1503,6 +1509,37 @@ function wmsByWarehouse_(cfg, records) {
   if (!hasField || !want) return { records: records, warehouses: warehouses, hasField: hasField, otherWarehouse: 0 };
   const kept = records.filter(r => String(r.wh_no == null ? '' : r.wh_no).trim().toUpperCase() === want);
   return { records: kept, warehouses: warehouses, hasField: true, otherWarehouse: records.length - kept.length };
+}
+
+/**
+ * The warehouse day ("YYYY-MM-DD") an order was created on. A time with a zone (…Z, +00:00) is put in the
+ * script's time zone (the warehouse's); one without a zone keeps its own date — nothing is shifted.
+ */
+function wmsCreatedDay_(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return '';
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const d = new Date(s);
+    if (isNaN(d)) return '';
+    const tz = (typeof Session !== 'undefined' && Session.getScriptTimeZone) ? Session.getScriptTimeZone() : 'America/Los_Angeles';
+    return Utilities.formatDate(d, tz, 'yyyy-MM-dd');
+  }
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) : '';
+}
+
+/** Keeps orders created from..to (inclusive, "YYYY-MM-DD"); every DN of a pick list that has one in range. */
+function wmsByCreated_(cfg, records, from, to) {
+  const f = String(cfg.createdField || 'created_at');
+  const plField = cfg.groupField || 'pickinglist_no_byproduct';
+  // The WMS sends no created date at all: no date filter (rather than leaving everything out)
+  if (!records.some(r => f in r)) return { records: records, stats: { from: from || '', to: to || '', kept: records.length, outOfRange: 0, noField: true } };
+  const inRange = r => { const d = wmsCreatedDay_(r[f]); return d && (!from || d >= from) && (!to || d <= to); };
+  const keepLists = {};
+  records.forEach(r => { const pl = wmsPickList_(r, plField); if (pl && inRange(r)) keepLists[pl] = true; });
+  const kept = records.filter(r => inRange(r) || keepLists[wmsPickList_(r, plField)]);
+  return { records: kept, stats: { from: from || '', to: to || '', kept: kept.length, outOfRange: records.length - kept.length,
+    noDate: records.filter(r => !wmsCreatedDay_(r[f])).length } };
 }
 
 /** UPS / FedEx / USPS / DHL (not "… Freight") — same rule as the staging page's small parcel lanes. */

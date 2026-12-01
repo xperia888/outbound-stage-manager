@@ -27,19 +27,24 @@ WMS_ORDERS = [
 wms_calls = []
 ONUS_TOKEN = 'onus-bearer-xyz'
 ONUS_USER, ONUS_PW = 'tester@example.com', 'test-pw-1'   # fake WMS account (test server only)
+import datetime as _dt
+TODAY_WMS = _dt.datetime.now().strftime('%Y-%m-%d 09:00:00')          # WMS local time, no zone
+OLD_WMS = (_dt.datetime.now() - _dt.timedelta(days=10)).strftime('%Y-%m-%d 09:00:00')
 ONUS_ROWS = [  # shaped like the ONUS WMS Outbound Query answer (plain array)
-    {'outbound_id': 434200, 'wh_no': 'ONUS-CHINO', 'outbound_no': 'DN-CHINO-1', 'order_no': 'OB9', 'outbound_status': 'ALLOCATED', 'pickinglist_no_byproduct': 'SPK-CHINO-1',
+    {'outbound_id': 434200, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-CHINO', 'outbound_no': 'DN-CHINO-1', 'order_no': 'OB9', 'outbound_status': 'ALLOCATED', 'pickinglist_no_byproduct': 'SPK-CHINO-1',
      'owner_name': 'CHINO ONLY', 'ttl_pallet': 2, 'carrier_name': 'Saia'},
-    {'outbound_id': 434126, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201697', 'order_no': 'OB20261120241167', 'po_no': 'SF-RO-20261120-27139', 'outbound_status': 'ALLOCATED',
+    {'outbound_id': 434126, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201697', 'order_no': 'OB20261120241167', 'po_no': 'SF-RO-20261120-27139', 'outbound_status': 'ALLOCATED',
      'pickinglist_no_byproduct': 'SPK202611200082', 'owner_name': 'Etekcity Corp', 'outbound_type': 'dropship', 'ttl_box': 12, 'ttl_pallet': 3,
      'carrier_name': 'UPS Ground', 'scac': 'UPSN', 'bol_no': None, 'consignee_city': 'Reno', 'consignee_state': 'NV', 'ship_no_later': '2026-11-29 00:00:00', 'outbound_note': None},
-    {'outbound_id': 434123, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201694', 'order_no': 'OB20261120241164', 'po_no': 'SF-RO-20261120-27140', 'outbound_status': 'ALLOCATED',
+    {'outbound_id': 434123, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201694', 'order_no': 'OB20261120241164', 'po_no': 'SF-RO-20261120-27140', 'outbound_status': 'ALLOCATED',
      'pickinglist_no_byproduct': 'SPK202611200082', 'owner_name': 'Etekcity Corp', 'ttl_box': 2, 'ttl_pallet': 1, 'carrier_name': 'UPS Ground', 'consignee_city': 'Reno', 'consignee_state': 'NV'},
-    {'outbound_id': 434130, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201700', 'order_no': 'OB5', 'po_no': 'PO-LTL', 'outbound_status': 'ALLOCATED', 'pickinglist_no_byproduct': 'SPK202611200090',
+    {'outbound_id': 434130, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201700', 'order_no': 'OB5', 'po_no': 'PO-LTL', 'outbound_status': 'ALLOCATED', 'pickinglist_no_byproduct': 'SPK202611200090',
      'owner_name': 'Etekcity Corp', 'ttl_box': 60, 'ttl_pallet': 6, 'carrier_name': 'Saia'},
-    {'outbound_id': 434127, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201698', 'order_no': 'OB2', 'po_no': 'PO-2', 'outbound_status': 'SHIPPED', 'owner_name': 'Etekcity Corp', 'ttl_pallet': 1},
-    {'outbound_id': 434128, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-E2E-1', 'order_no': 'OB3', 'po_no': 'PO-3', 'outbound_status': 'PICKING', 'pickinglist_no_byproduct': 'SPK-E2E-1', 'owner_name': 'NOT THIS', 'ttl_pallet': 50},
-    {'outbound_id': 434129, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-OLD-7', 'order_no': 'OB4', 'outbound_status': 'SHIPPED', 'owner_name': 'NOT THIS EITHER', 'pickinglist_no_byproduct': 'SPK-OLD-7'},
+    {'outbound_id': 434127, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201698', 'order_no': 'OB2', 'po_no': 'PO-2', 'outbound_status': 'SHIPPED', 'owner_name': 'Etekcity Corp', 'ttl_pallet': 1},
+    {'outbound_id': 434128, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-E2E-1', 'order_no': 'OB3', 'po_no': 'PO-3', 'outbound_status': 'PICKING', 'pickinglist_no_byproduct': 'SPK-E2E-1', 'owner_name': 'NOT THIS', 'ttl_pallet': 50},
+    {'outbound_id': 434129, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-OLD-7', 'order_no': 'OB4', 'outbound_status': 'SHIPPED', 'owner_name': 'NOT THIS EITHER', 'pickinglist_no_byproduct': 'SPK-OLD-7'},
+    {'outbound_id': 434300, 'created_at': OLD_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-OLD-CREATED', 'order_no': 'OB77', 'outbound_status': 'ALLOCATED',
+     'pickinglist_no_byproduct': 'SPK-OLD-CR', 'owner_name': 'Old Co', 'ttl_pallet': 1, 'carrier_name': 'Saia'},   # created 10 days ago: outside the default range
 ]
 ONUS_TASKS = [
     {'task_id': 9001, 'type': 'PICKING', 'status': 'COMPLETED', 'group_no': 'SPK202611200082', 'assigned_to': 'Maria L', 'assigned_to_id': 77, 'assigned_by': 'Lead Lee', 'created_by': 'Lead Lee', 'created_at': '2026-11-24 10:15:00'},
@@ -677,6 +682,10 @@ async def main():
         await pg.click('#wms-pull-btn'); await pg.wait_for_timeout(2500)
         mapped = await pg.evaluate("Object.fromEntries(Object.entries(imp.mapping).map(([k, v]) => [k, v.map(i => imp.headers[i]).join(' + ')]))")
         record('ONUS pull: picker comes from the picking task (assigned_to)', mapped.get('picker') == 'picker_name', mapped)
+        record('Created range: default is yesterday + today; the order created 10 days ago is left out',
+               await pg.evaluate("[...document.querySelectorAll('#wms-created-range .chip-btn.on')].map(b => b.dataset.range).join()") == '2d'
+               and 'DN-OLD-CREATED' not in json.dumps(await pg.evaluate("imp.sheets.WMS")) and 'created' in (await pg.text_content('#imp-file-name') or ''),
+               await pg.text_content('#imp-file-name'))
         record('ONUS pull: Order # = DN, or the SPK pick list for small parcel', mapped.get('orderNumber') == 'order_number' and mapped.get('customer') == 'owner_name'
                and mapped.get('pallets') == 'ttl_pallet' and mapped.get('destination') == 'consignee_city + consignee_state' and 'status' not in mapped, mapped)
         await pg.click('#imp-preview-btn'); await pg.wait_for_timeout(400)
