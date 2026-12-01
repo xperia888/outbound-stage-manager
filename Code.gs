@@ -1053,8 +1053,8 @@ function reportData_(options) {
 // password is write-only (never sent back). Pulled orders go through the portal's import
 // matching and are imported "add new only": orders already in Order Intake are never changed.
 // =====================================================================================
-const WMS_PULL_MAX_RECORDS_ = 5000;
-const WMS_PULL_MAX_PAGES_ = 50;
+const WMS_PULL_MAX_RECORDS_ = 20000;   // most orders one pull returns (Page size × Max pages is the usual limit)
+const WMS_PULL_MAX_PAGES_ = 100;
 const WMS_PULL_BATCH_ = 5;   // order pages asked for at the same time
 const WMS_PULL_KEEP_BACKUPS_ = 3;
 const WMS_PULL_FIELDS_ = ['name', 'url', 'method', 'body', 'auth', 'headerName', 'username', 'queryName', 'tokenUrl', 'clientId', 'scope',
