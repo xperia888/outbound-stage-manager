@@ -669,6 +669,7 @@
                         <button type="button" class="btn danger hidden" id="tpl-delete">Delete</button>
                         <div class="msg" id="tpl-msg"></div>
                     </div>
+                    <div class="note warn hidden" id="imp-more-warn"></div>
                     <div class="file-bar">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
                         <span class="name" id="imp-file-name"></span>
@@ -810,7 +811,8 @@
                             <div class="field"><label for="wms-size-param">Page-size parameter</label><input type="text" id="wms-size-param" maxlength="60" placeholder="limit"></div>
                             <div class="field"><label for="wms-page-size">Page size</label><input type="number" id="wms-page-size" min="1" max="1000" placeholder="100"></div>
                             <div class="field"><label for="wms-first-page">First page</label><select id="wms-first-page"><option value="1">1</option><option value="0">0</option></select></div>
-                            <div class="field"><label for="wms-max-pages">Max pages</label><input type="number" id="wms-max-pages" min="1" max="50" placeholder="10"></div>
+                            <div class="field"><label for="wms-max-pages">Max pages</label><input type="number" id="wms-max-pages" min="1" max="100" placeholder="10">
+                                <div class="hint" id="wms-limit-hint"></div></div>
                             <div class="field"><label for="wms-lookback">Look back (days)</label><input type="number" id="wms-lookback" min="0" max="365" placeholder="7"></div>
                             <div class="field"><label for="wms-skip-field">Leave out records where field…</label><input type="text" id="wms-skip-field" maxlength="100" placeholder="outbound_status"></div>
                             <div class="field"><label for="wms-skip-values">…is one of (comma-separated)</label><input type="text" id="wms-skip-values" maxlength="300" placeholder="SHIPPED, CANCELLED"></div>
@@ -935,7 +937,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.62';
+    const APP_VERSION = '1.63';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -2823,8 +2825,9 @@
         // WMS login API: POST /api/login {username, password, client: web_client} → Bearer token
         auth: 'login', loginUrl: 'https://prd-onus.target-ai.com:18890/api/login',
         loginBody: '{"username":"{{username}}","password":"{{password}}","client":"web_client"}', tokenPath: '',
-        body: JSON.stringify({ startRow: 0, endRow: 100, rowGroupCols: [], valueCols: [], pivotCols: [], pivotMode: false, groupKeys: [], filterModel: {}, sortModel: [{ colId: 'created_at', sort: 'desc' }] }, null, 1),
-        paging: 'rows', pageSize: '100', maxPages: '10', listPath: '', skipField: 'outbound_status', skipValues: 'SHIPPED, CANCELLED, CANCELED, VOID',
+        body: JSON.stringify({ startRow: 0, endRow: 500, rowGroupCols: [], valueCols: [], pivotCols: [], pivotMode: false, groupKeys: [], filterModel: {}, sortModel: [{ colId: 'created_at', sort: 'desc' }] }, null, 1),
+        // Page size 500 × Max pages 20: up to 10,000 orders a pull (busy Mondays)
+        paging: 'rows', pageSize: '500', maxPages: '20', listPath: '', skipField: 'outbound_status', skipValues: 'SHIPPED, CANCELLED, CANCELED, VOID',
         // Outbound Task Query: picking tasks (status spelling "CANCLE" is the WMS's own)
         taskUrl: 'https://prd-onus.target-ai.com:18890/api/task/query/for/outbound', taskPageSize: '50000', taskType: 'PICKING',
         taskBody: JSON.stringify({ startRow: 0, endRow: 50000, rowGroupCols: [], valueCols: [], pivotCols: [], pivotMode: false, groupKeys: [],
@@ -2851,6 +2854,7 @@
         document.querySelectorAll('.wms-more').forEach(d => { d.open = true; });
         wmsShowFields();
         ($('wms-username').value ? $('wms-secret') : $('wms-username')).focus();
+        wmsLimitHint();
         toast('ONUS WMS settings filled in — enter your WMS username and password, then Sign in to WMS');
     });
     let wmsState = { hasSecret: false, lastPullAt: '', login: null };
@@ -2904,6 +2908,13 @@
     }
     $('wms-wh-no').addEventListener('change', () => wmsSave(true));
 
+    /** "Up to 10,000 orders a pull" under Max pages */
+    function wmsLimitHint() {
+        const n = (Number($('wms-page-size').value) || 100) * (Number($('wms-max-pages').value) || 10);
+        $('wms-limit-hint').textContent = `Up to ${n.toLocaleString()} orders a pull (Page size × Max pages)`;
+    }
+    ['wms-page-size', 'wms-max-pages'].forEach(id => $(id).addEventListener('input', wmsLimitHint));
+
     function wmsApply(r) {
         wmsWarehouseOptions((r.config || {}).whNo || '', null);
         wmsState = { hasSecret: !!r.hasSecret, lastPullAt: r.lastPullAt || '', login: r.login || null };
@@ -2914,6 +2925,7 @@
             else el.value = c[k] || '';
         });
         if (c.auth === 'login') $('wms-username').value = store.get(wmsUserKey(WH)) || '';   // kept on this PC
+        wmsLimitHint();
         $('wms-secret').value = '';
         $('wms-status').innerHTML = !c.url ? '<span class="chip waiting">Not set up</span>'
             : `<span class="chip shipped">Set up${c.name ? ' · ' + esc(c.name) : ''}</span>`;
@@ -3095,6 +3107,13 @@
             sheets: { WMS: aoa }, sheetNames: ['WMS'], sheetOffsets: { WMS: { row: 0, col: 0 } }, template: '', selectedCol: null, mapping: {}, defaults: {}, fromWms: true });
         loadSheet('WMS', 1);
         $('imp-file-name').textContent = imp.fileName;
+        // The WMS had more orders than this pull reads: say so plainly
+        const limit = (Number($('wms-page-size').value) || 100) * (Number($('wms-max-pages').value) || 10);
+        $('imp-more-warn').classList.toggle('hidden', !(r.truncated || r.morePages));
+        $('imp-more-warn').innerHTML = r.truncated || r.morePages
+            ? `<b>The WMS has more orders than this pull reads</b> (Page size × Max pages = ${limit.toLocaleString()}). The newest ones are here; import them, then raise <b>Max pages</b> or <b>Page size</b> in API Connector → More options and pull again for the rest.`
+            : '';
+        if (r.truncated || r.morePages) toast(`The WMS has more than ${limit.toLocaleString()} orders — raise Max pages to read them all`, true);
         await loadImportTemplates();   // the shared templates, before choosing one
         const wmsTpl = pickWmsTemplate();
         if (wmsTpl) {

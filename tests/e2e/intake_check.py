@@ -630,7 +630,8 @@ async def main():
         # ONUS WMS preset: POST outbound query, Bearer token, startRow/endRow paging, built-in matching
         await pg.click('#wms-preset-btn'); await pg.wait_for_timeout(200)
         preset = await pg.evaluate("[$('wms-url').value, $('wms-method').value, $('wms-auth').value, $('wms-paging').value, $('wms-skip-field').value, JSON.parse($('wms-body').value).endRow]")
-        record('"Use ONUS WMS settings" fills in the Outbound Query setup', preset == ['https://prd-onus.target-ai.com:18890/api/outbound/query', 'POST', 'login', 'rows', 'outbound_status', 100], preset)
+        record('"Use ONUS WMS settings" fills in the Outbound Query setup', preset == ['https://prd-onus.target-ai.com:18890/api/outbound/query', 'POST', 'login', 'rows', 'outbound_status', 500], preset)
+        record('ONUS preset reads up to 10,000 orders a pull (500 × 20)', await pg.input_value('#wms-max-pages') == '20' and '10,000' in (await pg.text_content('#wms-limit-hint') or ''), await pg.text_content('#wms-limit-hint'))
         record('ONUS preset signs in through the WMS login API', await pg.input_value('#wms-login-url') == 'https://prd-onus.target-ai.com:18890/api/login'
                and json.loads(await pg.input_value('#wms-login-body')).get('client') == 'web_client' and await pg.is_visible('#wms-login-btn'))
         await pg.fill('#wms-url', 'https://fake-wms.local/api/outbound/query')   # the test WMS instead of the real one
@@ -732,6 +733,12 @@ async def main():
                'SPK202611200082 is already in Order Intake' in ex1 and 'small parcel' in ex1
                and 'not the chosen ONUS-ONT' in ex2 and 'is not in what the pull reads' in ex3, [ex1[:200], ex2[:200], ex3[:160]])
         await pg.locator('#wms-pull-card').screenshot(path=f'{OUT}/wms_explain.png')
+        # A pull that hits Page size × Max pages says so plainly
+        await pg.evaluate("document.querySelector('#wms-pull-card details')?.setAttribute('open', '')")
+        await pg.fill('#wms-max-pages', '1'); await pg.click('#wms-pull-btn'); await pg.wait_for_timeout(3000)
+        warn = await pg.text_content('#imp-more-warn') if await pg.is_visible('#imp-more-warn') else ''
+        record('Pull limit: when the WMS has more orders than the pull reads, the import screen says so', 'more orders than this pull reads' in warn and '(Page size × Max pages = 2)' in warn, warn)
+        await pg.evaluate("setWmsImportLock(false); showView('api')"); await pg.fill('#wms-max-pages', '20'); await pg.click('#wms-save-btn'); await pg.wait_for_timeout(1000)
         await pg.evaluate("showView('orders')")
         # Fill missing pickers on orders already here (DN-OLD-7 has none): list, then fill only that cell
         await pg.click('#tabs button[data-view="api"]'); await pg.wait_for_timeout(300)
