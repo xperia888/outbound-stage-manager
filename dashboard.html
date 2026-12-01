@@ -637,6 +637,30 @@
     @media (prefers-reduced-motion: reduce) {
         body.fx3d *, body.fx3d *::before, body.fx3d *::after { animation: none !important; transition: none !important; }
     }
+
+    /* Click a loading dock → ship everything loaded there */
+    .door.active { cursor: pointer; transition: transform 0.15s, box-shadow 0.15s; }
+    .door.active:hover, .door.active:focus-visible { outline: 3px solid var(--brand); outline-offset: 1px; }
+    .ship-dock { position: absolute; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
+        background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(3px); }
+    .ship-dock.hidden { display: none; }
+    .sd-box { width: 720px; max-height: 80%; overflow: auto; background: var(--surface-1, #fff); color: var(--text-primary);
+        border-radius: 18px; padding: 26px 30px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45); border: 1px solid var(--line); }
+    .sd-box h2 { font-size: 30px; font-weight: 800; }
+    .sd-sub { font-size: 17px; color: var(--text-secondary); margin-top: 6px; }
+    .sd-list { margin-top: 16px; display: grid; gap: 8px; }
+    .sd-row { display: flex; align-items: baseline; gap: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+    .sd-row .o { font-family: var(--mono); font-weight: 800; font-size: 20px; }
+    .sd-row .c { color: var(--text-secondary); font-size: 15px; flex: 1; }
+    .sd-row .n { font-weight: 800; font-size: 20px; font-variant-numeric: tabular-nums; }
+    .sd-name { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 15px; color: var(--text-secondary); }
+    .sd-name input { flex: 1; font: inherit; font-size: 17px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-0); color: var(--text-primary); }
+    .sd-msg { min-height: 22px; margin-top: 10px; font-weight: 700; font-size: 16px; }
+    .sd-msg.err { color: var(--critical); } .sd-msg.ok { color: var(--good); }
+    .sd-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 14px; }
+    .sd-btn { font: 800 18px var(--font); padding: 12px 22px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-primary); cursor: pointer; }
+    .sd-btn.primary { background: var(--good); border-color: var(--good); color: #fff; }
+    .sd-btn:disabled { opacity: 0.55; cursor: default; }
 </style>
 </head>
 <body>
@@ -668,6 +692,19 @@
     <main>
         <section class="floor" aria-label="Staging floor plan">
             <div id="flash-banner" class="flash-banner" aria-live="polite"></div>
+            <div id="ship-dock" class="ship-dock hidden" role="dialog" aria-modal="true" aria-labelledby="ship-dock-title">
+                <div class="sd-box">
+                    <h2 id="ship-dock-title"></h2>
+                    <p class="sd-sub" id="ship-dock-sub"></p>
+                    <div class="sd-list" id="ship-dock-list"></div>
+                    <label class="sd-name">Your name (for the scan log) <input type="text" id="ship-dock-by" maxlength="60" autocomplete="off" placeholder="optional"></label>
+                    <div class="sd-msg" id="ship-dock-msg"></div>
+                    <div class="sd-actions">
+                        <button type="button" class="sd-btn" id="ship-dock-cancel">Cancel</button>
+                        <button type="button" class="sd-btn primary" id="ship-dock-go"></button>
+                    </div>
+                </div>
+            </div>
             <div class="floor-title">
                 <span class="sec-tag" style="--sec-accent: var(--sec-docks-accent)">Loading docks</span>
                 <span class="legend">
@@ -716,7 +753,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.65';
+    const APP_VERSION = '1.66';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -825,6 +862,58 @@
         }
         render();
     }
+
+    // ---- Click a loading dock → ship everything loaded there (after a confirm)
+    let shipDockState = null;   // { dock, label, palletIds }
+    function openShipDock(dockKey) {
+        const load = dockLoads.get(dockKey);
+        if (!load || !load.pallets.length) return;
+        const label = dockLabel(load.door);
+        const byOrder = new Map();
+        load.pallets.forEach(p => {
+            const o = norm(p.orderNumber) || 'NO ORDER';
+            const e = byOrder.get(o) || { carrier: p.carrier || '', n: 0 };
+            e.n++;
+            byOrder.set(o, e);
+        });
+        shipDockState = { dock: load.door, label, palletIds: load.pallets.map(p => p.id) };
+        document.getElementById('ship-dock-title').textContent = `Ship everything at ${label}?`;
+        document.getElementById('ship-dock-sub').textContent = `${load.pallets.length} pallet${load.pallets.length === 1 ? '' : 's'} of ${byOrder.size} order${byOrder.size === 1 ? '' : 's'} are marked Loaded & Shipped and leave the floor — the same as shipping them in the staging app.`;
+        document.getElementById('ship-dock-list').innerHTML = [...byOrder.entries()].map(([o, e]) =>
+            `<div class="sd-row"><span class="o">${esc(o)}</span><span class="c">${esc(e.carrier || 'No carrier')}</span><span class="n">${e.n} plt${e.n === 1 ? '' : 's'}</span></div>`).join('');
+        document.getElementById('ship-dock-by').value = store.get('outbound_dashboard_ship_by') || '';
+        const go = document.getElementById('ship-dock-go');
+        go.textContent = `Ship ${load.pallets.length} pallet${load.pallets.length === 1 ? '' : 's'}`;
+        go.disabled = false;
+        document.getElementById('ship-dock-msg').textContent = '';
+        document.getElementById('ship-dock-msg').className = 'sd-msg';
+        document.getElementById('ship-dock').classList.remove('hidden');
+        go.focus();
+    }
+    function closeShipDock() { shipDockState = null; document.getElementById('ship-dock').classList.add('hidden'); }
+    async function confirmShipDock() {
+        if (!shipDockState) return;
+        const go = document.getElementById('ship-dock-go'), msg = document.getElementById('ship-dock-msg');
+        const key = WAREHOUSES[WH].noCode ? 'test-mode' : store.get(codeKey(WH));
+        const by = document.getElementById('ship-dock-by').value.trim();
+        if (by) store.set('outbound_dashboard_ship_by', by);
+        go.disabled = true;
+        msg.className = 'sd-msg'; msg.textContent = 'Shipping…';
+        let r;
+        try { r = await cloud('shipDock', key, WH, [shipDockState.dock, { palletIds: shipDockState.palletIds, by, device: 'TV dashboard' }]); }
+        catch (e) { r = { ok: false, error: String(e.message || e) }; }
+        if (!r || !r.ok) { msg.className = 'sd-msg err'; msg.textContent = (r && r.error) || 'Could not ship'; go.disabled = false; return; }
+        msg.className = 'sd-msg ok';
+        msg.textContent = `✓ Shipped ${r.shipped} pallet${r.shipped === 1 ? '' : 's'} (${r.orders.join(', ')})${r.skipped ? ` · ${r.skipped} had already left` : ''}`;
+        await refresh();
+        setTimeout(closeShipDock, 1600);
+    }
+    document.getElementById('docks-row').addEventListener('click', e => { const d = e.target.closest('.door.active'); if (d) openShipDock(d.dataset.dock); });
+    document.getElementById('docks-row').addEventListener('keydown', e => { const d = e.target.closest('.door.active'); if (d && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openShipDock(d.dataset.dock); } });
+    document.getElementById('ship-dock-cancel').addEventListener('click', closeShipDock);
+    document.getElementById('ship-dock-go').addEventListener('click', confirmShipDock);
+    document.getElementById('ship-dock').addEventListener('click', e => { if (e.target.id === 'ship-dock') closeShipDock(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && shipDockState) closeShipDock(); });
 
     // ---- Lane flash: a search on the staging page (order / location / carrier) flashes the matching lanes here
     const LANE_FLASH_MS = 12000;
@@ -1054,6 +1143,7 @@
         const L = FLOOR_LAYOUT;
         const loadingDoorSet = new Set(L.loadingDocks.map(norm));
         const docksRow = document.getElementById('docks-row');
+        dockLoads.clear();
         docksRow.style.gridTemplateColumns = `repeat(${L.loadingDocks.length}, minmax(0, 1fr))`;
         docksRow.innerHTML = L.loadingDocks.map(door =>
             renderDock(door, pallets.filter(p => norm(p.dockNumber) === norm(door)), colById)).join('');
@@ -1213,6 +1303,9 @@
     const dockLabel = d => String(d).replace(/^DOCK-?0*(?=\d)/i, 'D').replace(/^RAMP$/i, 'Ramp');
 
     /** A loading dock and what's being loaded there. */
+    // Docks with pallets (this render): dock → { door, pallets } — for "click a dock to ship it"
+    const dockLoads = new Map();
+
     function renderDock(door, atDoor, colById) {
         const name = esc(dockLabel(door));
         if (!atDoor.length) {
@@ -1223,7 +1316,8 @@
         const lanes = [...new Set(atDoor.map(p => (colById.get(p.columnId) || {}).name).filter(Boolean))];
         const oldest = atDoor.reduce((m, p) => Math.min(m, Number(p.createdAt) || Date.now()), Date.now());
         const worst = ['overweek', 'overdue', 'warning'].find(l => atDoor.some(p => dwellLevel(p) === l));
-        return `<div class="door active">
+        dockLoads.set(norm(door), { door, pallets: atDoor });
+        return `<div class="door active" data-dock="${esc(norm(door))}" role="button" tabindex="0" title="Click to ship everything loaded at ${name}">
             <div class="head"><span class="name">${name}</span><span class="state">Loading</span></div>
             <div class="ord">${esc(orders[0])}${orders.length > 1 ? ` <small>+${orders.length - 1}</small>` : ''}</div>
             <div class="line">${esc(carriers[0] || 'No carrier')}</div>

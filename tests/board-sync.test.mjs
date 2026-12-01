@@ -1630,3 +1630,34 @@ test('WMS pull: created date range (warehouse day); a pick list stays whole; no 
     assert.equal(r2.records.length, 4);
     assert.equal(r2.created.noField, true);
 });
+
+test('shipDock: ships only the pallets seen at that dock, like the staging page; floor code only; SHIP scan events', () => {
+    const { ctx, call, sheets } = wmsGs();
+    const api = (fn, args, key = 'secret-1') => JSON.parse(JSON.stringify(ctx.api({ fn, key, args })));
+    const state = { columns: [{ id: 'c1', name: 'S51' }, { id: 'c2', name: 'S52' }],
+        pallets: [
+            { id: 'p1', slp: 'SLP1', columnId: 'c1', orderNumber: 'so-1', dockNumber: 'D7', carrier: 'Saia', createdAt: 100 },
+            { id: 'p2', slp: 'SLP2', columnId: 'c2', orderNumber: 'SO-1', dockNumber: 'd7', carrier: 'Saia', doubleStacked: true, createdAt: 200 },
+            { id: 'p3', slp: 'SLP3', columnId: 'c2', orderNumber: 'SO-2', dockNumber: 'D7', createdAt: 300 },   // arrived after the TV showed D7
+            { id: 'p4', slp: 'SLP4', columnId: 'c1', orderNumber: 'SO-3', dockNumber: 'D3', createdAt: 400 },
+            { id: 'p5', slp: 'SLP5', columnId: 'c1', orderNumber: 'SO-4', createdAt: 500 }],
+        shippedPallets: [{ id: 'old', orderNumber: 'SO-0', shippedAt: 1 }] };
+    api('saveBoardState', [JSON.stringify(state), null]);
+    assert.equal(call('shipDock', ['D7', { palletIds: ['p1'] }]).ok, false, 'not for the CS code');
+    assert.match(api('shipDock', ['D7', { palletIds: [] }]).error, /No pallets/);
+    const r = api('shipDock', ['D7', { palletIds: ['p1', 'p2', 'p4'], by: 'Lee', device: 'TV dashboard' }]);
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.shipped, 2, 'p4 is at another dock');
+    assert.deepEqual(r.orders, ['SO-1']);
+    const after = JSON.parse(api('loadBoardState', []).stateJson);
+    assert.deepEqual(after.pallets.map(p => p.id), ['p3', 'p4', 'p5']);
+    assert.deepEqual(after.shippedPallets.map(p => p.id), ['p1', 'p2', 'old']);
+    const s1 = after.shippedPallets[0];
+    assert.deepEqual([s1.slp, s1.orderNumber, s1.fromLocation, s1.dockNumber, s1.carrier, s1.stagedAt], ['SLP1', 'SO-1', 'S51', 'D7', 'Saia', 100]);
+    assert.equal(after.shippedPallets[1].doubleStacked, true);
+    assert.ok(s1.shippedAt > 1000);
+    const log = sheets.get('Scan Log').rows.slice(1);
+    assert.deepEqual(log.map(x => [x[1], x[2], x[5], x[10], x[11]]), [['SHIP', 'SLP1', 'D7', 'TV dashboard', 'Lee'], ['SHIP', 'SLP2', 'd7', 'TV dashboard', 'Lee']]);
+    // Again: nothing left of what was seen
+    assert.match(api('shipDock', ['D7', { palletIds: ['p1', 'p2'] }]).error, /shipped already/);
+});

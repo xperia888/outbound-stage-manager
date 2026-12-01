@@ -55,7 +55,7 @@ WAREHOUSES_.TEST.pickerNamesProperty = 'PICKER_NAMES_TEST';
 
 /** What each kind of key may call. */
 const ROLE_FUNCTIONS_ = {
-  floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
+  floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
@@ -165,6 +165,7 @@ function runRequest_(req, role) {
       return r;
     }
     case 'flashLanes': return flashLanes_(args[0]);
+    case 'shipDock': return shipDock_(args[0], args[1]);
     case 'saveBoardState': return saveBoardState_(args[0], args[1]);
     case 'logScanEvents': return logScanEvents_(args[0]);
     case 'listOrders': return listOrders_(args[0]);
@@ -325,6 +326,64 @@ function getScanLogSheet_() {
  * Events already logged (same Event ID, e.g. a retry after a dropped connection)
  * are skipped. Returns the IDs the page can now forget.
  */
+/**
+ * Ship everything loaded at one dock (from the TV dashboard): moves those pallets to Shipped exactly as the
+ * staging page does (same shipped record, a SHIP scan event each). Only the pallets the person saw are shipped
+ * (options.palletIds) — one that arrived at the dock meanwhile stays. Saved through saveBoardState_'s conflict
+ * check, retried if another device saved in between.
+ * options: { palletIds: [...], by: name, device: label }
+ */
+function shipDock_(dock, options) {
+  const opts = options || {};
+  const key = String(dock || '').trim().toUpperCase();
+  if (!key) return { ok: false, error: 'No dock' };
+  const ids = Array.isArray(opts.palletIds) ? opts.palletIds.map(String) : null;
+  if (!ids || !ids.length) return { ok: false, error: 'No pallets to ship' };
+  const want = {};
+  ids.forEach(id => { want[id] = true; });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cur = loadBoardState_();
+    if (!cur.ok) return cur;
+    if (!cur.stateJson) return { ok: false, error: 'The board is empty' };
+    const state = JSON.parse(cur.stateJson);
+    const pallets = Array.isArray(state.pallets) ? state.pallets : [];
+    const colName = {};
+    (state.columns || []).forEach(c => { colName[c.id] = c.name; });
+    const ship = pallets.filter(p => p && want[String(p.id)] && String(p.dockNumber || '').trim().toUpperCase() === key);
+    if (!ship.length) return { ok: false, error: 'Nothing at ' + dock + ' to ship any more — it may have been shipped already' };
+    const now = Date.now();
+    const shippedIds = {};
+    const records = ship.map(p => {
+      shippedIds[p.id] = true;
+      return {
+        id: p.id, slp: p.slp, orderNumber: normalizeOrderNumber_(p.orderNumber),
+        fromLocation: colName[p.columnId] || 'Unknown', dockNumber: p.dockNumber || '',
+        carrier: p.carrier || '', destination: p.destination || '', notes: p.notes || '',
+        doubleStacked: Boolean(p.doubleStacked), stagedAt: p.createdAt || now, shippedAt: now
+      };
+    });
+    state.pallets = pallets.filter(p => !shippedIds[p.id]);
+    state.shippedPallets = records.concat(Array.isArray(state.shippedPallets) ? state.shippedPallets : []);
+    const saved = saveBoardState_(JSON.stringify(state), cur.updatedAt || '');
+    if (saved.conflict) continue;   // another device saved just now: read again and retry
+    if (!saved.ok) return saved;
+    const device = String(opts.device || 'TV dashboard').slice(0, 60);
+    const by = String(opts.by || '').trim().slice(0, 80);
+    try {
+      logScanEvents_(ship.map((p, i) => ({
+        id: 'evt-' + now + '-dock-' + i + '-' + String(p.id).slice(-6), time: now, action: 'SHIP', slp: p.slp || '',
+        orderNumber: normalizeOrderNumber_(p.orderNumber), fromLane: colName[p.columnId] || '', toLane: p.dockNumber || '',
+        doubleStacked: Boolean(p.doubleStacked), carrier: p.carrier || '', destination: p.destination || '',
+        dockNumber: p.dockNumber || '', device: device, user: by
+      })));
+    } catch (e) { /* the board is already saved */ }
+    const orders = [];
+    records.forEach(r => { if (orders.indexOf(r.orderNumber) === -1) orders.push(r.orderNumber); });
+    return { ok: true, shipped: records.length, orders: orders, skipped: ids.length - records.length, updatedAt: saved.updatedAt };
+  }
+  return { ok: false, error: 'The board kept changing — try again' };
+}
+
 function logScanEvents_(events) {
   const list = Array.isArray(events) ? events.slice(0, SCAN_LOG_MAX_BATCH) : [];
   if (list.length === 0) return { ok: true, loggedIds: [] };
