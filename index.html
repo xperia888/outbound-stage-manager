@@ -219,8 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.67</span>
-                        <a id="pull-paused-chip" href="intake.html" class="hidden inline-flex items-center gap-1 text-[10px] font-extrabold bg-red-600 text-white border border-red-400 px-2 py-0.5 rounded-full animate-pulse" role="status">⚠ WMS pull paused</a>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.65</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1790,7 +1789,7 @@
                 </button>
             </div>
             <div class="p-4 space-y-4">
-                <p id="confirm-modal-message" class="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line max-h-[50vh] overflow-y-auto"></p>
+                <p id="confirm-modal-message" class="text-xs sm:text-sm text-slate-700 leading-relaxed"></p>
                 <div class="flex items-center justify-end gap-2">
                     <button type="button" onclick="closeConfirmModal()" class="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer">
                         Cancel
@@ -1917,7 +1916,6 @@
                         </label>
                     </div>
                     <div class="flex items-center gap-1.5">
-                        <button type="button" id="reorg-undo-btn" onclick="undoLastConsolidation()" class="px-2 py-1 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg cursor-pointer" title="Move the pallets of the last consolidation back to the lanes they came from">↩ Undo last consolidation</button>
                         <button type="button" onclick="toggleAllReorgMoveCheckboxes(true)" class="px-2 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer">Select All</button>
                         <button type="button" onclick="toggleAllReorgMoveCheckboxes(false)" class="px-2 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer">None</button>
                     </div>
@@ -1989,7 +1987,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.67';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.65';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -2784,13 +2782,6 @@
                         if (!res || !res.ok) {
                             if (!isBackgroundPoll && !res?.unauthorized) setCloudSyncStatus('error', 'Sync Error (Retry)');
                             return;
-                        }
-                        // The automatic WMS pull is paused (e.g. the WMS sign-in expired)
-                        const pp = res.autoPull && res.autoPull.paused;
-                        const ppEl = document.getElementById('pull-paused-chip');
-                        if (ppEl) {
-                            ppEl.classList.toggle('hidden', !pp);
-                            if (pp) ppEl.title = `Automatic pull paused since ${new Date(pp.since).toLocaleString()}${pp.reason === 'signin' ? ' — WMS sign-in expired. Sign in on Order Intake → API Connector.' : ''}`;
                         }
 
                         if (lastCloudSaveFailed) {
@@ -7216,85 +7207,6 @@
                 setTimeout(() => laneCard.classList.remove('lane-highlight-ring'), 3400);
             }
             showToast(`Highlighted ${col ? col.name : 'lane'} (${highlightedOrderNumber})`, 'info');
-        }
-
-        /**
-         * Undo a consolidation: every pallet it moved still carries "Consolidated from A → B" as its
-         * newest history entry. Those pallets (still in B) go back to A. Pallets moved, shipped or
-         * changed since then are left where they are and listed.
-         */
-        const CONSOLIDATED_RE = /^Consolidated from (.+) → (.+?) \(/;
-        function findLastConsolidation() {
-            const entries = [];
-            appState.pallets.forEach(p => {
-                (p.history || []).forEach((h, i) => {
-                    const m = CONSOLIDATED_RE.exec(String(h && h.text || ''));
-                    if (m) entries.push({ p, time: Number(h.time) || 0, from: m[1], to: m[2], last: i === p.history.length - 1 });
-                });
-            });
-            if (!entries.length) return null;
-            // One "Apply Consolidation" = entries within a few seconds of each other; newest batch that can still be undone
-            entries.sort((a, b) => b.time - a.time);
-            const batches = [];
-            entries.forEach(e => {
-                const b = batches[batches.length - 1];
-                if (b && b.start - e.time <= 10000) { b.items.push(e); b.start = e.time; } else batches.push({ start: e.time, end: e.time, items: [e] });
-            });
-            const laneName = p => (appState.columns.find(c => c.id === p.columnId) || {}).name || '';
-            for (const b of batches) {
-                const back = [], skipped = [];
-                b.items.forEach(e => {
-                    const fromCol = appState.columns.find(c => c.name === e.from);
-                    if (e.last && laneName(e.p) === e.to && fromCol) back.push(Object.assign({ fromCol }, e));
-                    else if (e.last || laneName(e.p) === e.to) skipped.push(Object.assign({ why: !fromCol ? `lane ${e.from} no longer exists` : 'moved since' }, e));
-                });
-                if (back.length) return { time: b.end, back, skipped };
-            }
-            return { time: 0, back: [], skipped: [] };
-        }
-
-        function undoLastConsolidation() {
-            const u = findLastConsolidation();
-            if (!u || !u.back.length) {
-                showToast(u ? 'Nothing to undo — the consolidated pallets have been moved or shipped since.' : 'No consolidation found on this board.', 'warning');
-                return;
-            }
-            const byMove = new Map();
-            u.back.forEach(e => {
-                const k = `${e.to} → back to ${e.from}`;
-                if (!byMove.has(k)) byMove.set(k, []);
-                byMove.get(k).push(e.p.slp || e.p.orderNumber || '?');
-            });
-            const lines = [...byMove].map(([k, slps]) => `• ${k}: ${slps.length} pallet(s) (${slps.join(', ')})`);
-            if (u.skipped.length) lines.push('', `Left where they are (${u.skipped.length}): ` + u.skipped.map(e => `${e.p.slp || e.p.orderNumber} — ${e.why}`).join('; '));
-            openConfirmModal(
-                'Undo last consolidation?',
-                `Consolidation at ${new Date(u.time).toLocaleString()}. Move ${u.back.length} pallet(s) back to the lanes they came from:\n\n${lines.join('\n')}`,
-                () => {
-                    u.back.forEach(e => {
-                        e.p.columnId = e.fromCol.id;
-                        e.p.history.push({ time: Date.now(), text: `Undo consolidation: back to ${e.from} from ${e.to}` });
-                        logScanEvent('MOVE', e.p, { fromLane: e.to, toLane: e.from });
-                    });
-                    // Keep same-order pallets together in each lane
-                    const grouped = [];
-                    appState.columns.forEach(col => {
-                        const buckets = new Map();
-                        appState.pallets.filter(p => p.columnId === col.id).forEach(p => {
-                            const ord = normalizeOrderNumber(p.orderNumber);
-                            if (!buckets.has(ord)) buckets.set(ord, []);
-                            buckets.get(ord).push(p);
-                        });
-                        buckets.forEach(b => grouped.push(...b));
-                    });
-                    const placed = new Set(grouped);
-                    appState.pallets = grouped.concat(appState.pallets.filter(p => !placed.has(p)));   // pallets not in a lane (e.g. at a dock) stay
-                    saveState();
-                    closeReorganizeModal();
-                    renderBoard();
-                    showToast(`Undone: ${u.back.length} pallet(s) moved back${u.skipped.length ? ` • ${u.skipped.length} left where they are` : ''}`, 'success');
-                },
-                'Move them back', 'emerald');
         }
 
         function applySelectedReorgMoves(shouldPrint = false) {
