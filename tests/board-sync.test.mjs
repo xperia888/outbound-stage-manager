@@ -217,6 +217,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
     const code = readFileSync(new URL('../Code.gs', import.meta.url), 'utf8');
     const sheets = new Map();
     const fetchBatches = [];
+    const triggers = [], mails = [];
     const makeSheet = () => {
         const rows = [];
         const range = (r, c, nr = 1, nc = 1) => ({
@@ -264,10 +265,17 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
                 getAll: keys => Object.fromEntries(keys.filter(k => cacheStore.has(k)).map(k => [k, cacheStore.get(k)])),
                 putAll: obj => Object.entries(obj).forEach(([k, v]) => cacheStore.set(k, v)),
                 get: k => (cacheStore.has(k) ? cacheStore.get(k) : null),
-                put: (k, v) => cacheStore.set(k, v)
+                put: (k, v) => cacheStore.set(k, v),
+                remove: k => cacheStore.delete(k)
             })
         },
         Session: { getActiveUser: () => ({ getEmail: () => 'lead@example.com' }), getScriptTimeZone: () => 'America/Los_Angeles' },
+        ScriptApp: {
+            getProjectTriggers: () => triggers.slice(),
+            newTrigger: fn => ({ timeBased: () => ({ everyMinutes: m => ({ create: () => { const t = { fn, m, getHandlerFunction: () => fn }; triggers.push(t); return t; } }) }) }),
+            deleteTrigger: t => { const i = triggers.indexOf(t); if (i !== -1) triggers.splice(i, 1); }
+        },
+        MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }), getRemainingDailyQuota: () => 100 },
         PropertiesService: {
             getScriptProperties: () => ({
                 getProperty: k => (k in extraProps ? extraProps[k] : k === 'ACCESS_CODE' ? accessCode : k === 'ACCESS_CODE_CHINO' ? chinoCode : k === 'TEST_MODE' ? testMode : null),
@@ -294,7 +302,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
     };
     vm.createContext(ctx);
     vm.runInContext(code, ctx);
-    return { ctx, sheets, fetchBatches };
+    return { ctx, sheets, fetchBatches, triggers, mails };
 }
 
 test('Code.gs logScanEvents writes one row per event and skips retried duplicates', () => {
@@ -1171,7 +1179,10 @@ function onusFake(outbound, tasks, calls = []) {
         const b = JSON.parse(o.payload || '{}');
         calls.push({ url, b });
         if (url.includes('/task/')) return { code: 200, body: tasks.slice(b.startRow, b.endRow) };
-        return { code: 200, body: outbound.slice(b.startRow, b.endRow) };
+        // The WMS honours sortModel (newest first) like AG Grid
+        const sm = (b.sortModel || [])[0];
+        const list = sm && sm.sort === 'desc' ? outbound.slice().sort((x, y) => (Date.parse(y[sm.colId]) || 0) - (Date.parse(x[sm.colId]) || 0)) : outbound;
+        return { code: 200, body: list.slice(b.startRow, b.endRow) };
     };
 }
 const ONUS_CFG = {
@@ -1660,4 +1671,127 @@ test('shipDock: ships only the pallets seen at that dock, like the staging page;
     assert.deepEqual(log.map(x => [x[1], x[2], x[5], x[10], x[11]]), [['SHIP', 'SLP1', 'D7', 'TV dashboard', 'Lee'], ['SHIP', 'SLP2', 'd7', 'TV dashboard', 'Lee']]);
     // Again: nothing left of what was seen
     assert.match(api('shipDock', ['D7', { palletIds: ['p1', 'p2'] }]).error, /shipped already/);
+});
+
+test('server-side mapping (automatic pull) matches the import screen: ONUS matching, release window, joins, defaults', () => {
+    const { ctx } = wmsGs();
+    const rec = { order_number: 'spk202611300121', owner_name: 'Etekcity Corp', ttl_box: '14', ttl_pallet: 4, carrier_name: 'UPS Ground', scac: 'upsn',
+        bol_no: '', po_no: 'PO-1, PO-2', outbound_type: 'dropship', ship_no_later: '2026-12-02 00:00:00', committed_at: '2026-11-30 10:15:00',
+        consignee_city: 'Reno', consignee_state: 'NV', parcel_dns: 'DNs: DN1, DN2', outbound_note: 'fragile', picker_name: 'Maria Lopez' };
+    const m = JSON.parse(JSON.stringify(ctx.wmsMapRecord_(ctx.wmsAutoTemplate_({}), rec)));
+    assert.deepEqual(m.problems, []);
+    const o = m.o;
+    assert.equal(o.orderNumber, 'SPK202611300121');
+    assert.deepEqual([o.customer, o.cartons, o.pallets, o.carrier, o.scac, o.reference, o.refType, o.orderType, o.shipDate, o.destination, o.notes, o.picker],
+        ['Etekcity Corp', 14, 4, 'UPS Ground', 'UPSN', 'PO-1, PO-2', 'PO#', 'dropship', '2026-12-02', 'Reno, NV', 'DNs: DN1, DN2 fragile', 'Maria Lopez']);
+    assert.equal(o.releaseWindow, '10:00am-12:00pm');
+    assert.equal(o.proBol, undefined, 'a blank cell leaves the field alone');
+    // A UTC committed time → the Pacific window
+    const u = JSON.parse(JSON.stringify(ctx.wmsMapRecord_(ctx.wmsAutoTemplate_({}), Object.assign({}, rec, { committed_at: '2026-11-30T21:00:00+00:00' })))).o;
+    assert.equal(new Date(u.releasedAt).toISOString(), '2026-11-30T21:00:00.000Z');
+    assert.equal(u.releaseWindow, '12:30pm-14:00pm');
+    assert.match(JSON.parse(JSON.stringify(ctx.wmsMapRecord_(ctx.wmsAutoTemplate_({}), Object.assign({}, rec, { ttl_pallet: '2.5' })))).problems[0], /whole number/);
+});
+
+test('changed since the last pull: sorted by updated_at, stops at the mark; a newly committed order comes back', () => {
+    const t = h => `2026-11-${h}T12:00:00+00:00`;
+    const outbound = [];
+    for (let i = 1; i <= 9; i++) outbound.push({ outbound_no: 'DN' + i, pickinglist_no_byproduct: 'SPK' + i, carrier_name: 'Saia', owner_name: 'Acme', updated_at: t(10 + i), created_at: t(10 + i), outbound_status: 'ALLOCATED' });
+    const calls = [];
+    const { call, props } = wmsGs(onusFake(outbound, [], calls));
+    call('wmsPullSaveConfig', [Object.assign({}, ONUS_CFG, { pageSize: '2', maxPages: '20', incremental: 'on' }), 'tok']);
+    // First pull: no mark → reads everything (newest changed first)
+    const a = call('wmsPullFetch', [{}]);
+    assert.equal(a.ok, true, a.error);
+    assert.equal(a.records.length, 9);
+    assert.equal(a.records[0].outbound_no, 'DN9');
+    assert.deepEqual(calls.filter(c => !c.url.includes('/task/'))[0].b.sortModel, [{ colId: 'updated_at', sort: 'desc' }]);
+    assert.equal(a.changed.markable, true);
+    // The page sets the mark after importing
+    call('wmsPullMark', [a.changed.mark]);
+    assert.equal(Number(props.WMS_PULL_MARK), Date.parse(t(19)));
+    // DN3 gets committed later: its updated_at moves to the newest
+    outbound[2].updated_at = '2026-11-20T08:00:00+00:00';
+    calls.length = 0;
+    const b = call('wmsPullFetch', [{}]);
+    assert.deepEqual(b.records.map(r => r.outbound_no), ['DN3', 'DN9'], 'only what changed (plus the 15-min overlap page)');
+    assert.equal(b.changed.reachedMark, true);
+    assert.ok(calls.filter(c => !c.url.includes('/task/')).length <= 5, 'stopped early');
+    // A date range read doesn't move the mark
+    assert.equal(call('wmsPullFetch', [{ createdFrom: '2026-11-19', createdTo: '2026-11-20' }]).changed.markable, false);
+    // Check sorting on the live WMS
+    const chk = call('wmsCheckIncremental', []);
+    assert.equal(chk.ok, true, chk.error);
+    assert.equal(chk.sorted, true);
+    assert.equal(chk.committedLater, 1);
+    assert.equal(chk.works, true);
+    // Reset → a full read again
+    call('wmsPullResetMark', []);
+    assert.equal(call('wmsPullFetch', [{}]).records.length, 9);
+});
+
+test('changed since the last pull: a WMS that ignores the sort falls back to a full read and never moves the mark', () => {
+    const outbound = [1, 2, 3, 4].map(i => ({ outbound_no: 'DN' + i, pickinglist_no_byproduct: 'SPK' + i, owner_name: 'A', updated_at: `2026-11-1${i}T12:00:00+00:00`, outbound_status: 'ALLOCATED' }));
+    const ignoreSort = (url, o) => { const b = JSON.parse(o.payload || '{}'); return { code: 200, body: url.includes('/task/') ? [] : outbound.slice(b.startRow, b.endRow) }; };
+    const { call, props } = wmsGs(ignoreSort);
+    call('wmsPullSaveConfig', [Object.assign({}, ONUS_CFG, { pageSize: '2', incremental: 'on' }), 'tok']);
+    props.WMS_PULL_MARK = String(Date.parse('2026-11-15T00:00:00Z'));
+    const r = call('wmsPullFetch', [{}]);
+    assert.equal(r.records.length, 4, 'not sorted newest first → reads everything');
+    assert.equal(r.changed.sorted, false);
+    assert.equal(r.changed.markable, false);
+    assert.equal(call('wmsCheckIncremental', []).works, false);
+});
+
+test('automatic pull: trigger on/off, imports new orders only, pauses on an expired sign-in (email), resumes', () => {
+    const outbound = [
+        { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', carrier_name: 'Saia', owner_name: 'Acme', ttl_pallet: 3, updated_at: '2026-11-30T17:00:00+00:00', outbound_status: 'ALLOCATED', wh_no: 'ONUS-ONT' },
+        { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK2', carrier_name: 'Saia', owner_name: '', updated_at: '2026-11-30T16:00:00+00:00', outbound_status: 'ALLOCATED', wh_no: 'ONUS-ONT' },   // no customer → not imported
+        { outbound_no: 'DN3', pickinglist_no_byproduct: null, carrier_name: 'Saia', owner_name: 'Acme', updated_at: '2026-11-30T15:00:00+00:00', outbound_status: 'ALLOCATED', wh_no: 'ONUS-ONT' }  // not committed
+    ];
+    let expired = false;
+    const fake = onusFake(outbound, []);
+    const { call, ctx, triggers, mails, sheets } = wmsGs((url, o) => (expired && !url.includes('/login') ? { code: 401, body: {} } : fake(url, o)));
+    const cfg = Object.assign({}, ONUS_CFG, { incremental: 'on', autoMinutes: '10', autoEmail: 'lead@example.com' });
+    assert.match(call('wmsPullSaveConfig', [Object.assign({}, cfg, { autoPull: 'on' }), 'tok']).error, /warehouse/, 'needs wh_no');
+    const on = call('wmsPullSaveConfig', [Object.assign({}, cfg, { autoPull: 'on', whNo: 'ONUS-ONT' }), 'tok']);
+    assert.equal(on.ok, true, on.error);
+    assert.equal(triggers.length, 1);
+    assert.equal(triggers[0].fn, 'wmsAutoPullTick');
+    assert.equal(triggers[0].m, 5);
+    assert.equal(on.auto.on, true);
+    // A tick runs the pull: DN1 added (as the automatic pull), DN2 has a problem, DN3 isn't committed
+    ctx.wmsAutoPullTick();
+    const orders = call('listOrders', [{ days: 0 }]).orders;
+    assert.deepEqual(orders.map(o => o.orderNumber), ['DN1']);
+    assert.equal(orders[0].source, 'WMS auto pull');
+    assert.equal(orders[0].enteredBy, 'Auto pull');
+    let info = call('wmsPullGetConfig', []).auto;
+    assert.deepEqual([info.last.ok, info.last.added, info.last.problems], [true, 1, 1]);
+    // Not due yet: a second tick right away does nothing
+    const at = info.last.at;
+    ctx.wmsAutoPullTick();
+    assert.equal(call('wmsPullGetConfig', []).auto.last.at, at);
+    // The sign-in expires → paused (shown with the board), one email
+    expired = true;
+    const r1 = call('wmsAutoRunNow', []);
+    assert.equal(r1.status.ok, false);
+    assert.equal(r1.status.paused, 'error');   // bearer token refused (a WMS login would say 'signin')
+    assert.equal(mails.length, 1);
+    assert.match(mails[0].subject, /paused \(ONT\)/);
+    assert.ok(call('wmsPullGetConfig', []).auto.paused);
+    assert.ok(JSON.parse(JSON.stringify(ctx.api({ fn: 'loadBoardState', key: 'secret-1', args: [] }))).autoPull.paused);
+    call('wmsAutoRunNow', []);
+    assert.equal(mails.length, 1, 'no repeat email while still paused');
+    // Back: runs again, resume email, nothing added twice
+    expired = false;
+    const r2 = call('wmsAutoRunNow', []);
+    assert.equal(r2.status.ok, true);
+    assert.equal(mails.length, 2);
+    assert.match(mails[1].subject, /running again/);
+    assert.equal(call('listOrders', [{ days: 0 }]).orders.length, 1);
+    // Off → the trigger goes
+    call('wmsPullSaveConfig', [Object.assign({}, cfg, { autoPull: 'off', whNo: 'ONUS-ONT' }), 'tok']);
+    assert.equal(triggers.length, 0);
+    assert.equal(call('wmsAutoRunNow', []).ok, false);
 });

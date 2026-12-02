@@ -700,6 +700,38 @@ async def run_round(browser, wh, rnd, devices):
     await A.wait_for_timeout(400)
     plan_ok = await A.is_visible('#reorganize-modal') or await A.evaluate("!document.getElementById('reorganize-modal').classList.contains('hidden')")
     record(wh, rnd, 'Consolidate: plan opens', plan_ok)
+    # Apply a consolidation, then undo it: every moved pallet goes back to its lane, the rest untouched
+    lanes_js = "JSON.stringify(Object.fromEntries(appState.pallets.map(p => [p.id, p.columnId])))"
+    before = json.loads(await state(A, lanes_js))
+    n_moves = await A.evaluate("""(() => {
+        let plan = computeReorganizePlan({ allowDownsizeToEmptySmallCap: true, onlyFullLineClears: false });
+        if (!plan.moves.length) {   // nothing to consolidate here: make one move of the smallest lane's pallets to an empty lane
+            const used = appState.columns.filter(c => appState.pallets.some(p => p.columnId === c.id) && !/parcel|dock/i.test(c.name + (c.type || '')));
+            const empty = appState.columns.find(c => !appState.pallets.some(p => p.columnId === c.id) && !/parcel|dock/i.test(c.name + (c.type || '')));
+            const src = used[0];
+            plan = { moves: [{ selected: true, toColumnId: empty.id, fromLaneName: src.name, toLaneName: empty.name, moveReason: 'test',
+                slps: appState.pallets.filter(p => p.columnId === src.id) }] };
+        }
+        plan.moves.forEach(m => m.selected = true);
+        currentReorgPlan = plan;
+        return plan.moves.length;
+    })()""")
+    await A.evaluate("applySelectedReorgMoves(false)"); await A.wait_for_timeout(400)
+    after = json.loads(await state(A, lanes_js))
+    moved = [k for k in before if after.get(k) != before[k]]
+    await A.click('button:has-text("Consolidate")'); await A.wait_for_timeout(400)
+    await A.click('#reorg-undo-btn'); await A.wait_for_timeout(300)
+    msg = await A.text_content('#confirm-modal-message') or ''
+    await A.click('#confirm-modal-ok-btn'); await A.wait_for_timeout(500)
+    await close_open_modals(A)
+    undone = json.loads(await state(A, lanes_js))
+    record(wh, rnd, 'Undo last consolidation: every moved pallet back in its lane, nothing else changed', len(moved) > 0 and undone == before,
+           [n_moves, len(moved), msg[:120]])
+    same_b = await wait_for(B, f"JSON.stringify(Object.fromEntries(appState.pallets.filter(p => {json.dumps(moved)}.includes(p.id)).map(p => [p.id, p.columnId]))) === {json.dumps(json.dumps({k: before[k] for k in moved}, separators=(',', ':')))}", 20000)
+    record(wh, rnd, 'Undo last consolidation: the other device shows them back too', same_b)
+    await A.click('button:has-text("Consolidate")'); await A.wait_for_timeout(300)
+    await A.click('#reorg-undo-btn'); await A.wait_for_timeout(300)
+    record(wh, rnd, 'Undo again: nothing left to undo (no repeat move)', not await A.is_visible('#confirm-modal-ok-btn') and json.loads(await state(A, lanes_js)) == before)
     await close_open_modals(A)
 
     # --- Ship single pallet, ship whole order, remove pallet ------------------------------------------
