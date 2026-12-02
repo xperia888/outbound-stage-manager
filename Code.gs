@@ -57,12 +57,10 @@ WAREHOUSES_.TEST.pickerNamesProperty = 'PICKER_NAMES_TEST';
 const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain',
-    'wmsPullMark', 'wmsPullResetMark', 'wmsCheckIncremental', 'wmsAutoRunNow'],
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain',
-    'wmsPullMark', 'wmsPullResetMark', 'wmsCheckIncremental', 'wmsAutoRunNow'],
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -164,7 +162,6 @@ function runRequest_(req, role) {
     case 'loadBoardState': {
       const r = loadBoardState_();
       if (r && r.ok) r.flash = readLaneFlash_();   // a search on the staging page, for the dashboard to flash
-      if (r && r.ok) { try { const a = wmsAutoInfo_(); if (a.paused) r.autoPull = { paused: a.paused }; } catch (e) { /* no pull set up */ } }
       return r;
     }
     case 'flashLanes': return flashLanes_(args[0]);
@@ -178,15 +175,6 @@ function runRequest_(req, role) {
     case 'wmsPullFetch': return wmsPullFetch_(args[0]);
     case 'wmsFillPickers': return wmsFillPickers_(args[0]);
     case 'wmsExplain': return wmsExplain_(args[0]);
-    case 'wmsPullMark': return wmsPullSetMark_(args[0]);
-    case 'wmsPullResetMark': return wmsPullResetMark_();
-    case 'wmsCheckIncremental': return wmsCheckIncremental_();
-    case 'wmsAutoRunNow': {
-      const cfg = readWmsPullConfig_();
-      if (cfg.autoPull !== 'on') return { ok: false, error: 'Turn the automatic pull on first' };
-      const st = wmsAutoRun_(cfg, wmsAutoStatus_());
-      return Object.assign({ ok: true, status: st }, { auto: wmsAutoInfo_() });
-    }
     case 'wmsLogin': return wmsLogin_(args[0], args[1]);
     case 'wmsSignOut': return wmsSignOut_();
     case 'getPickerNames': return { ok: true, names: readPickerNames_() };
@@ -616,7 +604,7 @@ function upsertOrders_(orders, options, role) {
   // Orders pulled from the WMS only ever ADD new orders: existing orders are never changed
   const fromWmsPull = Boolean(opts.wmsPull);
   const mode = fromWmsPull || opts.mode === 'insertOnly' ? 'insertOnly' : 'upsert';
-  const source = String(fromWmsPull ? (opts.auto ? 'WMS auto pull' : 'WMS pull') : (opts.source || (role === 'api' ? 'WMS API' : 'Manual'))).slice(0, 40);
+  const source = String(fromWmsPull ? 'WMS pull' : (opts.source || (role === 'api' ? 'WMS API' : 'Manual'))).slice(0, 40);
   // People must say who they are (for the reports); the WMS connection may leave it blank
   const batchUser = String(opts.enteredBy == null ? '' : opts.enteredBy).trim().slice(0, 80);
   if (role !== 'api' && !batchUser && list.some(o => !String((o && o.enteredBy) || '').trim())) {
@@ -628,7 +616,7 @@ function upsertOrders_(orders, options, role) {
   if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
   try {
     const sheet = getOrdersSheet_();
-    if (fromWmsPull && (!opts.auto || wmsAutoBackupDue_())) backupOrdersSheet_(sheet);   // the automatic pull: at most hourly
+    if (fromWmsPull) backupOrdersSheet_(sheet);
     const rows = readOrderRows_(sheet);
     const index = {};
     rows.forEach((r, i) => { const k = normalizeOrderNumber_(r[0]); if (k) index[k] = i; });
@@ -1132,9 +1120,7 @@ const WMS_PULL_FIELDS_ = ['name', 'url', 'method', 'body', 'auth', 'headerName',
   'extraHeaders', 'listPath', 'paging', 'pageParam', 'sizeParam', 'pageSize', 'firstPage', 'maxPages', 'lookbackDays', 'skipField', 'skipValues',
   // Picker from pick tasks (same sign-in): task list address + body, and the fields that link them
   'loginUrl', 'loginBody', 'tokenPath',
-  'taskUrl', 'taskBody', 'taskPageSize', 'taskType', 'taskGroupField', 'groupField', 'pickerField', 'pickerIdField', 'orderKeyField', 'whNo',
-  // Read only what changed since the last pull (sorted by changedField), and the automatic pull
-  'incremental', 'changedField', 'autoPull', 'autoMinutes', 'autoTemplate', 'autoEmail', 'autoDays'];
+  'taskUrl', 'taskBody', 'taskPageSize', 'taskType', 'taskGroupField', 'groupField', 'pickerField', 'pickerIdField', 'orderKeyField', 'whNo'];
 
 function wmsPullProps_() {
   const props = PropertiesService.getScriptProperties();
@@ -1163,8 +1149,6 @@ function wmsPullGetConfig_() {
   } catch (e) { /* no sign-in */ }
   return {
     ok: true,
-    auto: wmsAutoInfo_(),
-    mark: Number(p.props.getProperty(wmsMarkKey_(p)) || 0),
     config: config,
     hasSecret: Boolean(p.props.getProperty(p.secret)),
     lastPullAt: p.props.getProperty(p.last) || '',
@@ -1181,22 +1165,9 @@ function wmsPullSaveConfig_(config, secret, options) {
   if (clean.tokenUrl && !/^https:\/\//i.test(clean.tokenUrl)) return { ok: false, error: 'The token address must start with https://' };
   if (clean.loginUrl && !/^https:\/\//i.test(clean.loginUrl)) return { ok: false, error: 'The WMS login address must start with https://' };
   if (clean.auth === 'login') delete clean.username;   // WMS login: the username stays on the user's PC, never on the server
-  if (clean.autoMinutes && WMS_AUTO_MINUTES_.indexOf(Number(clean.autoMinutes)) === -1) clean.autoMinutes = '10';
-  if (clean.autoEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean.autoEmail)) return { ok: false, error: 'The email for pull alerts doesn\'t look right' };
   const p = wmsPullProps_();
   const before = readWmsPullConfig_();
-  if (clean.autoPull === 'on' && !clean.whNo) return { ok: false, error: 'Choose the WMS warehouse (wh_no) before turning on the automatic pull' };
   p.props.setProperty(p.config, JSON.stringify(clean));
-  // Reading further back, or a different changed-at field: start over from a full read
-  if (wmsAutoDays_(clean) > wmsAutoDays_(before) || String(clean.changedField || 'updated_at') !== String(before.changedField || 'updated_at')) p.props.deleteProperty(wmsMarkKey_(p));
-  if ((clean.autoPull === 'on') !== (before.autoPull === 'on')) {
-    try { wmsAutoEnsureTrigger_(); } catch (e) {
-      // Time triggers need a one-time approval in the editor
-      clean.autoPull = 'off';
-      p.props.setProperty(p.config, JSON.stringify(clean));
-      return { ok: false, needAuthorize: true, error: 'Apps Script needs a one-time approval for the automatic pull: in the Apps Script editor, run authorizeAutoPull once and allow it. Then turn it on again. (' + String(e && e.message || e).slice(0, 120) + ')' };
-    }
-  }
   const sec = secret == null || clean.auth === 'login' ? '' : String(secret);   // WMS login: the password is never stored
   if (options && options.clearSecret) p.props.deleteProperty(p.secret);
   else if (sec.trim()) p.props.setProperty(p.secret, sec.trim());
@@ -1532,20 +1503,8 @@ function wmsPullFetch_(options) {
   if (!['none', 'login'].includes(cfg.auth || 'none') && !secret) return { ok: false, error: 'Enter and save the API key / password first' };
   try {
     const t0 = Date.now();
-    // "Changed since the last pull": read newest changes first and stop at the last mark (15 min overlap)
-    const incremental = cfg.incremental === 'on' && !opts.test && !opts.full;
-    const lastMark = incremental ? Number(p.props.getProperty(wmsMarkKey_(p)) || 0) : 0;
-    const got = wmsPullRecords_(cfg, secret, Object.assign({}, opts, {
-      extra: cfg.taskUrl ? [wmsTaskFirstRequest_(cfg, secret)] : [],
-      changedSort: incremental, since: lastMark ? lastMark - WMS_MARK_OVERLAP_MS_ : 0 }));
+    const got = wmsPullRecords_(cfg, secret, Object.assign({}, opts, { extra: cfg.taskUrl ? [wmsTaskFirstRequest_(cfg, secret)] : [] }));
     const t1 = Date.now();
-    // The mark may move on only after a complete read (sorted, not cut off) with no date range
-    if (got.changed) {
-      got.changed.lastMark = lastMark;
-      // (the automatic pull's "created in the last N days" can't hide newer orders, so it may move the mark)
-      const ranged = opts.auto ? Boolean(opts.createdTo) : Boolean(opts.createdFrom || opts.createdTo);
-      got.changed.markable = got.changed.sorted && !got.morePages && !got.truncated && !ranged && got.changed.mark > lastMark;
-    }
     // Only the chosen warehouse (wh_no). A pull needs one chosen; Test connection lists the warehouses it saw.
     const wh = wmsByWarehouse_(cfg, got.records);
     got.warehouses = wh.warehouses;
@@ -1733,11 +1692,6 @@ function wmsPullRecords_(cfg, secret, opts) {
     if (paging === 'rows') {
       try { bodyObj = JSON.parse(wmsPullFill_(cfg.body || '{}', cfg)); } catch (e) { throw new Error('The request body is not valid JSON'); }
     }
-    // "Changed since the last pull": newest changes first (sortModel by updated_at), stop at the last pull's mark
-    const cf = String(cfg.changedField || 'updated_at');
-    const byChanged = Boolean(opts.changedSort) && paging === 'rows';
-    if (byChanged) bodyObj.sortModel = [{ colId: cf, sort: 'desc' }];
-    let mark = 0, reachedMark = false, sortedOk = true, changedMissing = false;
     const pageRequest = i => {
       let url = base;
       let bodyText = null;
@@ -1766,15 +1720,6 @@ function wmsPullRecords_(cfg, secret, opts) {
       for (let n = 0; n < idx.length; n++) {
         const list = wmsPullList_(answers[n], cfg.listPath);
         pages++;
-        // When each record last changed (ms); the newest seen becomes the next mark
-        const times = list.map(r => wmsTimeMs_(r && typeof r === 'object' ? r[cf] : null)).filter(t => t > 0);
-        times.forEach(t => { if (t > mark) mark = t; });
-        if (byChanged && pages === 1 && list.length) {
-          if (!times.length) changedMissing = true;
-          for (let k = 1; k < times.length; k++) if (times[k] > times[k - 1] + 1000) { sortedOk = false; break; }
-        }
-        const pageOlderThanMark = byChanged && opts.since && sortedOk && !changedMissing && times.length === list.length && list.length > 0 && times.every(t => t < opts.since);
-        if (pageOlderThanMark) { done = true; reachedMark = true; break; }   // everything from here on was read by an earlier pull
         let fresh = 0;
         list.forEach(r => {
           const sig = JSON.stringify(r);
@@ -1790,309 +1735,7 @@ function wmsPullRecords_(cfg, secret, opts) {
         if (idx[n] === maxPages - 1) more = true;
       }
     }
-    return { records: records, pages: pages, skippedByRule: skippedByRule, truncated: records.length >= WMS_PULL_MAX_RECORDS_, morePages: more && !reachedMark, extraAnswers: extraAnswers,
-      changed: byChanged ? { field: cf, mark: mark, reachedMark: reachedMark, sorted: sortedOk && !changedMissing, missing: changedMissing, since: opts.since || 0 } : null };
-}
-
-// ---------------------------------------------------------------------------------------------
-// "Changed since the last pull" mark (ms of the newest updated_at a complete pull has read)
-// ---------------------------------------------------------------------------------------------
-const WMS_MARK_OVERLAP_MS_ = 15 * 60000;
-function wmsMarkKey_(p) { return p.config.replace('_CONFIG', '_MARK'); }
-/** Moves the mark on (never back). Called after a pull's orders were imported. */
-function wmsPullSetMark_(mark) {
-  const m = Number(mark) || 0;
-  const p = wmsPullProps_();
-  const cur = Number(p.props.getProperty(wmsMarkKey_(p)) || 0);
-  if (m > cur && m < Date.now() + 86400000) p.props.setProperty(wmsMarkKey_(p), String(m));
-  return { ok: true, mark: Math.max(m, cur) };
-}
-function wmsPullResetMark_() {
-  const p = wmsPullProps_();
-  p.props.deleteProperty(wmsMarkKey_(p));
-  return { ok: true, mark: 0 };
-}
-
-/**
- * Checks on the live WMS whether "changed since the last pull" can work: does the outbound query sort by
- * updated_at (newest first), and do committed orders (with a pick list) get a newer updated_at than created_at?
- */
-function wmsCheckIncremental_() {
-  const cfg = readWmsPullConfig_();
-  if (!cfg.url) return { ok: false, error: 'Enter and save the WMS API address first' };
-  const p = wmsPullProps_();
-  const secret = p.props.getProperty(p.secret) || '';
-  const cf = String(cfg.changedField || 'updated_at');
-  const plField = cfg.groupField || 'pickinglist_no_byproduct';
-  try {
-    const got = wmsPullRecords_(Object.assign({}, cfg, { maxPages: 1 }), secret, { test: true, noSkip: true, changedSort: true });
-    const recs = got.records;
-    const withTime = recs.filter(r => wmsTimeMs_(r[cf]) > 0);
-    const committedLater = recs.filter(r => wmsPickList_(r, plField) && wmsTimeMs_(r[cf]) > wmsTimeMs_(r.created_at) + 60000).length;
-    const withPickList = recs.filter(r => wmsPickList_(r, plField)).length;
-    const sorted = Boolean(got.changed && got.changed.sorted);
-    return { ok: true, field: cf, read: recs.length, withTime: withTime.length, sorted: sorted, withPickList: withPickList, committedLater: committedLater,
-      newest: withTime.length ? String(withTime[0][cf]) : '', oldest: withTime.length ? String(withTime[withTime.length - 1][cf]) : '',
-      works: sorted && withTime.length === recs.length && recs.length > 0 && (withPickList === 0 || committedLater > 0) };
-  } catch (e) {
-    return { ok: false, error: String(e && e.message || e) };
-  }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Automatic pull: a time trigger (wmsAutoPullTick, every 5 minutes) runs the pull for each warehouse
-// that has it on, maps the records with the chosen template and imports new orders only (insert-only,
-// same rules as a manual pull). If it can't run — e.g. the WMS sign-in expired — it pauses, says so on
-// the pages, and (optionally) emails; it resumes on its own once someone signs in again.
-// ---------------------------------------------------------------------------------------------
-const WMS_AUTO_MINUTES_ = [5, 10, 15, 30, 60];
-function wmsAutoKey_(p) { return p.config.replace('_CONFIG', '_AUTO'); }
-
-function wmsAutoStatus_() {
-  const p = wmsPullProps_();
-  try { return JSON.parse(p.props.getProperty(wmsAutoKey_(p)) || '{}') || {}; } catch (e) { return {}; }
-}
-
-/** What the pages show: on / every / last run / paused. */
-function wmsAutoInfo_() {
-  const cfg = readWmsPullConfig_();
-  const st = wmsAutoStatus_();
-  return { on: cfg.autoPull === 'on', minutes: Number(cfg.autoMinutes) || 10, days: wmsAutoDays_(cfg), template: cfg.autoTemplate || '', email: cfg.autoEmail || '',
-    last: st.at ? st : null, paused: cfg.autoPull === 'on' && st.ok === false ? { since: st.pausedSince || st.at, reason: st.paused || 'error', error: st.error || '' } : null };
-}
-
-function wmsAutoBackupDue_() {
-  const p = wmsPullProps_();
-  const k = p.config.replace('_CONFIG', '_AUTO_BACKUP');
-  const last = Number(p.props.getProperty(k) || 0);
-  if (Date.now() - last < 3600000) return false;
-  p.props.setProperty(k, String(Date.now()));
-  return true;
-}
-
-/** Trigger handler — every 5 minutes. Runs each warehouse whose automatic pull is on and due. */
-function wmsAutoPullTick() {
-  const cache = CacheService.getScriptCache();
-  if (cache.get('WMS_AUTO_RUNNING')) return;   // the previous run is still going
-  cache.put('WMS_AUTO_RUNNING', '1', 330);
-  try {
-    Object.keys(WAREHOUSES_).forEach(id => {
-      ACTIVE_WH_ = WAREHOUSES_[id];
-      if (!ACTIVE_WH_.wmsPullPrefix) return;
-      const cfg = readWmsPullConfig_();
-      if (cfg.autoPull !== 'on') return;
-      const st = wmsAutoStatus_();
-      const every = Math.max(5, Number(cfg.autoMinutes) || 10) * 60000;
-      if (st.at && Date.now() - st.at < every - 90000) return;   // not due yet
-      wmsAutoRun_(cfg, st);
-    });
-  } finally {
-    cache.remove('WMS_AUTO_RUNNING');
-  }
-}
-
-/** One automatic pull for the active warehouse. Returns the status it saved. */
-function wmsAutoRun_(cfg, prev) {
-  const status = { at: Date.now() };
-  try {
-    if (cfg.auth === 'login' && !wmsLoginSession_()) throw wmsAutoPause_('signin', 'Not signed in to the WMS');
-    // Only orders created in the last N days (warehouse time), so old open orders nobody imported don't flood in
-    const days = wmsAutoDays_(cfg);
-    const from = Utilities.formatDate(new Date(Date.now() - (days - 1) * 86400000), Session.getScriptTimeZone(), 'yyyy-MM-dd');
-    const r = wmsPullFetch_({ auto: true, createdFrom: from });
-    if (!r.ok) {
-      if (r.needWarehouse) throw wmsAutoPause_('warehouse', 'Choose the WMS warehouse (wh_no)');
-      if (cfg.auth === 'login' && (/sign-?in|sign in|login|401/i.test(r.error || '') || !wmsLoginSession_())) throw wmsAutoPause_('signin', r.error);
-      throw wmsAutoPause_('error', r.error);
-    }
-    const tpl = wmsAutoTemplate_(cfg);
-    const orders = [];
-    const seen = {};
-    let problems = 0;
-    r.records.forEach(rec => {
-      const m = wmsMapRecord_(tpl, rec);
-      const ono = m.o.orderNumber;
-      if (m.problems.length || !ono || seen[ono]) { problems++; return; }
-      seen[ono] = true;
-      orders.push(m.o);
-    });
-    // Existing orders are skipped by the import itself (insert-only); new ones need a customer
-    const existing = wmsExistingOrderNumbers_();
-    const fresh = orders.filter(o => !existing[normalizeOrderNumber_(o.orderNumber)]);
-    const ok = fresh.filter(o => o.customer);
-    problems += fresh.length - ok.length;
-    let added = 0;
-    for (let i = 0; i < ok.length; i += ORDERS_MAX_BATCH_) {
-      const u = upsertOrders_(ok.slice(i, i + ORDERS_MAX_BATCH_), { mode: 'insertOnly', wmsPull: true, auto: true, enteredBy: 'Auto pull' }, 'cs');
-      if (!u.ok) throw wmsAutoPause_('error', u.error);
-      added += u.inserted;
-    }
-    if (r.changed && r.changed.markable) wmsPullSetMark_(r.changed.mark);
-    Object.assign(status, { ok: true, added: added, read: r.records.length, problems: problems, pages: r.pages,
-      seconds: r.seconds ? r.seconds.total : null, morePages: Boolean(r.morePages), incremental: Boolean(r.changed && r.changed.sorted) });
-  } catch (e) {
-    status.ok = false;
-    status.paused = e && e.reason ? e.reason : 'error';
-    status.error = String(e && e.message || e).slice(0, 300);
-    status.pausedSince = prev && prev.ok === false ? (prev.pausedSince || prev.at) : status.at;
-  }
-  const p = wmsPullProps_();
-  p.props.setProperty(wmsAutoKey_(p), JSON.stringify(status));
-  // Email when it pauses and when it runs again
-  const wasPaused = prev && prev.ok === false;
-  if (cfg.autoEmail && ((!status.ok && !wasPaused) || (status.ok && wasPaused))) {
-    try {
-      const wh = Object.keys(WAREHOUSES_).find(k => WAREHOUSES_[k] === ACTIVE_WH_) || ACTIVE_WH_.ordersSheet;
-      MailApp.sendEmail(String(cfg.autoEmail), status.ok ? 'Order Intake: automatic WMS pull running again (' + wh + ')' : 'Order Intake: automatic WMS pull paused (' + wh + ')',
-        status.ok ? 'The automatic pull is running again. ' + status.added + ' new order(s) added.'
-          : 'The automatic WMS pull stopped adding orders: ' + status.error + '\n\n' +
-            (status.paused === 'signin' ? 'Open Order Intake → API Connector and press "Sign in to WMS". It resumes by itself.' : 'Open Order Intake → API Connector to check.'));
-    } catch (err) { /* email is optional */ }
-  }
-  return status;
-}
-
-function wmsAutoDays_(cfg) { return Math.max(1, Math.min(30, Math.round(Number(cfg.autoDays) || 3))); }
-
-function wmsAutoPause_(reason, message) {
-  const e = new Error(String(message || reason));
-  e.reason = reason;
-  return e;
-}
-
-/** The import template for the automatic pull: a saved one by name, else the built-in ONUS matching. */
-function wmsAutoTemplate_(cfg) {
-  if (cfg.autoTemplate) {
-    const t = (listImportTemplates_().templates || []).find(x => String(x.name).toLowerCase() === String(cfg.autoTemplate).toLowerCase());
-    if (t && t.template) return t.template;
-  }
-  return WMS_ONUS_TEMPLATE_;
-}
-
-// The built-in ONUS matching (same as ONUS_WMS_TEMPLATE in intake.html)
-const WMS_ONUS_TEMPLATE_ = { mode: 'insertOnly', defaults: { refType: 'PO#' }, mapping: {
-  orderNumber: ['order_number'], releaseDate: ['committed_at'], customer: ['owner_name'], cartons: ['ttl_box'], pallets: ['ttl_pallet'], carrier: ['carrier_name'],
-  scac: ['scac'], proBol: ['bol_no'], reference: ['po_no'], orderType: ['outbound_type'], shipDate: ['ship_no_later'],
-  destination: ['consignee_city', 'consignee_state'], notes: ['parcel_dns', 'outbound_note'], picker: ['picker_name'] } };
-
-// Order fields as the import screen knows them (intake.html FIELDS): key → type
-const IMPORT_FIELD_TYPES_ = { orderNumber: 'text', customer: 'text', releaseDate: 'reldate', releaseTime: 'reltime', readyDate: 'date',
-  cartons: 'int', pallets: 'int', picker: 'text', refType: 'text', reference: 'text', orderType: 'text', carrier: 'text', scac: 'text',
-  proBol: 'text', vrid: 'text', shipDate: 'date', destination: 'text', notes: 'text', status: 'status' };
-const IMPORT_JOIN_ = { destination: ', ' };
-const IMPORT_RELEASE_WINDOWS_ = [
-  { label: '8:30am-10:00am', start: '08:30', end: '10:00' }, { label: '10:00am-12:00pm', start: '10:00', end: '12:00' },
-  { label: '12:30pm-14:00pm', start: '12:30', end: '14:00' }, { label: '14:00pm-16:00pm', start: '14:00', end: '16:00' }];
-
-/** intake.html parseWhen: Date, ISO, "11/24/2026 2:05 PM", "2026-11-24 14:05", an Excel day number → Date (script time zone). */
-function importParseWhen_(v) {
-  if (v instanceof Date) return isNaN(v) ? null : v;
-  const s = String(v == null ? '' : v).trim();
-  if (!s) return null;
-  if (/^\d{5}(\.\d+)?$/.test(s)) {
-    const n = Number(s);
-    if (n > 20000 && n < 80000) return new Date(Math.round((n - 25569) * 86400000) + new Date().getTimezoneOffset() * 60000);
-  }
-  let m = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?$/.exec(s);
-  if (m) {
-    const y = Number(m[3].length === 2 ? '20' + m[3] : m[3]);
-    let hh = Number(m[4] || 0);
-    if (m[7]) { const pm = /p/i.test(m[7]); if (pm && hh < 12) hh += 12; if (!pm && hh === 12) hh = 0; }
-    const dt = new Date(y, Number(m[1]) - 1, Number(m[2]), hh, Number(m[5] || 0), Number(m[6] || 0));
-    return isNaN(dt) ? null : dt;
-  }
-  m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
-  if (m) {
-    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
-    return isNaN(dt) ? null : dt;
-  }
-  const t = Date.parse(s);
-  return isNaN(t) ? null : new Date(t);
-}
-
-/** intake.html rowToOrder for one WMS record (keys = column names): { o, problems }. */
-function wmsMapRecord_(tpl, rec) {
-  const o = {};
-  const problems = [];
-  const rel = {};
-  const keys = Object.keys(rec);
-  const col = h => keys.find(k => k.trim().toLowerCase() === String(h).trim().toLowerCase());
-  const text = v => String(v == null ? '' : v).trim();
-  const pad = n => ('0' + n).slice(-2);
-  const mapping = Object.assign({}, tpl.mapping || {});
-  if (mapping.releasedAt && !mapping.releaseDate) mapping.releaseDate = mapping.releasedAt;
-  const defaults = Object.assign({}, tpl.defaults || {});
-  Object.keys(IMPORT_FIELD_TYPES_).forEach(key => {
-    const type = IMPORT_FIELD_TYPES_[key];
-    const cols = [].concat(mapping[key] || []).map(col).filter(Boolean);
-    let raw;
-    if (cols.length > 1 && type === 'text') raw = cols.map(c => text(rec[c])).filter(Boolean).join(IMPORT_JOIN_[key] || ' ');
-    else { const c = cols.find(x => text(rec[x]) !== ''); raw = c == null ? (cols.length ? rec[cols[0]] : undefined) : rec[c]; }
-    const blank = raw == null || String(raw).trim() === '';
-    const def = text(defaults[key]);
-    if (blank && def) raw = def;
-    else if (blank) return;
-    if (type === 'int') {
-      const n = Number(String(raw).replace(/,/g, '').trim());
-      if (!isFinite(n) || n < 0 || Math.floor(n) !== n) problems.push(key + ' "' + raw + '" is not a whole number'); else o[key] = n;
-    } else if (type === 'reldate' || type === 'reltime') {
-      rel[type] = raw;
-    } else if (type === 'date') {
-      const d = importParseWhen_(raw);
-      o[key] = d ? d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) : text(raw);
-    } else if (type === 'status') {
-      o.status = /cancel|void|delete/.test(text(raw).toLowerCase()) ? 'Cancelled' : 'Released';
-    } else {
-      o[key] = text(raw);
-    }
-  });
-  if (rel.reldate != null || rel.reltime != null) {
-    const d = rel.reldate != null ? importParseWhen_(rel.reldate) : new Date();
-    if (!d) problems.push('Release date "' + text(rel.reldate) + '" is not a date');
-    else {
-      // (A separate release time column isn't used by WMS records; the date's own time picks the window)
-      o.releasedAt = d.toISOString();
-      const t = pad(d.getHours()) + ':' + pad(d.getMinutes());
-      const w = IMPORT_RELEASE_WINDOWS_.find(x => t >= x.start && t < x.end);
-      if (w) o.releaseWindow = w.label;
-    }
-  }
-  if (o.orderNumber != null) o.orderNumber = text(o.orderNumber).toUpperCase();
-  if (o.scac) o.scac = o.scac.toUpperCase();
-  if (o.vrid) o.vrid = o.vrid.toUpperCase();
-  return { o: o, problems: problems };
-}
-
-/** Turns the trigger on / off to match the settings (any warehouse on → one trigger every 5 minutes). */
-function wmsAutoEnsureTrigger_() {
-  const anyOn = Object.keys(WAREHOUSES_).some(id => {
-    const keep = ACTIVE_WH_;
-    ACTIVE_WH_ = WAREHOUSES_[id];
-    const on = Boolean(ACTIVE_WH_.wmsPullPrefix) && readWmsPullConfig_().autoPull === 'on';
-    ACTIVE_WH_ = keep;
-    return on;
-  });
-  const mine = ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'wmsAutoPullTick');
-  if (anyOn && !mine.length) ScriptApp.newTrigger('wmsAutoPullTick').timeBased().everyMinutes(5).create();
-  if (!anyOn) mine.forEach(t => ScriptApp.deleteTrigger(t));
-  return anyOn;
-}
-
-/** Run once in the Apps Script editor to approve time triggers and email for the automatic pull. */
-function authorizeAutoPull() {
-  ScriptApp.getProjectTriggers();
-  MailApp.getRemainingDailyQuota();
-  return 'Automatic pull approved — turn it on in Order Intake → API Connector';
-}
-
-/** A WMS time → ms. A time with a zone (…Z, +00:00) is exact; one without ("2026-11-30 09:00:00") is read in the script's time zone. */
-function wmsTimeMs_(v) {
-  const s = String(v == null ? '' : v).trim();
-  if (!s) return 0;
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
-  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0)).getTime();
-  const t = Date.parse(s);
-  return isNaN(t) ? 0 : t;
+    return { records: records, pages: pages, skippedByRule: skippedByRule, truncated: records.length >= WMS_PULL_MAX_RECORDS_, morePages: more, extraAnswers: extraAnswers };
 }
 
 /**

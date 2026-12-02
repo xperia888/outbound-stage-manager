@@ -209,11 +209,6 @@
     @keyframes ship-glow { 50% { box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.7), 0 0 34px rgba(245, 158, 11, 0.8); } }
     body.phone #kpi-ship { transform: none; }
     .kpi .note { font-size: 12px; color: var(--text-muted); white-space: nowrap; margin-top: 0; }
-    .pull-paused { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 3px 10px; border-radius: 999px;
-        background: #dc2626; color: #fff; font-size: 13px; font-weight: 800; letter-spacing: .02em; animation: pullPausedBlink 1.6s ease-in-out infinite; }
-    .pull-paused.hidden { display: none; }
-    @keyframes pullPausedBlink { 50% { box-shadow: 0 0 0 6px rgba(220,38,38,.25); } }
-    @media (prefers-reduced-motion: reduce) { .pull-paused { animation: none; } }
     .app-ver { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--text-muted); }
     .clock { text-align: right; }
     .clock .time { font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
@@ -682,7 +677,7 @@
             </div>
             <div class="brand-text">
                 <h1>Outbound Staging — Live</h1>
-                <div class="sub"><span class="wh-chip" id="wh-chip">ONUS-ONT</span><span class="app-ver" id="app-ver"></span><span class="pull-paused hidden" id="pull-paused" role="status">⚠ WMS pull paused</span>
+                <div class="sub"><span class="wh-chip" id="wh-chip">ONUS-ONT</span><span class="app-ver" id="app-ver"></span>
                     <button type="button" class="theme-btn" id="theme-btn" onclick="toggleTheme()" title="Switch light / dark (shortcut: T)"></button>
                     <button type="button" class="theme-btn fx-btn" id="fx-btn" onclick="toggle3d()" title="3D look and animations on / off (shortcut: 3)">3D</button></div>
             </div>
@@ -758,7 +753,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.67';
+    const APP_VERSION = '1.66';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -843,14 +838,6 @@
         return null;
     }
 
-    /** The automatic WMS pull is paused (e.g. sign-in expired): new orders aren't coming in. */
-    function showPullPaused(ap) {
-        const el = document.getElementById('pull-paused');
-        const p = ap && ap.paused;
-        el.classList.toggle('hidden', !p);
-        if (p) el.title = `Automatic pull paused since ${new Date(p.since).toLocaleString()}${p.reason === 'signin' ? ' — WMS sign-in expired. Sign in on Order Intake → API Connector.' : ''}`;
-    }
-
     async function refresh() {
         const key = WAREHOUSES[WH].noCode ? 'test-mode' : store.get(codeKey(WH));
         if (!key) { showSignIn(); return; }
@@ -860,7 +847,6 @@
             if (!r || !r.ok) throw new Error((r && r.error) || 'No answer');
             board = parseBoard(r.stateJson);
             takeLaneFlash(r.flash);
-            showPullPaused(r.autoPull);
             lastOkAt = Date.now();
             lastError = '';
         } catch (e) {

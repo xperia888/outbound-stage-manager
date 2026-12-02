@@ -219,8 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.66</span>
-                        <a id="pull-paused-chip" href="intake.html" class="hidden inline-flex items-center gap-1 text-[10px] font-extrabold bg-red-600 text-white border border-red-400 px-2 py-0.5 rounded-full animate-pulse" role="status">⚠ WMS pull paused</a>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.65</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1988,7 +1987,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.66';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.65';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -2783,13 +2782,6 @@
                         if (!res || !res.ok) {
                             if (!isBackgroundPoll && !res?.unauthorized) setCloudSyncStatus('error', 'Sync Error (Retry)');
                             return;
-                        }
-                        // The automatic WMS pull is paused (e.g. the WMS sign-in expired)
-                        const pp = res.autoPull && res.autoPull.paused;
-                        const ppEl = document.getElementById('pull-paused-chip');
-                        if (ppEl) {
-                            ppEl.classList.toggle('hidden', !pp);
-                            if (pp) ppEl.title = `Automatic pull paused since ${new Date(pp.since).toLocaleString()}${pp.reason === 'signin' ? ' — WMS sign-in expired. Sign in on Order Intake → API Connector.' : ''}`;
                         }
 
                         if (lastCloudSaveFailed) {
