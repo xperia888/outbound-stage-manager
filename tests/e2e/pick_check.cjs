@@ -26,6 +26,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       { orderNumber: 'DN-C1', customer: 'SS', releasedAt: at(y, 15, 0), cartons: 8, orderType: 'SUB - AVC', carrier: 'UPS', shipDate: today },
       { orderNumber: 'DN-C2', customer: 'SS', releasedAt: at(now, 9, 45), cartons: 6, orderType: 'SUB - Vira', carrier: 'UPS', shipDate: today },
       { orderNumber: 'DN-N1', customer: 'MFYC', releasedAt: at(now, 9, 50), cartons: 4, orderType: 'Drop - Pena', refType: 'PO#', reference: 'PO-REF-777', shipDate: today },
+      { orderNumber: 'DN-P1', customer: 'MFYC', releasedAt: at(now, 9, 40), cartons: 3, orderType: 'Drop - SS scan', carrier: 'UPS', picker: 'Ana P.', shipDate: today },
       { orderNumber: 'DN-X9', customer: 'SS', releasedAt: at(now, 9, 45), cartons: 6, orderType: 'SUB - VC', carrier: 'UPS', shipDate: today },
     ];
     const up = await post({ fn: 'upsertOrders', key: 'cs-e2e', args: [orders, { enteredBy: 'Test CS' }] });
@@ -47,7 +48,16 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.goto('http://pick.test/pick-planner.html');
     await planner.waitForFunction(() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent), null, { timeout: 10000 });
     const tag = await planner.textContent('#dataTag');
-    ok(/7 open orders/.test(tag), 'planner loads 7 open live orders (cancelled left out): ' + tag);
+    ok(/8 open orders/.test(tag), 'planner loads 8 open live orders (cancelled left out): ' + tag);
+    ok(/Planned · picker set/.test(await planner.textContent('#v-intake')), 'order with a picker from Order Intake is planned without a run');
+    await sleep(1200);
+    let dump0 = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
+    const plan0 = (dump0.sheets['Pick Plan'] || []).filter(r => r[0] === 'plan').map(r => String(r[3]).replace(/^~/, '')).join('');
+    ok(/"order":"DN-P1"[^}]*"picker":"Ana P\."/.test(plan0), 'picker-set order saved to the Sheet for the board before any run');
+    await planner.click('nav.tabs button[data-view="tickets"]');
+    await planner.evaluate(() => { const n = document.querySelectorAll('.picker-tabs button').length; for (let i = 0; i < n; i++) { const b = document.querySelectorAll('.picker-tabs button')[i]; if (/^Ana P\./.test(b.textContent)) { b.click(); return; } } });
+    ok(!!(await planner.$('#tk-DN-P1')), "it shows on Ana P.'s picker tickets");
+    await planner.click('nav.tabs button[data-view="intake"]');
     ok(/Needs carrier/.test(await planner.textContent('#v-intake')), 'order with no carrier is flagged');
     await planner.fill('#intakeQ', 'ref-777'); await sleep(200);
     const hits = await planner.$$eval('[data-selorder]', els => els.map(e => e.dataset.selorder));
@@ -64,7 +74,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await board.goto('http://pick.test/pick-board.html');
     await board.waitForSelector('li.pl', { timeout: 10000 });
     const n = await board.$$eval('li.pl', els => els.length);
-    ok(n === 6, 'board on 2nd device shows 6 pick lists (no-carrier order left out): ' + n);
+    ok(n === 7, 'board on 2nd device shows 7 pick lists (no-carrier order left out): ' + n);
     const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
     console.log('  order:', etekFirst.join(' | '));
     ok(/Etek:DN-A3/.test(etekFirst[0]), 'VCDF DN-A3 is first in Etek');
@@ -137,18 +147,18 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await p3.click('#undoRunBtn'); await sleep(1500);
     ok(!(await p3.$eval('#newBadge', e => e.hidden)), 'undo: orders back to Not planned');
     await board.click('#tLive'); await sleep(1000);
-    ok(await board.isVisible('#emptyState'), 'undo: board shows no pick lists');
+    ok((await board.$$eval('li.pl', els => els.map(e => e.dataset.id))).join(',') === 'DN-P1', 'undo: only the picker-set order stays on the board');
     // manual arrangement: tick DN-A1 + DN-C2 + DN-N1, assign to David L.
     for (const id of ['DN-A1', 'DN-C2', 'DN-N1']) await p3.check(`[data-selorder="${id}"]`);
     await p3.selectOption('#bulkPicker', 'David L.');
     await p3.click('#bulkAssign'); await sleep(1500);
     await board.click('#tLive'); await sleep(1000);
-    const man = await board.$$eval('li.pl', els => els.map(e => e.dataset.id + ':' + (e.textContent.includes('David L.') ? 'David' : '?')));
+    const man = await board.$$eval('li.pl', els => els.filter(e => e.dataset.id !== 'DN-P1').map(e => e.dataset.id + ':' + (e.textContent.includes('David L.') ? 'David' : '?')));
     ok(man.sort().join(',') === 'DN-A1:David,DN-C2:David', 'bulk assign: 2 lists to David L., no-carrier order skipped: ' + man.join(','));
     ok(/Assigned by hand/.test(await p3.textContent('#v-intake')), 'manual assignment is logged as a run');
     await p3.click('#undoRunBtn'); await sleep(1500);
     await board.click('#tLive'); await sleep(1000);
-    ok(await board.isVisible('#emptyState'), 'manual assignment can be undone');
+    ok((await board.$$eval('li.pl', els => els.map(e => e.dataset.id))).join(',') === 'DN-P1', 'manual assignment can be undone');
     // sign-in box when no code
     const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
     await fresh.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));

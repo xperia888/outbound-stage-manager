@@ -442,7 +442,10 @@ let packing = null; // ticket whose pallet qty is being entered
 let adjusting = null;
 let intakeQuery = '';
 const selectedOrders = new Set();   // Released orders ticked for a bulk action
-const hasCarrier = o => !!String(o.carrier || o.scac || '').trim();   // no carrier: not arranged // order # whose group / picker / priority is being changed by hand
+const hasCarrier = o => !!String(o.carrier || o.scac || '').trim();   // no carrier: not arranged
+// An order that already has a Picker in Order Intake goes straight into the plan under that picker (no run needed)
+const csPicked = o => settings.keepCsPicker && !!String(o.picker || '').trim();
+const inPlan = (o, arranged) => arranged.has(o.orderNumber) || csPicked(o); // order # whose group / picker / priority is being changed by hand
 let planDay = data.day || today;
 let plan = null, selPicker = null, intakeFilter = 'all';
 // ---------- live data (Apps Script backend, shared with Order Intake) ----------
@@ -483,6 +486,9 @@ async function loadLive(quiet) {
   }
   saveData();
   if (packing) rerenderKeepScroll(); else { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
+  // orders with a picker set in Order Intake join the plan without a run: save it so the board shows them too
+  const onBoard = new Set(((saved && saved.lists) || []).map(l => l.order));
+  if (plan.orders.some(o => csPicked(o) && !onBoard.has(o.orderNumber))) pushPlan();
   return true;
 }
 async function goLive() {
@@ -558,7 +564,7 @@ const laneLabel = (o, t) => {
 
 function makePlan() {
   const arranged = new Set(data.arranged || []);
-  const orders = data.orders.filter(o => arranged.has(o.orderNumber) && hasCarrier(o)).map(prepOrder);
+  const orders = data.orders.filter(o => inPlan(o, arranged) && hasCarrier(o)).map(prepOrder);
   const shift0 = toMin(settings.shiftStart), shift1 = toMin(settings.shiftEnd);
   // roster: configured pickers plus anyone CS assigned who isn't on it yet
   const ps = pickers.filter(p => p.name.trim()).map(p => ({ ...p }));
@@ -644,7 +650,7 @@ const noPlanHtml = what => `<div class="panel empty"><h2>No picking plan yet</h2
 
 function allOrders() {
   const arranged = new Set(data.arranged || []);
-  return data.orders.map(prepOrder).map(o => Object.assign(o, { status2: arranged.has(o.orderNumber) ? 'arranged' : 'new' }))
+  return data.orders.map(prepOrder).map(o => Object.assign(o, { status2: inPlan(o, arranged) ? 'arranged' : 'new', autoPlanned: !arranged.has(o.orderNumber) && csPicked(o) }))
     .sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || '') || (b.rel - a.rel) || b.orderNumber.localeCompare(a.orderNumber));
 }
 
@@ -732,7 +738,7 @@ function renderIntake() {
           <td>${esc(o.customer)}<small>${esc(o.destination)}</small></td><td><span class="gchip ${o.group}">${esc(groupOf(o.group).name)}</span>${o.unmatched ? ' <span class="muted" title="Customer not matched to a group in Rules">?</span>' : ''}<small>${(([c, l]) => `<span class="lanechip ${c}">${esc(l)}</span>`)(laneLabel(o))}</small></td><td>${hasCarrier(o) ? esc(o.carrier || o.scac) : '<span class="pill bad">No carrier</span>'}${o.vrid ? `<small class="mono">VRID ${esc(o.vrid)}</small>` : ''}</td>
           <td class="r">${o.cartons}</td><td>${esc(o.picker || '')}</td>
           <td>${o.shipDate ? shortDay(o.shipDate) : '—'}${o.urgency === 'past' ? ' <span class="pill bad">Past</span>' : o.urgency === 'today' ? ' <span class="pill warn">Today</span>' : ''}</td>
-          <td>${!hasCarrier(o) ? '<span class="pill bad" title="Set a carrier in Order Intake">Needs carrier</span>' : o.status2 === 'new' ? '<span class="pill info">Not planned</span>' : '<span class="pill ok">Planned</span>'}${o.adjusted ? ' <span class="pill warn">Adjusted</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="11" class="muted">${q ? 'No orders match the search.' : 'No orders match this filter.'}</td></tr>`}</tbody>
+          <td>${!hasCarrier(o) ? '<span class="pill bad" title="Set a carrier in Order Intake">Needs carrier</span>' : o.status2 === 'new' ? '<span class="pill info">Not planned</span>' : o.autoPlanned ? '<span class="pill ok" title="Has a picker in Order Intake, so it goes straight to that picker">Planned · picker set</span>' : '<span class="pill ok">Planned</span>'}${o.adjusted ? ' <span class="pill warn">Adjusted</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="11" class="muted">${q ? 'No orders match the search.' : 'No orders match this filter.'}</td></tr>`}</tbody>
       </table></div>
     </div>
     <div class="panel">
@@ -819,7 +825,8 @@ function bulkAssign() {
 function bulkRemove() {
   const nums = new Set(selectedOrders);
   const was = (data.arranged || []).filter(n => nums.has(n)).length;
-  if (!was) { toast('None of the selected orders is in the plan'); return; }
+  const fixed = data.orders.filter(o => nums.has(o.orderNumber) && csPicked(o) && !(data.adjust || {})[o.orderNumber]?.picker).length;
+  if (!was) { toast(fixed ? 'These orders have a picker in Order Intake, so they stay in the plan. Clear the picker there to take them out.' : 'None of the selected orders is in the plan'); return; }
   if (live && !confirm(`Take ${plural(was, 'order')} out of the plan on every device?`)) return;
   data.arranged = (data.arranged || []).filter(n => !nums.has(n));
   nums.forEach(n => { if (data.adjust && data.adjust[n]) delete data.adjust[n].picker; });
@@ -984,7 +991,7 @@ function renderRules() {
   $('#v-rules').innerHTML = `
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
-    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, only that person picks it. Turn off to let the planner hand everything out.</div></label></div>
+    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, it goes straight into the plan and only that person picks it (no run needed). Turn off to let the planner hand everything out.</div></label></div>
     <div class="form-grid">
       ${tf('shiftStart', 'Shift start', 'First release window opens 8:30am')}
       ${tf('shiftEnd', 'Shift end', 'Work after this rolls to tomorrow')}
