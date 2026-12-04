@@ -252,6 +252,9 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(arr.length === planned0 + 2 && arr.includes(notPlanned[0]) && arr.includes(notPlanned[1]), 'pasted list: exactly those 2 orders (one as a pick list part) were added to the plan');
     await fp.click('nav.tabs button[data-view="intake"]');
     ok(/Not found in the released orders: NOPE-404/.test(await fp.textContent('.paste-msg')) && /Run on pasted list/.test(await fp.textContent('#v-intake')), 'pasted list: unknown numbers are listed and the run is logged');
+    // Arrangement runs sits below Released orders
+    const pos = await fp.$$eval('#v-intake .stack > .panel', e => e.map(x => [x.querySelector('h2').textContent, x.getBoundingClientRect().top]));
+    ok(pos.length === 2 && pos[0][0] === 'Released orders' && pos[1][0] === 'Arrangement runs' && pos[1][1] > pos[0][1], 'Arrangement runs is below Released orders');
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();

@@ -85,6 +85,7 @@ section.view { display: grid; gap: 20px; }
 .down { color: var(--bad); font-weight: 700; }
 .warnc { color: var(--warn); font-weight: 700; }
 .grid-2 { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; }
+.stack { display: grid; gap: 20px; } .stack > * { min-width: 0; }
 @media (max-width: 900px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
 .run-bar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r); padding: 16px; box-shadow: inset 4px 0 0 var(--accent); }
@@ -795,7 +796,7 @@ function renderIntake() {
     <div class="kpi ${noCarrier.length ? 'warn' : ''}"><span class="lbl">Missing carrier</span><span class="val">${noCarrier.length}</span><span class="sub">${noCarrier.length ? 'Not arranged until a carrier is set in Order Intake' : 'All have a carrier'}</span></div>
     <div class="kpi"><span class="lbl">CS-assigned picker</span><span class="val">${os.filter(o => o.picker).length}</span><span class="sub">${settings.keepCsPicker ? 'Kept with that picker' : 'Ignored (see Rules)'}</span></div>
   </div>
-  <div class="grid-2">
+  <div class="stack"> 
     <div class="panel">
       <div class="panel-h"><h2>Released orders</h2><span class="hint">Same fields as Order Intake. Blue edge = released since the last run. Tick orders to assign them to a picker by hand.</span>
         <div class="right"><input type="search" id="intakeQ" class="qbox" placeholder="Search order #, reference, customer, carrier…" aria-label="Search released orders" autocomplete="off" value="${esc(intakeQuery)}"></div></div>
