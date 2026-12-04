@@ -210,6 +210,18 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(/11:00 AM · 4:30 PM/.test(await fp.textContent(`#pp-t-${upsIdx} + small`)), 'UPS has two pickups: 11:00 AM and 4:30 PM');
     const due = await fp.evaluate(() => { const o = JSON.parse(localStorage.getItem('opp.settings')); return o.parcelPickups.find(r => r.carrier === 'UPS').times; });
     ok(due === '11:00, 4:30 PM', 'pickup times saved with the rules');
+    // the Plan timeline shows one working day at a time; work past shift end rolls to the next day's page
+    await fp.click('nav.tabs button[data-view="intake"]'); await fp.click('#runBtn'); await sleep(300);
+    await fp.click('nav.tabs button[data-view="dash"]');
+    await fp.fill('#wh-to', '09:30'); await fp.dispatchEvent('#wh-to', 'change'); await sleep(300);
+    const pager = async () => (await fp.textContent('.day-pager')).replace(/\s+/g, ' ');
+    ok(/Plan day · day 1 of [2-9]/.test(await pager()) && await fp.isDisabled('[aria-label="Previous day"]'), 'timeline opens on the plan day with more days to page: ' + await pager());
+    const day1 = await fp.$$eval('#v-dash .g-block', els => els.length);
+    await fp.click('[aria-label="Next day"]'); await sleep(200);
+    ok(/Rolled over .* day 2 of/.test(await pager()) && (await fp.$$eval('#v-dash .g-block', els => els.length)) > 0, 'next day shows the rolled-over tickets: ' + await pager());
+    await fp.click('[aria-label="Previous day"]'); await sleep(200);
+    ok((await fp.$$eval('#v-dash .g-block', els => els.length)) === day1, 'previous day goes back to the plan day');
+    await fp.fill('#wh-to', '17:00'); await fp.dispatchEvent('#wh-to', 'change'); await sleep(200);
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();
