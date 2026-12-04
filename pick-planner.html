@@ -209,6 +209,9 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 .prio-grid h3 { margin: 0; font-family: var(--f-display); font-size: 20px; }
 .synced { color: var(--ok); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+.bulk-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; font-size: 13px; }
+.bulk-bar label { display: inline-flex; gap: 6px; align-items: center; }
+.qbox { width: min(320px, 100%); padding: 6px 10px; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; font: inherit; background: var(--surface); color: var(--ink); }
 .adjust-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; padding-top: 10px; border-top: 1px dashed var(--line); }
 .adjust-form .field { min-width: 170px; } .adjust-form .adjust-btns { display: flex; gap: 6px; } .adjust-form p { flex-basis: 100%; margin: 0; font-size: 12px; }
 .gpick { display: flex; gap: 10px; flex-wrap: wrap; } .gpick label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; cursor: pointer; } .gpick input { width: 16px; height: 16px; }
@@ -421,6 +424,7 @@ function genSample(day) {
 const DEFAULT_SETTINGS = {
   cartonsPerPallet: 50, shiftStart: '08:30', shiftEnd: '17:00', freightReadyBy: '15:00', parcelReadyBy: '16:30',
   secPerCarton: 12, minPerPallet: 5, minPerOrder: 4, maxTaskMin: 90, keepCsPicker: true,
+  batchFitShift: true, batchMax: 0,   // each run adds only what fits before shift end (and at most batchMax orders; 0 = no limit)
   groupKeys: { ...PR.DEFAULT_KEYS },
 };
 
@@ -435,7 +439,10 @@ settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
 let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
 let packed = store.get('opp.packed', {}) || {};
 let packing = null; // ticket whose pallet qty is being entered
-let adjusting = null; // order # whose group / picker / priority is being changed by hand
+let adjusting = null;
+let intakeQuery = '';
+const selectedOrders = new Set();   // Released orders ticked for a bulk action
+const hasCarrier = o => !!String(o.carrier || o.scac || '').trim();   // no carrier: not arranged // order # whose group / picker / priority is being changed by hand
 let planDay = data.day || today;
 let plan = null, selPicker = null, intakeFilter = 'all';
 // ---------- live data (Apps Script backend, shared with Order Intake) ----------
@@ -551,7 +558,7 @@ const laneLabel = (o, t) => {
 
 function makePlan() {
   const arranged = new Set(data.arranged || []);
-  const orders = data.orders.filter(o => arranged.has(o.orderNumber)).map(prepOrder);
+  const orders = data.orders.filter(o => arranged.has(o.orderNumber) && hasCarrier(o)).map(prepOrder);
   const shift0 = toMin(settings.shiftStart), shift1 = toMin(settings.shiftEnd);
   // roster: configured pickers plus anyone CS assigned who isn't on it yet
   const ps = pickers.filter(p => p.name.trim()).map(p => ({ ...p }));
@@ -673,16 +680,23 @@ function renderAll() {
 
 function renderIntake() {
   const os = allOrders();
-  const fresh = os.filter(o => o.status2 === 'new');
+  const fresh = os.filter(o => o.status2 === 'new' && hasCarrier(o));
+  const noCarrier = os.filter(o => !hasCarrier(o));
   const nb = $('#newBadge'); nb.hidden = !fresh.length; nb.textContent = fresh.length;
-  const shown = os.filter(o => intakeFilter === 'all' || (intakeFilter === 'new' && o.status2 === 'new') || (intakeFilter === 'today' && o.urgency === 'today') || (intakeFilter === 'past' && o.urgency === 'past') || intakeFilter === o.cls || intakeFilter === o.group);
+  const q = intakeQuery.trim().toLowerCase();
+  const hitQ = o => !q || [o.orderNumber, o.customer, o.refType, o.reference, o.orderType, o.carrier, o.scac, o.proBol, o.vrid, o.picker, o.destination, o.notes].join(' ').toLowerCase().includes(q);
+  const shown = os.filter(o => intakeFilter === 'all' || (intakeFilter === 'new' && o.status2 === 'new' && hasCarrier(o)) || (intakeFilter === 'nocarrier' && !hasCarrier(o)) || (intakeFilter === 'today' && o.urgency === 'today') || (intakeFilter === 'past' && o.urgency === 'past') || intakeFilter === o.cls || intakeFilter === o.group).filter(hitQ);
+  for (const n of [...selectedOrders]) if (!os.some(o => o.orderNumber === n)) selectedOrders.delete(n);
+  const focusQ = document.activeElement && document.activeElement.id === 'intakeQ' ? document.activeElement.selectionStart : null;
+  const allShownSel = shown.length > 0 && shown.every(o => selectedOrders.has(o.orderNumber));
+  const names = [...new Set(pickers.map(p => p.name.trim()).filter(Boolean))];
   const nextWin = data.source === 'sample' && data.pending?.length ? RELEASE_WINDOWS[data.released] : null;
   const runs = data.runs || [];
   const sum = (arr, k) => arr.reduce((s, o) => s + (o[k] || 0), 0);
   $('#v-intake').innerHTML = `
   <div class="run-bar">
     <div class="txt">${fresh.length
-      ? `<b>${plural(fresh.length, 'released order')} not in the plan yet</b><div>${sum(fresh, 'cartons').toLocaleString()} cartons · ${fresh.filter(o => o.urgency === 'today' || o.urgency === 'past').length} must ship today. Running the arrangement re-plans the whole day.</div>`
+      ? `<b>${plural(fresh.length, 'released order')} not in the plan yet</b><div>${sum(fresh, 'cartons').toLocaleString()} cartons · ${fresh.filter(o => o.urgency === 'today' || o.urgency === 'past').length} must ship today. ${settings.batchFitShift || settings.batchMax ? 'Each run adds the next batch that fits the shift; the rest waits for the next run.' : 'Running the arrangement re-plans the whole day.'}${noCarrier.length ? ` <b>${plural(noCarrier.length, 'order')} with no carrier</b> stay out.` : ''}</div>`
       : `<b>All ${plural(os.length, 'order')} are in the plan</b><div>${nextWin ? `Customer service releases the next batch in the ${nextWin.label} window.` : 'No more releases in the sample day.'}</div>`}</div>
     ${data.source === 'sample' ? `<button class="btn" type="button" id="vcdfBtn" title="Sample: a VCDF order comes in now and cuts in right away" style="border-color:var(--bad);color:var(--bad);font-weight:700">+ VCDF order comes in</button>` : ''}
     ${data.source === 'sample' ? `<button class="btn" type="button" id="receiveBtn" ${nextWin ? '' : 'disabled'}>${nextWin ? `Release ${nextWin.label} window` : 'All windows released'}</button>` : ''}
@@ -693,56 +707,125 @@ function renderIntake() {
     <div class="kpi"><span class="lbl">Not planned yet</span><span class="val" style="color:var(--info)">${fresh.length}</span><span class="sub">${fresh.length ? 'Waiting for the next run' : 'Nothing waiting'}</span></div>
     <div class="kpi"><span class="lbl">Ship ${shortDay(planDay)}</span><span class="val">${os.filter(o => o.urgency === 'today').length}</span><span class="sub">Must be ready before pickup</span></div>
     <div class="kpi"><span class="lbl">Past ship date</span><span class="val ${os.some(o => o.urgency === 'past') ? 'down' : ''}">${os.filter(o => o.urgency === 'past').length}</span><span class="sub">Picked first</span></div>
+    <div class="kpi ${noCarrier.length ? 'warn' : ''}"><span class="lbl">Missing carrier</span><span class="val">${noCarrier.length}</span><span class="sub">${noCarrier.length ? 'Not arranged until a carrier is set in Order Intake' : 'All have a carrier'}</span></div>
     <div class="kpi"><span class="lbl">CS-assigned picker</span><span class="val">${os.filter(o => o.picker).length}</span><span class="sub">${settings.keepCsPicker ? 'Kept with that picker' : 'Ignored (see Rules)'}</span></div>
   </div>
   <div class="grid-2">
     <div class="panel">
-      <div class="panel-h"><h2>Released orders</h2><span class="hint">Same fields as Order Intake. Blue edge = released since the last run.</span></div>
-      <div class="filters" style="margin-bottom:10px">${[['all', 'All'], ['new', 'Not planned'], ['today', 'Ships today'], ['past', 'Past ship date'], ['etek', 'Etek'], ['mfyc', 'MFYC'], ['ss', 'SS'], ['ltl', 'LTL'], ['parcel', 'Small parcel']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${intakeFilter === k}">${l}</button>`).join('')}</div>
+      <div class="panel-h"><h2>Released orders</h2><span class="hint">Same fields as Order Intake. Blue edge = released since the last run. Tick orders to assign them to a picker by hand.</span>
+        <div class="right"><input type="search" id="intakeQ" class="qbox" placeholder="Search order #, reference, customer, carrier…" aria-label="Search released orders" autocomplete="off" value="${esc(intakeQuery)}"></div></div>
+      ${selectedOrders.size ? `<div class="bulk-bar" role="region" aria-label="Bulk actions">
+        <b>${plural(selectedOrders.size, 'order')} selected</b>
+        <label>Picker <select id="bulkPicker"><option value="">Choose…</option>${names.map(n => `<option>${esc(n)}</option>`).join('')}</select></label>
+        <label>Priority <select id="bulkPrio"><option value="">Normal</option><option value="rush">Rush</option><option value="hold">On hold</option></select></label>
+        <button class="btn primary small" type="button" id="bulkAssign">Assign and add to plan</button>
+        <button class="btn small" type="button" id="bulkRemove">Take out of plan</button>
+        <button class="btn small" type="button" id="bulkClear">Clear selection</button></div>` : ''}
+      <div class="filters" style="margin-bottom:10px">${[['all', 'All'], ['new', 'Not planned'], ['nocarrier', 'No carrier'], ['today', 'Ships today'], ['past', 'Past ship date'], ['etek', 'Etek'], ['mfyc', 'MFYC'], ['ss', 'SS'], ['ltl', 'LTL'], ['parcel', 'Small parcel']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${intakeFilter === k}">${l}</button>`).join('')}</div>
       <div class="tbl-wrap" style="max-height:600px;overflow-y:auto"><table>
-        <thead><tr><th>Released</th><th>Order # / Type</th><th>Customer</th><th>Picker group</th><th>Carrier</th><th class="r">Cartons</th><th>Picker</th><th>Ship / appt</th><th>Plan</th></tr></thead>
+        <thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown orders" ${allShownSel ? 'checked' : ''}></th><th>Released</th><th>Order # / Type</th><th>Reference</th><th>Customer</th><th>Picker group</th><th>Carrier</th><th class="r">Cartons</th><th>Picker</th><th>Ship / appt</th><th>Plan</th></tr></thead>
         <tbody>${shown.map(o => `<tr class="${o.status2}">
+          <td><input type="checkbox" data-selorder="${esc(o.orderNumber)}" aria-label="Select ${esc(o.orderNumber)}" ${selectedOrders.has(o.orderNumber) ? 'checked' : ''}></td>
           <td class="mono">${o.releaseDate === planDay ? '' : shortDay(o.releaseDate) + ' '}${esc(windowOf(o.relMin)?.label || o.releaseTime || '—')}</td>
           <td><b class="mono">${esc(o.orderNumber)}</b><small><span class="tdot" style="background:${clsColor(o.cls)}"></span>${esc(o.orderType || CLASS_LABEL[o.cls])}</small></td>
-          <td>${esc(o.customer)}<small>${esc(o.destination)}</small></td><td><span class="gchip ${o.group}">${esc(groupOf(o.group).name)}</span>${o.unmatched ? ' <span class="muted" title="Customer not matched to a group in Rules">?</span>' : ''}<small>${(([c, l]) => `<span class="lanechip ${c}">${esc(l)}</span>`)(laneLabel(o))}</small></td><td>${esc(o.carrier || '—')}${o.vrid ? `<small class="mono">VRID ${esc(o.vrid)}</small>` : ''}</td>
+          <td>${o.reference ? `<span class="mono">${esc(o.reference)}</span>` : '<span class="muted">—</span>'}${o.refType ? `<small>${esc(o.refType)}</small>` : ''}</td>
+          <td>${esc(o.customer)}<small>${esc(o.destination)}</small></td><td><span class="gchip ${o.group}">${esc(groupOf(o.group).name)}</span>${o.unmatched ? ' <span class="muted" title="Customer not matched to a group in Rules">?</span>' : ''}<small>${(([c, l]) => `<span class="lanechip ${c}">${esc(l)}</span>`)(laneLabel(o))}</small></td><td>${hasCarrier(o) ? esc(o.carrier || o.scac) : '<span class="pill bad">No carrier</span>'}${o.vrid ? `<small class="mono">VRID ${esc(o.vrid)}</small>` : ''}</td>
           <td class="r">${o.cartons}</td><td>${esc(o.picker || '')}</td>
           <td>${o.shipDate ? shortDay(o.shipDate) : '—'}${o.urgency === 'past' ? ' <span class="pill bad">Past</span>' : o.urgency === 'today' ? ' <span class="pill warn">Today</span>' : ''}</td>
-          <td>${o.status2 === 'new' ? '<span class="pill info">Not planned</span>' : '<span class="pill ok">Planned</span>'}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">No orders match this filter.</td></tr>'}</tbody>
+          <td>${!hasCarrier(o) ? '<span class="pill bad" title="Set a carrier in Order Intake">Needs carrier</span>' : o.status2 === 'new' ? '<span class="pill info">Not planned</span>' : '<span class="pill ok">Planned</span>'}${o.adjusted ? ' <span class="pill warn">Adjusted</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="11" class="muted">${q ? 'No orders match the search.' : 'No orders match this filter.'}</td></tr>`}</tbody>
       </table></div>
     </div>
     <div class="panel">
-      <div class="panel-h"><h2>Arrangement runs</h2>${runs.length ? `<div class="right"><button class="btn small" type="button" id="undoRunBtn" ${runs[runs.length - 1].added ? '' : 'disabled title="This run was made before undo was added"'}>Undo run ${runs[runs.length - 1].n}</button></div>` : ''}</div>
-      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>Run ${r.n}</b>: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.</div></li>`).join('')}</ul>`
+      <div class="panel-h"><h2>Arrangement runs</h2>${runs.length ? `<div class="right"><button class="btn small" type="button" id="undoRunBtn" >Undo ${runs[runs.length - 1].manual ? 'assignment' : 'run'} ${runs[runs.length - 1].n}</button></div>` : ''}</div>
+      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>${r.manual ? 'Assigned by hand' : 'Run'} ${r.n}</b>${r.manual && r.picker ? ` to ${esc(r.picker)}` : ''}: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.${r.left ? ` ${plural(r.left, 'order')} left for the next batch.` : ''}${r.noCarrier ? ` ${plural(r.noCarrier, 'order')} left out: no carrier.` : ''}</div></li>`).join('')}</ul>`
         : `<p class="muted" style="margin:0">No runs yet. ${plural(os.length, 'order')} are released${data.source === 'sample' ? ": yesterday's leftovers plus the 8:30am-10:00am window" : ''}. Click <b>Run picking arrangement</b> to sequence them by release time and ship deadline and hand out pick tickets.</p>`}
     </div>
   </div>`;
+  restoreSearchFocus(focusQ);
 }
+
+function restoreSearchFocus(pos) { const el = $('#intakeQ'); if (el && pos != null) { el.focus(); el.setSelectionRange(pos, pos); } }
 
 function runArrangement() {
   const os = allOrders();
-  const fresh = os.filter(o => o.status2 === 'new');
+  const waiting = os.filter(o => o.status2 === 'new');
+  const fresh = waiting.filter(hasCarrier);
   if (!fresh.length) return;
   const before = new Set(data.arranged || []);
-  data.arranged = os.map(o => o.orderNumber);
+  // Batch: plan everything once as a trial, then keep only the new orders that are done before shift end
+  // (past-due orders always go in), at most batchMax of them, earliest start first. The rest waits for the next run.
+  data.arranged = [...before, ...fresh.map(o => o.orderNumber)];
+  let pick = fresh;
+  if (settings.batchFitShift || settings.batchMax > 0) {
+    const trial = makePlan();
+    const byNum = new Map(trial.orders.map(o => [o.orderNumber, o]));
+    if (settings.batchFitShift) pick = pick.filter(o => o.urgency === 'past' || (byNum.get(o.orderNumber)?.finish ?? Infinity) <= trial.shift1);
+    if (settings.batchMax > 0) pick = pick.slice().sort((a, b) => (byNum.get(a.orderNumber)?.start ?? Infinity) - (byNum.get(b.orderNumber)?.start ?? Infinity)).slice(0, settings.batchMax);
+  }
+  if (!pick.length) { data.arranged = [...before]; toast('No room left before shift end for another batch. Add pickers, or turn off "Arrange in batches" in Rules to plan past shift end.'); return; }
+  data.arranged = [...before, ...pick.map(o => o.orderNumber)];
   plan = makePlan();
   const lastRel = Math.max(...os.filter(o => o.releaseDate === planDay).map(o => o.relMin || 0), toMin(settings.shiftStart));
   data.runs = data.runs || [];
-  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), added: data.arranged.filter(n => !before.has(n)), pulled: fresh.length, total: os.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
+  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), added: data.arranged.filter(n => !before.has(n)), pulled: pick.length, total: data.arranged.length, left: fresh.length - pick.length, noCarrier: waiting.length - fresh.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
     miss: plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length, carry: plan.orders.filter(o => o.state === 'carry').length });
   saveData(); saveAll(); renderAll(); show('dash');
-  toast(`Planned ${os.length} orders as ${plan.tasks.length} pick tickets`);
+  toast(`Added ${plural(pick.length, 'order')} to the plan${fresh.length > pick.length ? `; ${fresh.length - pick.length} wait for the next batch` : ''}`);
   pushPlan();
 }
 // Reverse the last run: its orders go back to "Not planned" and the pick lists of the run before come back
 function undoRun() {
   const runs = data.runs || [], last = runs[runs.length - 1];
-  if (!last || !last.added) return;
+  if (!last) return;
+  if (!last.added) {
+    // Runs made before v1.3 didn't record their orders: the first run added everything in the plan;
+    // a later one added its count (pulled) of the most recently released orders in the plan
+    const inPlan = data.orders.filter(o => (data.arranged || []).includes(o.orderNumber))
+      .sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || '') || (b.relMin || 0) - (a.relMin || 0));
+    last.added = (runs.length === 1 ? inPlan : inPlan.slice(0, last.pulled || 0)).map(o => o.orderNumber);
+  }
   if (live && !confirm(`Undo run ${last.n}? Its ${plural(last.added.length, 'order')} go back to Not planned on every device. Picking status already set stays with each order.`)) return;
   const back = new Set(last.added);
   data.arranged = (data.arranged || []).filter(n => !back.has(n));
   runs.pop();
   saveData(); renderAll();
-  toast(`Run ${last.n} undone: ${plural(back.size, 'order')} back to Not planned`);
+  toast(`${last.manual ? 'Assignment' : 'Run'} ${last.n} undone: ${plural(back.size, 'order')} back to Not planned`);
+  pushPlan();
+}
+// Manual arrangement: ticked orders go to one picker (locked, like Adjust) and into the plan
+function bulkAssign() {
+  const name = $('#bulkPicker').value, prio = $('#bulkPrio').value;
+  if (!name) { toast('Choose a picker first'); $('#bulkPicker').focus(); return; }
+  const os = data.orders.filter(o => selectedOrders.has(o.orderNumber));
+  const ok = os.filter(hasCarrier), skipped = os.length - ok.length;
+  if (!ok.length) { toast('None of the selected orders has a carrier'); return; }
+  const before = new Set(data.arranged || []);
+  data.adjust = data.adjust || {};
+  ok.forEach(o => { data.adjust[o.orderNumber] = Object.assign({}, data.adjust[o.orderNumber], { picker: name }, prio ? { prio } : {}); });
+  data.arranged = [...before, ...ok.map(o => o.orderNumber).filter(n => !before.has(n))];
+  plan = makePlan();
+  const added = data.arranged.filter(n => !before.has(n));
+  if (added.length) {
+    data.runs = data.runs || [];
+    data.runs.push({ n: data.runs.length + 1, manual: true, picker: name, at: fmt(Math.max(toMin(settings.shiftStart), new Date().getHours() * 60 + new Date().getMinutes())), added,
+      pulled: added.length, total: data.arranged.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
+      miss: plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length, carry: plan.orders.filter(o => o.state === 'carry').length });
+  }
+  selectedOrders.clear();
+  saveData(); renderAll();
+  toast(`${plural(ok.length, 'order')} assigned to ${name}${skipped ? `; ${skipped} skipped (no carrier)` : ''}`);
+  pushPlan();
+}
+function bulkRemove() {
+  const nums = new Set(selectedOrders);
+  const was = (data.arranged || []).filter(n => nums.has(n)).length;
+  if (!was) { toast('None of the selected orders is in the plan'); return; }
+  if (live && !confirm(`Take ${plural(was, 'order')} out of the plan on every device?`)) return;
+  data.arranged = (data.arranged || []).filter(n => !nums.has(n));
+  nums.forEach(n => { if (data.adjust && data.adjust[n]) delete data.adjust[n].picker; });
+  selectedOrders.clear();
+  saveData(); renderAll();
+  toast(`${plural(was, 'order')} taken out of the plan`);
   pushPlan();
 }
 function vcdfArrives() {
@@ -900,6 +983,7 @@ function renderRules() {
   const tf = (k, label, help) => `<div class="field"><label for="s-${k}">${label}</label><input type="time" id="s-${k}" data-s="${k}" value="${s[k]}"><span class="help">${help}</span></div>`;
   $('#v-rules').innerHTML = `
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
+    <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, only that person picks it. Turn off to let the planner hand everything out.</div></label></div>
     <div class="form-grid">
       ${tf('shiftStart', 'Shift start', 'First release window opens 8:30am')}
@@ -911,6 +995,7 @@ function renderRules() {
       ${nf('minPerPallet', 'Minutes per pallet', 'Build, wrap and label', 0, 60, 0.5)}
       ${nf('minPerOrder', 'Minutes per order', 'Paperwork, travel, staging', 0, 60, 0.5)}
       ${nf('maxTaskMin', 'Split orders longer than (min)', 'Big orders are split by pallets across pickers', 15, 480, 5)}
+      ${nf('batchMax', 'Max orders per batch', 'Each run adds at most this many new orders. 0 = no limit', 0, 2000)}
     </div>
   </div>
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word in Order type, Reference or Notes.</span></div>
@@ -1031,6 +1116,9 @@ document.addEventListener('click', e => {
   const id = e.target.closest('button')?.id;
   if (id === 'runBtn') return runArrangement();
   if (id === 'undoRunBtn') return undoRun();
+  if (id === 'bulkAssign') return bulkAssign();
+  if (id === 'bulkRemove') return bulkRemove();
+  if (id === 'bulkClear') { selectedOrders.clear(); renderIntake(); return; }
   if (id === 'liveBtn') return live ? loadLive(false).then(ok => ok && toast('Orders refreshed')) : goLive();
   if (id === 'goLiveBtn') return goLive();
   if (id === 'receiveBtn') return releaseNextWindow();
@@ -1039,8 +1127,11 @@ document.addEventListener('click', e => {
   if (id === 'addPicker') { pickers.push({ id: 'p' + Date.now(), name: 'New picker', speed: 1, note: '', group: 'etek', team: '' }); saveRules(); renderAll(); return; }
   const del = e.target.closest('[data-del]'); if (del) { pickers.splice(+del.dataset.del, 1); saveRules(); renderAll(); return; }
 });
+document.addEventListener('input', e => { if (e.target.id === 'intakeQ') { intakeQuery = e.target.value; renderIntake(); } });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.selorder) { if (el.checked) selectedOrders.add(el.dataset.selorder); else selectedOrders.delete(el.dataset.selorder); renderIntake(); return; }
+  if (el.id === 'selAll') { const rows = [...document.querySelectorAll('[data-selorder]')].map(x => x.dataset.selorder); rows.forEach(n => el.checked ? selectedOrders.add(n) : selectedOrders.delete(n)); renderIntake(); return; }
   if (el.id === 'planDate') { if (el.value) { planDay = el.value; data.day = planDay; saveData(); renderAll(); toast('Re-planned for ' + shortDay(planDay)); } return; }
   if (el.dataset.s) {
     const k = el.dataset.s;
