@@ -221,7 +221,22 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(/Rolled over .* day 2 of/.test(await pager()) && (await fp.$$eval('#v-dash .g-block', els => els.length)) > 0, 'next day shows the rolled-over tickets: ' + await pager());
     await fp.click('[aria-label="Previous day"]'); await sleep(200);
     ok((await fp.$$eval('#v-dash .g-block', els => els.length)) === day1, 'previous day goes back to the plan day');
+    // Saturday off: Friday's leftovers roll to Monday; on: to Saturday
+    await fp.fill('#planDate', '2026-12-04'); await fp.dispatchEvent('#planDate', 'change'); await sleep(300);
+    await fp.click('nav.tabs button[data-view="dash"]'); await fp.click('[aria-label="Next day"]'); await sleep(200);
+    ok(/Mon, Dec 7/.test(await pager()), 'Saturday off: Friday work rolls to Monday: ' + await pager());
+    await fp.check('#wh-sat'); await sleep(300);
+    ok(/Sat, Dec 5/.test(await pager()), 'Saturday on: Friday work rolls to Saturday: ' + await pager());
+    await fp.uncheck('#wh-sat'); await sleep(200);
     await fp.fill('#wh-to', '17:00'); await fp.dispatchEvent('#wh-to', 'change'); await sleep(200);
+    // Picker tickets sorted by priority, under numbered tiers
+    await fp.click('nav.tabs button[data-view="tickets"]'); await fp.click('[data-tsort="prio"]'); await fp.click('[data-sel="all"]'); await sleep(200);
+    const tiers = await fp.$$eval('.tier-h', e => e.map(x => x.textContent.replace(/\s+/g, ' ').trim()));
+    ok(tiers.length > 1 && /^1 ?Etek/.test(tiers[0]), 'priority view groups tickets under numbered tiers: ' + tiers.slice(0, 3).join(' | '));
+    const allN = await fp.$$eval('#v-tickets .ticket', e => e.length);
+    ok(allN === await fp.evaluate(() => JSON.parse(localStorage.getItem('pg.feed')).lists.length), 'All tickets shows every picker\'s tickets');
+    await fp.click('[data-tsort="time"]'); await sleep(100);
+    ok(!(await fp.$('.tier-h')), 'By time has no tier headings');
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();

@@ -212,8 +212,15 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
 .sub-h { font-size: 14px; font-weight: 800; margin: 18px 0 4px; }
 details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; } details.more summary { cursor: pointer; font-weight: 700; font-size: 14px; } details.more summary::marker { color: var(--muted); }
+.tier-h { display: flex; align-items: baseline; gap: 8px; margin: 18px 0 8px; font-size: 15px; }
+.tier-h small { color: var(--muted); font-weight: 500; font-size: 12px; }
+.tier-n { display: inline-grid; place-items: center; min-width: 24px; height: 24px; border-radius: 12px; background: var(--ink); color: var(--surface); font-size: 13px; }
+.seg { display: inline-flex; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; overflow: hidden; margin-right: 8px; }
+.seg button { border: 0; background: var(--surface); color: var(--ink); padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 700; }
 .day-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 10px; font-size: 13px; }
 .day-pager b { font-size: 15px; }
+.hours .sat { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; font-weight: 600; } .hours .sat input { padding: 0; }
 .hours { display: flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 600; } .hours input { padding: 4px 6px; border: 1px solid var(--line-strong, var(--line)); border-radius: 6px; font: inherit; background: var(--surface); color: var(--ink); }
 .ticket .seq small.who { font-family: var(--f-body); font-size: 12px; font-weight: 700; color: var(--ink); }
 .bulk-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; font-size: 13px; }
@@ -434,6 +441,7 @@ const DEFAULT_SETTINGS = {
   // Small parcel pickups per carrier; a carrier can come several times a day ("12:00, 16:30")
   parcelPickups: [{ carrier: 'UPS', times: '16:30' }, { carrier: 'FedEx', times: '16:30' }, { carrier: 'USPS', times: '16:00' }, { carrier: 'DHL', times: '16:00' }],
   secPerCarton: 12, minPerPallet: 5, minPerOrder: 4, maxTaskMin: 90, keepCsPicker: true,
+  workSaturday: false,   // Saturday is a work day; Sunday never is
   batchFitShift: true, batchMax: 0,   // each run adds only what fits before shift end (and at most batchMax orders; 0 = no limit)
   groupKeys: { ...PR.DEFAULT_KEYS },
 };
@@ -461,6 +469,7 @@ const inPlan = (o, arranged) => arranged.has(o.orderNumber) || csPicked(o); // o
 let planDay = data.day || today;
 let tlDay = 0;   // which working day the Plan timeline shows (0 = plan day)
 let plan = null, selPicker = null, intakeFilter = 'all';
+let ticketSort = 'time';   // Picker tickets: 'time' (each picker's order) or 'prio' (numbered priority tiers)
 // ---------- live data (Apps Script backend, shared with Order Intake) ----------
 const PC = window.PickCloud;
 $('#appVer').textContent = 'v' + PC.VERSION;
@@ -613,11 +622,20 @@ function makePlan() {
     frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons, prio: t.order.prio }));
   const ranks = PR.rank(items, {});
   items.forEach((it, i) => { tasks[i].rank = ranks[it.id]; tasks[i].team = it.team; });
+  // numbered priority tier of each ticket, in the order of the group's rules (Etek: 1 VCDF cut-in, 2 Previous orders, 3 LTL, 4 Drop);
+  // Rush (R) comes before 1 and On hold (H) after the last
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  for (const g of PR.GROUPS) PR.arrange(g, items.filter(o => o.group === g.id).map(o => ({ ...o })), {})
+    .forEach((l, i, ls) => { const n = l.id === 'rush' ? 'R' : l.id === 'hold' ? 'H' : String(ls.slice(0, i).filter(x => !x.manual).length + 1);
+      l.items.forEach(o => { const t = byId.get(o.id); if (t) t.tier = { n, t: l.t, g: g.id }; }); });
   // a driver set to several groups takes the highest-priority list across those groups
   const elig = (p, t) => t.lock ? t.lock === p.id : PR.canPick(p, t.order.group, t.team);
 
   // list scheduling: whoever in the group frees up first takes the highest-priority released task;
   // a task locked to a picker waits for them
+  // working days: the plan day, then Monday to Friday (plus Saturday when it is a work day)
+  const isWork = d => { if (!d) return true; const [y, m, dd] = addDays(planDay, d).split('-').map(Number); const wd = new Date(y, m - 1, dd).getDay(); return wd !== 0 && (wd !== 6 || !!settings.workSaturday); };
+  const morning = d => { let n = 0; while (!isWork(d) && n++ < 7) d++; return d * 1440 + shift0; };
   const avail = Object.fromEntries(ps.map(p => [p.id, shift0]));
   const left = new Set(tasks);
   const prio = (a, b) => (a.rank - b.rank) || (b.work - a.work);
@@ -626,8 +644,8 @@ function makePlan() {
     const p = ps.reduce((a, b) => (avail[b.id] < avail[a.id] ? b : a));
     let t0 = avail[p.id];
     const r0 = t0 - Math.floor(t0 / 1440) * 1440;
-    if (r0 >= shift1) t0 = avail[p.id] = (Math.floor(t0 / 1440) + 1) * 1440 + shift0;
-    else if (r0 < shift0) t0 = avail[p.id] = Math.floor(t0 / 1440) * 1440 + shift0;
+    if (r0 >= shift1) t0 = avail[p.id] = morning(Math.floor(t0 / 1440) + 1);
+    else if (r0 < shift0 || !isWork(Math.floor(t0 / 1440))) t0 = avail[p.id] = morning(Math.floor(t0 / 1440));
     const mine = [...left].filter(t => elig(p, t));
     if (!mine.length) { avail[p.id] = Infinity; if (ps.every(x => avail[x.id] === Infinity)) break; continue; }
     const ready = mine.filter(t => t.order.rel <= t0).sort(prio);
@@ -639,7 +657,7 @@ function makePlan() {
     // (unless it is longer than a whole shift, then it starts now and runs over)
     let at = t0; const dur = t.work / p.speed;
     const dayOf = Math.floor(at / 1440), dayEnd = dayOf * 1440 + shift1;
-    if (at + dur > dayEnd && dur <= shift1 - shift0) at = (dayOf + 1) * 1440 + shift0;
+    if (at + dur > dayEnd && dur <= shift1 - shift0) at = morning(dayOf + 1);
     t.picker = p.id; t.start = at; t.dur = dur; t.end = at + dur;
     avail[p.id] = t.end; left.delete(t);
   }
@@ -729,7 +747,7 @@ function renderAll() {
   const li = $('#liveInfo'); if (li) li.textContent = live ? `Signed in to ${PC.warehouseName()} as ${PC.userName() || '—'}.` : PC.signedIn() ? 'Signed in on this device. Click to switch from offline data.' : 'Uses the Order Intake access code.';
   const bad = plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length;
   const lb = $('#lateBadge'); lb.hidden = !bad; lb.textContent = bad;
-  if (!selPicker || !pickerById(selPicker)) selPicker = plan.pickers[0]?.id;
+  if (!selPicker || (selPicker !== 'all' && !pickerById(selPicker))) selPicker = plan.pickers[0]?.id;
   renderIntake(); renderDash(); renderTickets(); renderRules();
 }
 
@@ -916,10 +934,11 @@ function renderDash() {
   const util = p.work / p.capacity;
   // one working day per page; tickets that roll past shift end are on the next days' pages
   const dayN = t => Math.floor((isFinite(t.start) ? t.start : 0) / 1440);
-  const lastDay = p.tasks.reduce((m, t) => Math.max(m, dayN(t)), 0);
+  const days = [...new Set([0, ...p.tasks.filter(t => isFinite(t.start)).map(dayN)])].sort((a, b) => a - b);
+  const lastDay = days.length - 1;
   tlDay = Math.max(0, Math.min(tlDay, lastDay));
-  const off = tlDay * 1440;
-  const dayTasks = p.tasks.filter(t => isFinite(t.start) && dayN(t) === tlDay);
+  const dn = days[tlDay], off = dn * 1440;
+  const dayTasks = p.tasks.filter(t => isFinite(t.start) && dayN(t) === dn);
   const dayEnd = dayTasks.reduce((m, t) => Math.max(m, t.end), off + p.shift1);
   const span0 = off + p.shift0, span1 = dayEnd + 15;
   const wins = tlDay ? [] : RELEASE_WINDOWS;   // CS release windows are known for the plan day only
@@ -942,9 +961,9 @@ function renderDash() {
 
   <div class="panel">
     <div class="panel-h"><h2>Picker timeline</h2><span class="hint">Each block is a pick ticket, colored by order type; red outline = finishes after its pickup. Shaded bands are CS release windows. Click a block to open the picker's tickets.</span>
-      <div class="right hours"><label for="wh-from">Working hours</label><input type="time" id="wh-from" data-s="shiftStart" value="${settings.shiftStart}" aria-label="Working hours from"><span>to</span><input type="time" id="wh-to" data-s="shiftEnd" value="${settings.shiftEnd}" aria-label="Working hours to"></div></div>
+      <div class="right hours"><label for="wh-from">Working hours</label><input type="time" id="wh-from" data-s="shiftStart" value="${settings.shiftStart}" aria-label="Working hours from"><span>to</span><input type="time" id="wh-to" data-s="shiftEnd" value="${settings.shiftEnd}" aria-label="Working hours to"><label class="sat"><input type="checkbox" id="wh-sat" data-s="workSaturday" ${settings.workSaturday ? 'checked' : ''}> Work Saturday</label></div></div>
     <div class="day-pager"><button class="btn" type="button" data-tlday="${tlDay - 1}" ${tlDay ? '' : 'disabled'} aria-label="Previous day">‹ Previous day</button>
-      <b id="tlDayLabel">${dayLabel(tlDay)}</b><span class="muted">${tlDay ? 'Rolled over from ' + shortDay(planDay) : 'Plan day'} · day ${tlDay + 1} of ${lastDay + 1} · ${plural(dayTasks.length, 'ticket')}</span>
+      <b id="tlDayLabel">${dayLabel(dn)}</b><span class="muted">${tlDay ? 'Rolled over from ' + shortDay(planDay) : 'Plan day'} · day ${tlDay + 1} of ${lastDay + 1} · ${plural(dayTasks.length, 'ticket')}</span>
       <button class="btn" type="button" data-tlday="${tlDay + 1}" ${tlDay < lastDay ? '' : 'disabled'} aria-label="Next day">Next day ›</button></div>
     <div class="gantt"><div class="gantt-inner">
       <div class="g-axis"><div></div><div class="g-ticks">${ticks.map(m => `<span style="left:${pct(m)}">${fmt12(m % 1440).replace(':00', '')}</span>`).join('')}</div></div>
@@ -1007,16 +1026,25 @@ function renderTickets() {
   const tq = ticketQuery.trim().toLowerCase();
   const focusT = document.activeElement && document.activeElement.id === 'ticketQ' ? document.activeElement.selectionStart : null;
   // searching looks through every picker's tickets; otherwise the chosen picker's tickets in order
-  const ts = tq ? p.tasks.filter(t => (t.pl + ' ' + orderText(t.order)).toLowerCase().includes(tq)).sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity))
-    : pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
+  const all = selPicker === 'all';
+  const byPrio = ticketSort === 'prio';
+  const gIdx = id => PR.GROUPS.findIndex(g => g.id === id);
+  const prioCmp = (a, b) => gIdx(a.order.group) - gIdx(b.order.group) || (a.rank || 0) - (b.rank || 0);
+  let ts = tq ? p.tasks.filter(t => (t.pl + ' ' + orderText(t.order)).toLowerCase().includes(tq)).sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity))
+    : all ? p.tasks.slice().sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity)) : pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
+  if (byPrio) ts = ts.slice().sort(prioCmp);
+  const tierKey = t => t.order.group + '|' + (t.tier ? t.tier.n : 0);
+  const tierHead = (t, i) => byPrio && (i === 0 || tierKey(ts[i - 1]) !== tierKey(t)) ? (() => { const same = ts.filter(x => tierKey(x) === tierKey(t)); return `<h3 class="tier-h"><span class="tier-n">${t.tier ? t.tier.n : '–'}</span>${esc(groupOf(t.order.group).name)} · ${esc(t.tier ? t.tier.t : 'Other')}<small>${plural(same.length, 'ticket')} · ${same.reduce((s, x) => s + x.cartons, 0).toLocaleString()} cartons</small></h3>`; })() : '';
+  const showWho = tq || all;
   $('#v-tickets').innerHTML = `
   <div class="panel"><div class="panel-h"><h2>Picker tickets</h2><span class="hint">Pick a person to see their tickets in order, or search every ticket. Picking / Picked comes live from the Picker Group Board. When an order is packed, tap Finish packing and enter the pallet qty.</span>
-    <div class="right"><input type="search" id="ticketQ" class="qbox" placeholder="Search order #, reference, customer, carrier…" aria-label="Search pick tickets" autocomplete="off" value="${esc(ticketQuery)}"></div></div>
+    <div class="right" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end"><div class="seg" role="group" aria-label="Order tickets by"><button type="button" data-tsort="time" aria-pressed="${!byPrio}">By time</button><button type="button" data-tsort="prio" aria-pressed="${byPrio}">By priority</button></div><input type="search" id="ticketQ" class="qbox" placeholder="Search order #, reference, customer, carrier…" aria-label="Search pick tickets" autocomplete="off" value="${esc(ticketQuery)}"></div></div>
     ${tq ? `<p class="muted" style="margin:0 0 10px">${ts.length ? `${plural(ts.length, 'ticket')} match "${esc(ticketQuery.trim())}" across all pickers.` : `No ticket matches "${esc(ticketQuery.trim())}". Orders not in the plan yet are on the Order Intake tab.`}</p>` : ''}
-    <div class="picker-tabs">${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
+    ${byPrio ? `<p class="muted" style="margin:0 0 10px">Sorted by the Picker Group Board rules and grouped under each group's numbered priority (Etek: 1 VCDF cut-in, 2 Previous orders, 3 LTL, 4 Drop). R = Rush and H = On hold, set with Adjust.</p>` : ''}
+    <div class="picker-tabs"><button type="button" data-sel="all" aria-pressed="${all}"><b>All tickets</b><small>${plural(p.tasks.length, 'ticket')} · every picker</small></button>${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
   </div>
-  ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
-    <div class="seq">${tq ? (p.tasks.filter(x => x.picker === t.picker).sort((a, b) => a.start - b.start).indexOf(t) + 1 || '—') : i + 1}<small>${isFinite(t.start) ? fmt12(t.start) : 'not planned'}</small>${tq ? `<small class="who">${esc(pickerById(t.picker)?.name || 'No picker')}</small>` : ''}</div>
+  ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `${tierHead(t, i)}<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
+    <div class="seq" ${byPrio ? `title="Priority ${t.rank} in ${esc(groupOf(o.group).name)}"` : ''}>${byPrio ? t.rank || '—' : showWho ? (p.tasks.filter(x => x.picker === t.picker).sort((a, b) => a.start - b.start).indexOf(t) + 1 || '—') : i + 1}<small>${isFinite(t.start) ? fmt12(t.start) : 'not planned'}</small>${showWho ? `<small class="who">${esc(pickerById(t.picker)?.name || 'No picker')}</small>` : ''}</div>
     <div class="main tk-fields">
       <div><span>Picklist #</span><b class="mono">${t.pl}</b></div>
       <div><span>Customer · ref</span><b>${esc(o.customer || '—')}</b> <small class="mono">${esc(o.reference || '')}</small></div>
@@ -1064,9 +1092,10 @@ function renderRules() {
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, it goes straight into the plan and only that person picks it (no run needed). Turn off to let the planner hand everything out.</div></label></div>
+    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-workSaturday" data-s="workSaturday" ${s.workSaturday ? 'checked' : ''}><label for="s-workSaturday"><b>Work on Saturday</b><div class="muted" style="font-size:12px">Work that doesn't fit before shift end rolls to the next work day. With this off, Friday's leftovers roll to Monday. Sunday is always off.</div></label></div>
     <div class="form-grid">
       ${tf('shiftStart', 'Shift start', 'First release window opens 8:30am')}
-      ${tf('shiftEnd', 'Shift end', 'Work after this rolls to tomorrow')}
+      ${tf('shiftEnd', 'Shift end', 'Work after this rolls to the next work day')}
       ${nf('batchMax', 'Max orders per batch', 'Each run adds at most this many new orders. 0 = no limit', 0, 2000)}
     </div>
     <h3 class="sub-h">Small parcel pickups</h3>
@@ -1198,6 +1227,7 @@ document.addEventListener('click', e => {
   const adj = e.target.closest('[data-adjust]'); if (adj) { adjusting = adjusting === adj.dataset.adjust ? null : adj.dataset.adjust; packing = null; renderTickets(); return; }
   if (e.target.closest('[data-adjustcancel]')) { adjusting = null; renderTickets(); return; }
   const ar = e.target.closest('[data-adjustreset]'); if (ar) { saveAdjust(ar.closest('form').dataset.adjustform, null); return; }
+  const tso = e.target.closest('[data-tsort]'); if (tso) { ticketSort = tso.dataset.tsort; renderTickets(); return; }
   const sp = e.target.closest('[data-sel]'); if (sp) { selPicker = sp.dataset.sel; renderTickets(); return; }
   const f = e.target.closest('[data-filter]'); if (f) { intakeFilter = f.dataset.filter; renderIntake(); return; }
   const id = e.target.closest('button')?.id;
