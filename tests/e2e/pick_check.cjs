@@ -237,6 +237,21 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(allN === await fp.evaluate(() => JSON.parse(localStorage.getItem('pg.feed')).lists.length), 'All tickets shows every picker\'s tickets');
     await fp.click('[data-tsort="time"]'); await sleep(100);
     ok(!(await fp.$('.tier-h')), 'By time has no tier headings');
+    // Run on a pasted list: only the pasted orders join the plan
+    await fp.click('nav.tabs button[data-view="intake"]');
+    // take two planned orders back out first, so there is something to paste
+    const two = await fp.evaluate(() => { const d = JSON.parse(localStorage.getItem('opp.data')); return (d.arranged || []).filter(n => !d.orders.find(o => o.orderNumber === n).picker).slice(-2); });
+    for (const n of two) await fp.check(`[data-selorder="${n}"]`);
+    await fp.click('#bulkRemove'); await sleep(300);
+    const planned0 = await fp.evaluate(() => (JSON.parse(localStorage.getItem('opp.data')).arranged || []).length);
+    const notPlanned = two;
+    if (!(await fp.$eval('.paste-run', d => d.open))) await fp.click('.paste-run summary');
+    await fp.fill('#pasteList', notPlanned[0] + '\n' + notPlanned[1] + '-2\tNOPE-404');
+    await fp.click('#pasteRun'); await sleep(300);
+    const arr = await fp.evaluate(() => JSON.parse(localStorage.getItem('opp.data')).arranged || []);
+    ok(arr.length === planned0 + 2 && arr.includes(notPlanned[0]) && arr.includes(notPlanned[1]), 'pasted list: exactly those 2 orders (one as a pick list part) were added to the plan');
+    await fp.click('nav.tabs button[data-view="intake"]');
+    ok(/Not found in the released orders: NOPE-404/.test(await fp.textContent('.paste-msg')) && /Run on pasted list/.test(await fp.textContent('#v-intake')), 'pasted list: unknown numbers are listed and the run is logged');
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();

@@ -218,6 +218,11 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .seg { display: inline-flex; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; overflow: hidden; margin-right: 8px; }
 .seg button { border: 0; background: var(--surface); color: var(--ink); padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 700; }
+.paste-run { margin-bottom: 16px; }
+.paste-run summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.paste-run textarea { width: 100%; margin-top: 10px; padding: 8px; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; font: 13px/1.4 var(--mono, monospace); background: var(--surface); color: var(--ink); box-sizing: border-box; }
+.paste-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; }
+.paste-msg { margin-top: 10px; font-size: 13px; }
 .day-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 10px; font-size: 13px; }
 .day-pager b { font-size: 15px; }
 .hours .sat { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; font-weight: 600; } .hours .sat input { padding: 0; }
@@ -462,6 +467,7 @@ let intakeQuery = '';
 let ticketQuery = '';
 const orderText = o => [o.orderNumber, o.customer, o.refType, o.reference, o.orderType, o.carrier, o.scac, o.proBol, o.vrid, o.picker, o.destination, o.notes].join(' ').toLowerCase();
 const selectedOrders = new Set();   // Released orders ticked for a bulk action
+let pasteText = '', pasteMsg = '';  // "Run on a pasted list": the pasted pick list / order numbers and the last result
 const hasCarrier = o => !!String(o.carrier || o.scac || '').trim();   // no carrier: not arranged
 // An order that already has a Picker in Order Intake goes straight into the plan under that picker (no run needed)
 const csPicked = o => settings.keepCsPicker && !!String(o.picker || '').trim();
@@ -775,6 +781,12 @@ function renderIntake() {
     ${data.source === 'sample' ? `<button class="btn" type="button" id="receiveBtn" ${nextWin ? '' : 'disabled'}>${nextWin ? `Release ${nextWin.label} window` : 'All windows released'}</button>` : ''}
     <button class="btn primary big" type="button" id="runBtn" ${fresh.length ? '' : 'disabled'}>Run picking arrangement</button>
   </div>
+  <details class="panel paste-run" ${pasteText || pasteMsg ? 'open' : ''}><summary><b>Run on a pasted list</b> <span class="muted">Choose exactly what gets picked: paste pick list / order numbers (a column from Excel, or separated by commas or spaces)</span></summary>
+    <textarea id="pasteList" rows="4" placeholder="DN2612040301&#10;DN2612040302&#10;…" aria-label="Pick list or order numbers to arrange">${esc(pasteText)}</textarea>
+    <div class="paste-btns"><button class="btn primary" type="button" id="pasteRun">Run arrangement on these</button><button class="btn" type="button" id="pasteSelect">Tick them in Released orders</button><button class="btn" type="button" id="pasteClear">Clear</button>
+      <span class="muted">Only these orders are added to the plan (no batch limit). The rest stay Not planned.</span></div>
+    ${pasteMsg ? `<div class="paste-msg">${pasteMsg}</div>` : ''}
+  </details>
   <div class="kpis">
     <div class="kpi"><span class="lbl">Open released orders</span><span class="val">${os.length}</span><span class="sub">${sum(os, 'cartons').toLocaleString()} cartons</span></div>
     <div class="kpi"><span class="lbl">Not planned yet</span><span class="val" style="color:var(--info)">${fresh.length}</span><span class="sub">${fresh.length ? 'Waiting for the next run' : 'Nothing waiting'}</span></div>
@@ -810,7 +822,7 @@ function renderIntake() {
     </div>
     <div class="panel">
       <div class="panel-h"><h2>Arrangement runs</h2>${runs.length ? `<div class="right"><button class="btn small" type="button" id="undoRunBtn" >Undo ${runs[runs.length - 1].manual ? 'assignment' : 'run'} ${runs[runs.length - 1].n}</button></div>` : ''}</div>
-      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>${r.manual ? 'Assigned by hand' : 'Run'} ${r.n}</b>${r.manual && r.picker ? ` to ${esc(r.picker)}` : ''}: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.${r.left ? ` ${plural(r.left, 'order')} left for the next batch.` : ''}${r.noCarrier ? ` ${plural(r.noCarrier, 'order')} left out: no carrier.` : ''}</div></li>`).join('')}</ul>`
+      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>${r.manual ? 'Assigned by hand' : r.pasted ? 'Run on pasted list' : 'Run'} ${r.n}</b>${r.manual && r.picker ? ` to ${esc(r.picker)}` : ''}: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.${r.left ? ` ${plural(r.left, 'order')} left for the next batch.` : ''}${r.noCarrier ? ` ${plural(r.noCarrier, 'order')} left out: no carrier.` : ''}</div></li>`).join('')}</ul>`
         : `<p class="muted" style="margin:0">No runs yet. ${plural(os.length, 'order')} are released${data.source === 'sample' ? ": yesterday's leftovers plus the 8:30am-10:00am window" : ''}. Click <b>Run picking arrangement</b> to sequence them by release time and ship deadline and hand out pick tickets.</p>`}
     </div>
   </div>`;
@@ -819,9 +831,9 @@ function renderIntake() {
 
 function restoreSearchFocus(pos) { const el = $('#intakeQ'); if (el && pos != null) { el.focus(); el.setSelectionRange(pos, pos); } }
 
-function runArrangement() {
+function runArrangement(only) {
   const os = allOrders();
-  const waiting = os.filter(o => o.status2 === 'new');
+  const waiting = os.filter(o => o.status2 === 'new' && (!only || only.has(o.orderNumber)));
   const fresh = waiting.filter(hasCarrier);
   if (!fresh.length) return;
   const before = new Set(data.arranged || []);
@@ -829,7 +841,7 @@ function runArrangement() {
   // (past-due orders always go in), at most batchMax of them, earliest start first. The rest waits for the next run.
   data.arranged = [...before, ...fresh.map(o => o.orderNumber)];
   let pick = fresh;
-  if (settings.batchFitShift || settings.batchMax > 0) {
+  if (!only && (settings.batchFitShift || settings.batchMax > 0)) {
     const trial = makePlan();
     const byNum = new Map(trial.orders.map(o => [o.orderNumber, o]));
     if (settings.batchFitShift) pick = pick.filter(o => o.urgency === 'past' || (byNum.get(o.orderNumber)?.finish ?? Infinity) <= trial.shift1);
@@ -840,11 +852,52 @@ function runArrangement() {
   plan = makePlan();
   const lastRel = Math.max(...os.filter(o => o.releaseDate === planDay).map(o => o.relMin || 0), toMin(settings.shiftStart));
   data.runs = data.runs || [];
-  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), added: data.arranged.filter(n => !before.has(n)), pulled: pick.length, total: data.arranged.length, left: fresh.length - pick.length, noCarrier: waiting.length - fresh.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
+  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), pasted: !!only, added: data.arranged.filter(n => !before.has(n)), pulled: pick.length, total: data.arranged.length, left: fresh.length - pick.length, noCarrier: waiting.length - fresh.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
     miss: plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length, carry: plan.orders.filter(o => o.state === 'carry').length });
   saveData(); saveAll(); renderAll(); show('dash');
   toast(`Added ${plural(pick.length, 'order')} to the plan${fresh.length > pick.length ? `; ${fresh.length - pick.length} wait for the next batch` : ''}`);
   pushPlan();
+}
+// Run on a pasted list: pick list / order numbers pasted from Excel (lines, tabs, commas or spaces).
+// A pick list part (DN123-2) counts as its order (DN123). Returns which orders were found and why others were not.
+function matchPasted(text) {
+  const tokens = [...new Set(String(text || '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean))];
+  const byKey = new Map(data.orders.map(o => [o.orderNumber.trim().toUpperCase(), o]));
+  const arranged = new Set(data.arranged || []);
+  const found = new Set(), unknown = [], planned = [], noCarrier = [];
+  for (const t of tokens) {
+    const k = t.toUpperCase();
+    const o = byKey.get(k) || byKey.get(k.replace(/-\d{1,2}$/, ''));
+    if (!o) { unknown.push(t); continue; }
+    if (inPlan(o, arranged)) planned.push(o.orderNumber);
+    else if (!hasCarrier(o)) noCarrier.push(o.orderNumber);
+    found.add(o.orderNumber);
+  }
+  return { tokens, found, unknown, planned: [...new Set(planned)], noCarrier: [...new Set(noCarrier)] };
+}
+function pasteSummary(m, added) {
+  const list = a => a.slice(0, 12).map(esc).join(', ') + (a.length > 12 ? ` and ${a.length - 12} more` : '');
+  return [added != null ? `<b>${plural(added, 'order')} added to the plan.</b>` : `<b>${plural(m.found.size, 'order')} found.</b>`,
+    m.planned.length ? `${plural(m.planned.length, 'order')} already in the plan: ${list(m.planned)}.` : '',
+    m.noCarrier.length ? `<span class="down">${plural(m.noCarrier.length, 'order')} left out, no carrier: ${list(m.noCarrier)}.</span>` : '',
+    m.unknown.length ? `<span class="down">Not found in the released orders: ${list(m.unknown)}.</span>` : ''].filter(Boolean).join(' ');
+}
+function pasteRun() {
+  pasteText = $('#pasteList').value;
+  const m = matchPasted(pasteText);
+  if (!m.tokens.length) { toast('Paste pick list or order numbers first'); $('#pasteList').focus(); return; }
+  const ready = [...m.found].filter(n => !m.planned.includes(n) && !m.noCarrier.includes(n));
+  if (!ready.length) { pasteMsg = pasteSummary(m, 0); renderIntake(); toast('Nothing new to arrange from that list'); return; }
+  pasteMsg = pasteSummary(m, ready.length);
+  runArrangement(new Set(ready));
+}
+function pasteSelect() {
+  pasteText = $('#pasteList').value;
+  const m = matchPasted(pasteText);
+  m.found.forEach(n => selectedOrders.add(n));
+  pasteMsg = pasteSummary(m) + (m.found.size ? ' They are ticked in Released orders below.' : '');
+  intakeFilter = 'all'; intakeQuery = '';
+  renderIntake();
 }
 // Reverse the last run: its orders go back to "Not planned" and the pick lists of the run before come back
 function undoRun() {
@@ -1232,6 +1285,9 @@ document.addEventListener('click', e => {
   const f = e.target.closest('[data-filter]'); if (f) { intakeFilter = f.dataset.filter; renderIntake(); return; }
   const id = e.target.closest('button')?.id;
   if (id === 'runBtn') return runArrangement();
+  if (id === 'pasteRun') return pasteRun();
+  if (id === 'pasteSelect') return pasteSelect();
+  if (id === 'pasteClear') { pasteText = ''; pasteMsg = ''; renderIntake(); return; }
   if (id === 'undoRunBtn') return undoRun();
   if (id === 'bulkAssign') return bulkAssign();
   if (id === 'bulkRemove') return bulkRemove();
@@ -1248,6 +1304,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'intakeQ') { intakeQuery = e.target.value; renderIntake(); }
+  if (e.target.id === 'pasteList') pasteText = e.target.value;
   if (e.target.id === 'ticketQ') { ticketQuery = e.target.value; renderTickets(); }
 });
 document.addEventListener('change', e => {
