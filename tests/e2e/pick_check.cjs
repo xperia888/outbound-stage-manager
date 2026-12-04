@@ -69,6 +69,21 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await sleep(1500);
     let dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
     ok(dump.sheets['Pick Plan'] && dump.sheets['Pick Plan'].some(r => r[0] === 'plan'), 'plan saved to Pick Plan tab');
+    // search every picker's tickets
+    await planner.click('nav.tabs button[data-view="tickets"]'); await planner.fill('#ticketQ', 'dn-c'); await sleep(200);
+    const found = await planner.$$eval('.ticket', els => els.map(e => e.id));
+    ok(found.length === 2 && found.every(x => /DN-C/.test(x)) && await planner.evaluate(() => document.activeElement.id === 'ticketQ'), 'ticket search finds DN-C1 and DN-C2 across pickers: ' + found.join(','));
+    ok(/David L\./.test(await planner.textContent('.ticket .seq .who')), 'search results show whose ticket it is');
+    await planner.fill('#ticketQ', ''); await sleep(200);
+    // working hours on the Plan timeline
+    await planner.click('nav.tabs button[data-view="dash"]');
+    await planner.fill('#wh-from', '07:00'); await planner.dispatchEvent('#wh-from', 'change'); await sleep(200);
+    await planner.click('nav.tabs button[data-view="rules"]');
+    ok((await planner.inputValue('#s-shiftStart')) === '07:00', 'working hours set on the timeline update Rules');
+    await planner.click('nav.tabs button[data-view="dash"]');
+    await planner.fill('#wh-to', '06:00'); await planner.dispatchEvent('#wh-to', 'change'); await sleep(200);
+    ok((await planner.inputValue('#wh-to')) !== '06:00', 'end before start is refused');
+    await planner.fill('#wh-from', '08:30'); await planner.dispatchEvent('#wh-from', 'change'); await sleep(200);
 
     const board = await mk('Floor B');
     await board.goto('http://pick.test/pick-board.html');

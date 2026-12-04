@@ -169,7 +169,7 @@ tr.done td.ord { text-decoration: line-through; }
 .ticket label.chk { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
 @media (max-width: 640px) { .ticket { grid-template-columns: 52px minmax(0, 1fr); } .ticket .side { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; } }
 .ticket .side { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-.tk-fields { grid-template-columns: repeat(4, minmax(0, auto)); justify-content: start; gap: 6px 32px !important; align-items: end; }
+.tk-fields { grid-template-columns: repeat(5, minmax(0, auto)); justify-content: start; gap: 6px 32px !important; align-items: end; }
 .tk-fields > div { display: grid; gap: 2px; }
 .tk-fields span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .tk-fields b.mono { font-size: 17px; }
@@ -209,6 +209,8 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 .prio-grid h3 { margin: 0; font-family: var(--f-display); font-size: 20px; }
 .synced { color: var(--ok); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+.hours { display: flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 600; } .hours input { padding: 4px 6px; border: 1px solid var(--line-strong, var(--line)); border-radius: 6px; font: inherit; background: var(--surface); color: var(--ink); }
+.ticket .seq small.who { font-family: var(--f-body); font-size: 12px; font-weight: 700; color: var(--ink); }
 .bulk-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; font-size: 13px; }
 .bulk-bar label { display: inline-flex; gap: 6px; align-items: center; }
 .qbox { width: min(320px, 100%); padding: 6px 10px; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; font: inherit; background: var(--surface); color: var(--ink); }
@@ -284,7 +286,7 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
           <tr><td>Picker</td><td>If customer service already assigned a picker, the order stays with them (can be turned off in Rules).</td></tr>
           <tr><td>Status, Floor status</td><td>Cancelled orders and orders already staged, at the dock or shipped are left out.</td></tr>
           <tr><td>Customer</td><td>Picker group (Etek, MFYC, SS), matched by the words set in Rules.</td></tr>
-          <tr><td>Order type, Reference, Notes</td><td>Lane inside the group: VCDF, TikTok, Pena, SS scan, VC / B2C / THD, AVC, Repack, Vira, or All others.</td></tr>
+          <tr><td>Order type, Reference, Notes, Customer</td><td>Lane inside the group: VCDF, TikTok, Pena, SS scan, VC / B2C / THD, AVC, Repack, Vira, or All others.</td></tr>
           <tr><td>Order ready date</td><td>FRD date for Etek LTL order.</td></tr>
         </tbody>
       </table></div>
@@ -441,6 +443,8 @@ let packed = store.get('opp.packed', {}) || {};
 let packing = null; // ticket whose pallet qty is being entered
 let adjusting = null;
 let intakeQuery = '';
+let ticketQuery = '';
+const orderText = o => [o.orderNumber, o.customer, o.refType, o.reference, o.orderType, o.carrier, o.scac, o.proBol, o.vrid, o.picker, o.destination, o.notes].join(' ').toLowerCase();
 const selectedOrders = new Set();   // Released orders ticked for a bulk action
 const hasCarrier = o => !!String(o.carrier || o.scac || '').trim();   // no carrier: not arranged
 // An order that already has a Picker in Order Intake goes straight into the plan under that picker (no run needed)
@@ -881,7 +885,8 @@ function renderDash() {
   </div>
 
   <div class="panel">
-    <div class="panel-h"><h2>Picker timeline</h2><span class="hint">Each block is a pick ticket, colored by order type; red outline = finishes after its pickup. Shaded bands are CS release windows. Click a block to open the picker's tickets.</span></div>
+    <div class="panel-h"><h2>Picker timeline</h2><span class="hint">Each block is a pick ticket, colored by order type; red outline = finishes after its pickup. Shaded bands are CS release windows. Click a block to open the picker's tickets.</span>
+      <div class="right hours"><label for="wh-from">Working hours</label><input type="time" id="wh-from" data-s="shiftStart" value="${settings.shiftStart}" aria-label="Working hours from"><span>to</span><input type="time" id="wh-to" data-s="shiftEnd" value="${settings.shiftEnd}" aria-label="Working hours to"></div></div>
     <div class="gantt"><div class="gantt-inner">
       <div class="g-axis"><div></div><div class="g-ticks">${ticks.map(m => `<span style="left:${pct(m)}">${fmt12(m).replace(':00', '')}</span>`).join('')}</div></div>
       ${p.pickers.map(pk => {
@@ -940,15 +945,22 @@ function renderTickets() {
   const p = plan;
   if (!p.orders.length) { $('#v-tickets').innerHTML = noPlanHtml('Each picker’s tickets'); return; }
   const pk = pickerById(selPicker);
-  const ts = pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
+  const tq = ticketQuery.trim().toLowerCase();
+  const focusT = document.activeElement && document.activeElement.id === 'ticketQ' ? document.activeElement.selectionStart : null;
+  // searching looks through every picker's tickets; otherwise the chosen picker's tickets in order
+  const ts = tq ? p.tasks.filter(t => (t.pl + ' ' + orderText(t.order)).toLowerCase().includes(tq)).sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity))
+    : pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
   $('#v-tickets').innerHTML = `
-  <div class="panel"><div class="panel-h"><h2>Picker tickets</h2><span class="hint">Pick a person to see their tickets in order. Picking / Picked comes live from the Picker Group Board. When an order is packed, tap Finish packing and enter the pallet qty.</span></div>
+  <div class="panel"><div class="panel-h"><h2>Picker tickets</h2><span class="hint">Pick a person to see their tickets in order, or search every ticket. Picking / Picked comes live from the Picker Group Board. When an order is packed, tap Finish packing and enter the pallet qty.</span>
+    <div class="right"><input type="search" id="ticketQ" class="qbox" placeholder="Search order #, reference, customer, carrier…" aria-label="Search pick tickets" autocomplete="off" value="${esc(ticketQuery)}"></div></div>
+    ${tq ? `<p class="muted" style="margin:0 0 10px">${ts.length ? `${plural(ts.length, 'ticket')} match "${esc(ticketQuery.trim())}" across all pickers.` : `No ticket matches "${esc(ticketQuery.trim())}". Orders not in the plan yet are on the Order Intake tab.`}</p>` : ''}
     <div class="picker-tabs">${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
   </div>
   ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
-    <div class="seq">${i + 1}<small>${fmt12(t.start)}</small></div>
+    <div class="seq">${tq ? (p.tasks.filter(x => x.picker === t.picker).sort((a, b) => a.start - b.start).indexOf(t) + 1 || '—') : i + 1}<small>${isFinite(t.start) ? fmt12(t.start) : 'not planned'}</small>${tq ? `<small class="who">${esc(pickerById(t.picker)?.name || 'No picker')}</small>` : ''}</div>
     <div class="main tk-fields">
       <div><span>Picklist #</span><b class="mono">${t.pl}</b></div>
+      <div><span>Customer · ref</span><b>${esc(o.customer || '—')}</b> <small class="mono">${esc(o.reference || '')}</small></div>
       <div><span>Group · lane</span><b>${esc(groupOf(o.group).name)}</b> <small>${esc(laneLabel(o, t)[1])}${t.parts > 1 ? ` · part ${t.part} of ${t.parts}` : ''}${o.adjusted ? ' · <span class="pill warn">Adjusted</span>' : ''}</small></div>
       <div><span>Cartons</span><b class="big">${t.cartons}</b></div>
       <div><span>Pallets</span>${dn ? `<b class="big">${packed[t.id]}</b>` : '<small class="muted">after packing</small>'}</div>
@@ -958,7 +970,8 @@ function renderTickets() {
       : dn ? `<span class="pill ok">Packed · ${plural(packed[t.id], 'pallet')}</span><button class="btn small" type="button" data-startpack="${esc(t.id)}">Edit</button>`
       : `${boardSt(t) === 'picking' ? '<span class="pill info">Picking</span>' : boardSt(t) === 'picked' ? '<span class="pill ok">Picked</span>' : ''}<button class="btn small" type="button" data-adjust="${esc(o.orderNumber)}">Adjust</button><button class="btn primary" type="button" data-startpack="${esc(t.id)}">Finish packing</button>`}</div>
     ${adjusting === o.orderNumber && !dn ? adjustForm(o) : ''}
-  </div>`; }).join('') : '<div class="panel muted">No tickets for this person.</div>'}`;
+  </div>`; }).join('') : tq ? '' : '<div class="panel muted">No tickets for this person.</div>'}`;
+  const tEl = $('#ticketQ'); if (tEl && focusT != null) { tEl.focus(); tEl.setSelectionRange(focusT, focusT); }
 }
 
 // Adjust after the arrangement: another group, a set picker, Rush (top of the group) or On hold (end of the group)
@@ -1005,7 +1018,7 @@ function renderRules() {
       ${nf('batchMax', 'Max orders per batch', 'Each run adds at most this many new orders. 0 = no limit', 0, 2000)}
     </div>
   </div>
-  <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word in Order type, Reference or Notes.</span></div>
+  <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) found in Order type, Reference type, Reference, Notes or the Customer name, with the same rules.</span></div>
     <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><textarea id="gk-${g.id}" data-gk="${g.id}" rows="3" spellcheck="false" style="min-height:64px;font-family:var(--f-body);font-size:13px">${esc(s.groupKeys[g.id] || '')}</textarea><span class="help">Paste a column from Excel (one customer per line) or type names separated by commas. ${PR.words(s.groupKeys[g.id]).length} name${PR.words(s.groupKeys[g.id]).length === 1 ? '' : 's'}; part of a name matches.</span></div>`).join('')}</div>
     <div class="prio-grid">
       <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date (Order ready date), carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
@@ -1134,7 +1147,10 @@ document.addEventListener('click', e => {
   if (id === 'addPicker') { pickers.push({ id: 'p' + Date.now(), name: 'New picker', speed: 1, note: '', group: 'etek', team: '' }); saveRules(); renderAll(); return; }
   const del = e.target.closest('[data-del]'); if (del) { pickers.splice(+del.dataset.del, 1); saveRules(); renderAll(); return; }
 });
-document.addEventListener('input', e => { if (e.target.id === 'intakeQ') { intakeQuery = e.target.value; renderIntake(); } });
+document.addEventListener('input', e => {
+  if (e.target.id === 'intakeQ') { intakeQuery = e.target.value; renderIntake(); }
+  if (e.target.id === 'ticketQ') { ticketQuery = e.target.value; renderTickets(); }
+});
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.selorder) { if (el.checked) selectedOrders.add(el.dataset.selorder); else selectedOrders.delete(el.dataset.selorder); renderIntake(); return; }
@@ -1143,7 +1159,12 @@ document.addEventListener('change', e => {
   if (el.dataset.s) {
     const k = el.dataset.s;
     if (el.type === 'checkbox') settings[k] = el.checked;
-    else if (el.type === 'time') settings[k] = el.value || DEFAULT_SETTINGS[k];
+    else if (el.type === 'time') {
+      const v = el.value || DEFAULT_SETTINGS[k];
+      const from = k === 'shiftStart' ? v : settings.shiftStart, to = k === 'shiftEnd' ? v : settings.shiftEnd;
+      if ((k === 'shiftStart' || k === 'shiftEnd') && toMin(to) <= toMin(from)) { el.value = settings[k]; toast('Working hours must end after they start'); return; }
+      settings[k] = v;
+    }
     else { const v = parseFloat(el.value); if (isNaN(v)) return; settings[k] = Math.max(+el.min || 0, Math.min(+el.max || 999, v)); }
     saveRules(); renderAll(); toast('Re-planned with the new rules'); return;
   }
