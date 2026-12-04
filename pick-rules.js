@@ -17,7 +17,9 @@
 
   // Which customer goes to which picker group (comma-separated, matched inside the Customer field)
   const DEFAULT_KEYS = { etek: 'etek', mfyc: 'mfyc', ss: 'ss' };
-  const words = s => String(s || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  // A list pasted from Excel (one name per line, or cells separated by tabs) is split on lines and tabs only,
+  // so a name like "Acme, Inc." stays whole; a typed list is split on commas
+  const words = s => { const t = String(s || ''); return t.split(/[\r\n\t]/.test(t) ? /[\r\n\t]+/ : ',').map(x => x.trim().toLowerCase()).filter(Boolean); };
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const hit = (text, k) => (k.length <= 3 ? new RegExp('(^|[^a-z0-9])' + reEsc(k) + '([^a-z0-9]|$)') : new RegExp(reEsc(k))).test(text);
 
@@ -119,6 +121,6 @@
     return map;
   }
 
-  root.PickRules = { GROUPS, TEAM_MARK, DEFAULT_KEYS, classify, arrange, rank, nextMap,
+  root.PickRules = { GROUPS, TEAM_MARK, DEFAULT_KEYS, words, classify, arrange, rank, nextMap,
     FEED_KEY: 'pg.feed', STATUS_KEY: 'pg.status', PACKED_KEY: 'opp.packed', UI_KEY: 'pgb.ui' };
 })(window);

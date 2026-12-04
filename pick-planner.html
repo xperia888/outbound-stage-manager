@@ -862,7 +862,7 @@ function renderRules() {
     </div>
   </div>
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word in Order type, Reference or Notes.</span></div>
-    <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><input type="text" id="gk-${g.id}" data-gk="${g.id}" value="${esc(s.groupKeys[g.id] || '')}"><span class="help">Words in the Customer field, comma-separated</span></div>`).join('')}</div>
+    <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><textarea id="gk-${g.id}" data-gk="${g.id}" rows="3" spellcheck="false" style="min-height:64px;font-family:var(--f-body);font-size:13px">${esc(s.groupKeys[g.id] || '')}</textarea><span class="help">Paste a column from Excel (one customer per line) or type names separated by commas. ${PR.words(s.groupKeys[g.id]).length} name${PR.words(s.groupKeys[g.id]).length === 1 ? '' : 's'}; part of a name matches.</span></div>`).join('')}</div>
     <div class="prio-grid">
       <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date (Order ready date), carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
       <div><h3 style="color:var(--g-mfyc)">MFYC (Drop)</h3><ol><li>Previous-day lists</li><li>Pena</li><li>SS scan</li><li>All others</li></ol></div>

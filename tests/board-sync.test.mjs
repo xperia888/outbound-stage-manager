@@ -1836,3 +1836,12 @@ test('pick-cloud: uses the Order Intake / staging board code and warehouse', () 
     assert.equal(t.key(), 'test-mode');
     assert.equal(loadPickModules().PC.signedIn(), false);
 });
+
+test('pick-rules: customer list pasted from Excel (lines or tabs) needs no commas', () => {
+    const { PR } = loadPickModules();
+    assert.deepEqual(JSON.parse(JSON.stringify(PR.words('Etekcity\r\nLevoit\n\nCosori \n'))), ['etekcity', 'levoit', 'cosori']);
+    assert.deepEqual(JSON.parse(JSON.stringify(PR.words('Etekcity\tLevoit\tAcme, Inc.'))), ['etekcity', 'levoit', 'acme, inc.'], 'pasted cells keep commas in a name');
+    assert.deepEqual(JSON.parse(JSON.stringify(PR.words('mfyc, pena co'))), ['mfyc', 'pena co'], 'typed list still uses commas');
+    assert.equal(PR.classify({ customer: 'Levoit Home' }, { etek: 'Etekcity\nLevoit', mfyc: '', ss: '' }).group, 'etek');
+    assert.equal(PR.classify({ customer: 'Acme, Inc.' }, { etek: 'x', mfyc: 'Pena Co\nAcme, Inc.', ss: '' }).group, 'mfyc');
+});

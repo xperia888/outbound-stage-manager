@@ -92,12 +92,12 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(/DN-A3/.test(st2) && !/DN-B1/.test(st2), 'clear statuses keeps packed only: ' + st2.slice(0, 100));
     // rules sync to another device
     await planner.click('nav.tabs button[data-view="rules"]');
-    await planner.fill('#gk-mfyc', 'mfyc, pena co');
+    await planner.fill('#gk-mfyc', 'mfyc\npena co');
     await planner.press('#gk-mfyc', 'Tab'); await sleep(2500);
     const p3 = await mk('Lead C'); await p3.goto('http://pick.test/pick-planner.html');
     await p3.waitForFunction(() => /Live from/.test(document.querySelector('#dataTag').textContent), null, { timeout: 10000 });
     await p3.click('nav.tabs button[data-view="rules"]');
-    ok((await p3.inputValue('#gk-mfyc')) === 'mfyc, pena co', 'rules saved and loaded on another PC');
+    ok((await p3.inputValue('#gk-mfyc')) === 'mfyc\npena co', 'rules saved and loaded on another PC');
     ok(await p3.$eval('#newBadge', e => e.hidden), 'other PC sees orders as planned (arranged list shared)');
     // sign-in box when no code
     const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
