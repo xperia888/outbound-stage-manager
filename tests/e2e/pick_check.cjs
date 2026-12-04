@@ -25,6 +25,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       { orderNumber: 'DN-B1', customer: 'MFYC', releasedAt: at(now, 9, 30), cartons: 5, orderType: 'Drop - Pena', carrier: 'FedEx', shipDate: today },
       { orderNumber: 'DN-C1', customer: 'SS', releasedAt: at(y, 15, 0), cartons: 8, orderType: 'SUB - AVC', carrier: 'UPS', shipDate: today },
       { orderNumber: 'DN-C2', customer: 'SS', releasedAt: at(now, 9, 45), cartons: 6, orderType: 'SUB - Vira', carrier: 'UPS', shipDate: today },
+      { orderNumber: 'DN-N1', customer: 'MFYC', releasedAt: at(now, 9, 50), cartons: 4, orderType: 'Drop - Pena', refType: 'PO#', reference: 'PO-REF-777', shipDate: today },
       { orderNumber: 'DN-X9', customer: 'SS', releasedAt: at(now, 9, 45), cartons: 6, orderType: 'SUB - VC', carrier: 'UPS', shipDate: today },
     ];
     const up = await post({ fn: 'upsertOrders', key: 'cs-e2e', args: [orders, { enteredBy: 'Test CS' }] });
@@ -46,7 +47,13 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.goto('http://pick.test/pick-planner.html');
     await planner.waitForFunction(() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent), null, { timeout: 10000 });
     const tag = await planner.textContent('#dataTag');
-    ok(/6 open orders/.test(tag), 'planner loads 6 open live orders (cancelled left out): ' + tag);
+    ok(/7 open orders/.test(tag), 'planner loads 7 open live orders (cancelled left out): ' + tag);
+    ok(/Needs carrier/.test(await planner.textContent('#v-intake')), 'order with no carrier is flagged');
+    await planner.fill('#intakeQ', 'ref-777'); await sleep(200);
+    const hits = await planner.$$eval('[data-selorder]', els => els.map(e => e.dataset.selorder));
+    ok(hits.length === 1 && hits[0] === 'DN-N1' && /PO-REF-777/.test(await planner.textContent('#v-intake tbody')), 'search by reference finds DN-N1 and shows the reference: ' + hits.join(','));
+    ok(await planner.evaluate(() => document.activeElement.id === 'intakeQ'), 'search box keeps focus while typing');
+    await planner.fill('#intakeQ', ''); await sleep(200);
     await planner.screenshot({ path: path.join(OUT, 'planner-intake.png'), fullPage: false });
     await planner.click('#runBtn');
     await sleep(1500);
@@ -57,7 +64,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await board.goto('http://pick.test/pick-board.html');
     await board.waitForSelector('li.pl', { timeout: 10000 });
     const n = await board.$$eval('li.pl', els => els.length);
-    ok(n === 6, 'board on 2nd device shows 6 pick lists: ' + n);
+    ok(n === 6, 'board on 2nd device shows 6 pick lists (no-carrier order left out): ' + n);
     const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
     console.log('  order:', etekFirst.join(' | '));
     ok(/Etek:DN-A3/.test(etekFirst[0]), 'VCDF DN-A3 is first in Etek');
@@ -131,6 +138,17 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(!(await p3.$eval('#newBadge', e => e.hidden)), 'undo: orders back to Not planned');
     await board.click('#tLive'); await sleep(1000);
     ok(await board.isVisible('#emptyState'), 'undo: board shows no pick lists');
+    // manual arrangement: tick DN-A1 + DN-C2 + DN-N1, assign to David L.
+    for (const id of ['DN-A1', 'DN-C2', 'DN-N1']) await p3.check(`[data-selorder="${id}"]`);
+    await p3.selectOption('#bulkPicker', 'David L.');
+    await p3.click('#bulkAssign'); await sleep(1500);
+    await board.click('#tLive'); await sleep(1000);
+    const man = await board.$$eval('li.pl', els => els.map(e => e.dataset.id + ':' + (e.textContent.includes('David L.') ? 'David' : '?')));
+    ok(man.sort().join(',') === 'DN-A1:David,DN-C2:David', 'bulk assign: 2 lists to David L., no-carrier order skipped: ' + man.join(','));
+    ok(/Assigned by hand/.test(await p3.textContent('#v-intake')), 'manual assignment is logged as a run');
+    await p3.click('#undoRunBtn'); await sleep(1500);
+    await board.click('#tLive'); await sleep(1000);
+    ok(await board.isVisible('#emptyState'), 'manual assignment can be undone');
     // sign-in box when no code
     const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
     await fresh.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));
@@ -140,6 +158,14 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await fp.screenshot({ path: path.join(OUT, 'signin.png') });
     await fp.click('[data-pc="later"]'); await sleep(300);
     ok(/Sample/.test(await fp.textContent('#dataTag')), 'Not now falls back to sample data');
+    await fp.click('#runBtn'); await sleep(300);
+    await fp.evaluate(() => { const d = JSON.parse(localStorage.getItem('opp.data')); d.runs.forEach(r => delete r.added); localStorage.setItem('opp.data', JSON.stringify(d)); });
+    await fp.reload(); await sleep(500);
+    if (await fp.isVisible('#pc-signin')) { await fp.click('[data-pc="later"]'); await sleep(200); }
+    ok(await fp.$eval('#newBadge', e => e.hidden), 'old-style run: everything planned');
+    ok(await fp.isEnabled('#undoRunBtn'), 'undo works for a run made before v1.3');
+    await fp.click('#undoRunBtn'); await sleep(300);
+    ok(!(await fp.$eval('#newBadge', e => e.hidden)) && !/Undo/.test(await fp.textContent('#v-intake')), 'old run undone: orders back to Not planned');
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();

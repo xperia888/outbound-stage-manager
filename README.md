@@ -186,7 +186,11 @@ Sign in with the same code as Order Intake or the staging board (floor or CS cod
 - **Status:** tapping a list on the board sets waiting → picking → picked; **Finish packing** on a planner ticket sets packed with the pallet qty. **Clear statuses** on the board keeps packed lists.
 - **Rules** (pickers, groups, LTL sub-teams, timings) are saved to the same tab, so every PC plans the same way.
 - **Pick list #** is the order number (a big order split across pickers adds the part: `DN123-1`, `DN123-2`).
-- **Undo run:** the Arrangement runs panel has **Undo run N**, which puts that run's orders back to Not planned on every device.
+- **Batches:** each run adds only the new orders that can be picked before shift end (past-due orders always go in), optionally capped by **Max orders per batch**; the rest stay Not planned for the next run. Turn off **Arrange in batches** in Rules to plan everything at once.
+- **No carrier, no arrangement:** orders without a carrier (or SCAC) show **Needs carrier** in Released orders and are left out until it is set in Order Intake.
+- **Released orders** show the reference and have a search box (order #, reference, customer, carrier, PRO / BOL, VRID, picker, notes).
+- **Assign by hand:** tick released orders, choose a picker (and Rush / On hold if needed), then **Assign and add to plan**; **Take out of plan** removes ticked orders.
+- **Undo:** the Arrangement runs panel has **Undo run N** (or **Undo assignment N**), which puts those orders back to Not planned on every device. Runs made before v1.3 can be undone too.
 - **Adjust after the arrangement:** **Adjust** on a picker ticket moves the order to another group, sets its picker, or sets its priority: **Rush** (top of its group, ahead of the VCDF cut-in) or **On hold** (end of its group). Adjustments stay when the plan is run again and are saved with the plan.
 - **Drivers across groups:** tick more than one group for a picker or driver in Rules; they get the most urgent list in any of their groups (the LTL sub-team still applies inside Etek).
 - **Version:** shown next to each page title (`VERSION` in `pick-cloud.js`, raised with each change).
