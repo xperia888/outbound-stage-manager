@@ -189,6 +189,9 @@ Sign in with the same code as Order Intake or the staging board (floor or CS cod
 - **Batches:** each run adds only the new orders that can be picked before shift end (past-due orders always go in), optionally capped by **Max orders per batch**; the rest stay Not planned for the next run. Turn off **Arrange in batches** in Rules to plan everything at once.
 - **Picker already set:** an order that has a Picker in Order Intake goes straight into the plan and that picker's tickets, without a run (Rules → Keep the picker customer service assigned).
 - **No carrier, no arrangement:** orders without a carrier (or SCAC) show **Needs carrier** in Released orders and are left out until it is set in Order Intake.
+- **Picker Tickets** has a search box that looks through every picker's tickets (order #, reference, customer, carrier…) and shows whose ticket each match is.
+- **Working hours:** set from / to right on the Plan tab's picker timeline (same as Shift start / end in Rules).
+- **Lane words** (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) are read from Order type, Reference type, Reference, Notes and the Customer name, with the same priority rules.
 - **Released orders** show the reference and have a search box (order #, reference, customer, carrier, PRO / BOL, VRID, picker, notes).
 - **Assign by hand:** tick released orders, choose a picker (and Rush / On hold if needed), then **Assign and add to plan**; **Take out of plan** removes ticked orders.
 - **Undo:** the Arrangement runs panel has **Undo run N** (or **Undo assignment N**), which puts those orders back to Not planned on every device. Runs made before v1.3 can be undone too.

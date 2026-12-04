@@ -1891,3 +1891,16 @@ test('Pick plan: manual adjustments and Rush / On hold are saved with the plan',
     assert.deepEqual(call('savePickPlan', [{ day: '2026-12-04', lists: [], adjust: 'x' }, 'Lee']).ok, true);
     assert.deepEqual(call('loadPickPlan', []).plan.adjust, {});
 });
+
+test('pick-rules: lane words are read from Reference and the Customer name too, same rules', () => {
+    const { PR } = loadPickModules();
+    const c = o => { const r = PR.classify(o); return r.group + '/' + r.lane + (r.sub == null ? '' : '/' + r.sub); };
+    assert.equal(c({ customer: 'Etekcity', orderType: 'Drop Ship', reference: 'VCDF-88812' }), 'etek/drop/0', 'VCDF in Reference cuts in');
+    assert.equal(c({ customer: 'Etekcity', refType: 'TikTok order', reference: '5512' }), 'etek/drop/1', 'TikTok in Reference type');
+    assert.equal(c({ customer: 'Etekcity TikTok Shop', orderType: 'Drop Ship' }), 'etek/drop/1', 'TikTok in the Customer name');
+    assert.equal(c({ customer: 'MFYC', reference: 'PENA-2201' }), 'mfyc/pena');
+    assert.equal(c({ customer: 'SS', reference: 'AVC 7781' }), 'ss/avc');
+    assert.equal(c({ customer: 'SS Repack Center' }), 'ss/repack');
+    assert.equal(c({ customer: 'SS', reference: 'PO-VIRA-1' }), 'ss/vira', 'Vira still last');
+    assert.equal(c({ customer: 'Pena Home' }), 'mfyc/pena', 'customer not in any group list: the channel word picks the group');
+});
