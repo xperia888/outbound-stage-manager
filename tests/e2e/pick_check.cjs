@@ -191,6 +191,25 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(await fp.isEnabled('#undoRunBtn'), 'undo works for a run made before v1.3');
     await fp.click('#undoRunBtn'); await sleep(300);
     ok(!(await fp.$eval('#newBadge', e => e.hidden)) && !/Undo/.test(await fp.textContent('#v-intake')), 'old run undone: orders back to Not planned');
+    // pickers named in Order Intake are added; a picker set on another group's order gets that group
+    await fp.evaluate(() => { const d = JSON.parse(localStorage.getItem('opp.data')); const base = d.orders[0];
+      d.orders.push(Object.assign({}, base, { orderNumber: 'DN-RN1', customer: 'SS', orderType: 'SUB - AVC', picker: 'Rosa N.', carrier: 'UPS' }));
+      d.orders.push(Object.assign({}, base, { orderNumber: 'DN-AP1', customer: 'Etekcity', orderType: 'Drop Ship - TikTok', picker: 'Ana P.', carrier: 'UPS' }));
+      localStorage.setItem('opp.data', JSON.stringify(d)); });
+    await fp.reload(); await sleep(500);
+    if (await fp.isVisible('#pc-signin')) { await fp.click('[data-pc="later"]'); await sleep(200); }
+    await fp.click('nav.tabs button[data-view="rules"]');
+    const roster = await fp.$$eval('.ptable tbody tr', rows => rows.map(r => { const n = r.querySelector('input[data-f="name"]'); return n ? n.value + ':' + [...r.querySelectorAll('input[data-g]:checked')].map(x => x.dataset.g).join('+') : ''; }).filter(Boolean));
+    ok(roster.includes('Rosa N.:ss'), 'new picker from Order Intake added to SS: ' + roster.join(' | '));
+    ok(roster.includes('Ana P.:etek+mfyc'), 'Ana P. picked an Etek order, so Etek is added to her groups');
+    // small parcel pickups per carrier, several a day; speed estimates folded away
+    ok(!(await fp.$eval('details.more', d => d.open)) && !(await fp.isVisible('#s-secPerCarton')), 'picking speed estimates are folded into a closed section');
+    ok(!(await fp.$('#s-freightReadyBy')), 'freight ready-by time is gone');
+    const upsIdx = await fp.$$eval('input[data-pp][data-f="carrier"]', els => els.findIndex(e => e.value === 'UPS'));
+    await fp.fill(`#pp-t-${upsIdx}`, '11:00, 4:30 PM'); await fp.dispatchEvent(`#pp-t-${upsIdx}`, 'change'); await sleep(200);
+    ok(/11:00 AM · 4:30 PM/.test(await fp.textContent(`#pp-t-${upsIdx} + small`)), 'UPS has two pickups: 11:00 AM and 4:30 PM');
+    const due = await fp.evaluate(() => { const o = JSON.parse(localStorage.getItem('opp.settings')); return o.parcelPickups.find(r => r.carrier === 'UPS').times; });
+    ok(due === '11:00, 4:30 PM', 'pickup times saved with the rules');
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();
