@@ -1,0 +1,124 @@
+/* Picker group priority rules, shared by the Pick Planner and the Picker Group Board.
+   Both pages load this file, so the planner schedules in exactly the order the board shows. */
+(function (root) {
+  'use strict';
+
+  const GROUPS = [
+    { id: 'etek', name: 'Etek', kind: 'LTL + Drop', teams: ['1', '2'], lanes: [
+      { id: 'ltl', n: '1', t: 'LTL', rule: 'Sorted by ① FRD date · ② Carrier · ③ SKU count, split across 2 sub-teams', ltl: true },
+      { id: 'drop', n: '2', t: 'Drop', rule: '② TikTok · ③ All others (① VCDF is in the cut-in lane)', subs: ['VCDF', 'TikTok', 'All others'] } ] },
+    { id: 'mfyc', name: 'MFYC', kind: 'Drop', lanes: [
+      { id: 'pena', n: '1', t: 'Pena' }, { id: 'ssscan', n: '2', t: 'SS scan' }, { id: 'other', n: '3', t: 'All others' } ] },
+    { id: 'ss', name: 'SS', kind: 'SUB', lanes: [
+      { id: 'vc', n: '1', t: 'VC / B2C / THD' }, { id: 'avc', n: '2', t: 'AVC' }, { id: 'repack', n: '3', t: 'Repack' },
+      { id: 'other', n: '4', t: 'All others' }, { id: 'vira', n: '5', t: 'Vira', rule: 'Always last' } ] }
+  ];
+  const TEAM_MARK = { 1: '①', 2: '②' };
+
+  // Which customer goes to which picker group (comma-separated, matched inside the Customer field)
+  const DEFAULT_KEYS = { etek: 'etek', mfyc: 'mfyc', ss: 'ss' };
+  const words = s => String(s || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hit = (text, k) => (k.length <= 3 ? new RegExp('(^|[^a-z0-9])' + reEsc(k) + '([^a-z0-9]|$)') : new RegExp(reEsc(k))).test(text);
+
+  // Channel words the whiteboard uses, read from Order type, Reference, Notes and Customer
+  const CHANNELS = [
+    { re: /vcdf/, group: 'etek', label: 'VCDF' }, { re: /tik ?tok/, group: 'etek', label: 'TikTok' },
+    { re: /pena/, group: 'mfyc', label: 'Pena' }, { re: /ss ?scan/, group: 'mfyc', label: 'SS scan' },
+    { re: /(^|[^a-z])avc([^a-z]|$)/, group: 'ss', label: 'AVC' }, { re: /repack/, group: 'ss', label: 'Repack' }, { re: /(^|[^a-z])vira([^a-z]|$)/, group: 'ss', label: 'Vira' },
+    { re: /(^|[^a-z])(vc|b2c|thd)([^a-z]|$)/, group: 'ss', label: null }
+  ];
+
+  /* o: { customer, orderType, refType, reference, notes, freight (LTL / truckload / Amazon) } → where it is picked */
+  function classify(o, keys) {
+    keys = Object.assign({}, DEFAULT_KEYS, keys || {});
+    const cust = String(o.customer || '').toLowerCase();
+    const text = [o.orderType, o.refType, o.reference, o.notes, o.customer].join(' ').toLowerCase();
+    const ch = CHANNELS.find(c => c.re.test(text));
+    let group = (GROUPS.find(g => words(keys[g.id]).some(k => hit(cust, k))) || {}).id;
+    let unmatched = false;
+    if (!group) { group = ch ? ch.group : 'etek'; unmatched = !ch; }
+    const other = String(o.orderType || '').replace(/^.*?[-–:]\s*/, '') || o.customer || 'Other';
+    if (group === 'etek') {
+      if (/vcdf/.test(text)) return { group, lane: 'drop', sub: 0, channel: 'VCDF', unmatched };
+      if (o.freight) return { group, lane: 'ltl', channel: 'LTL', unmatched };
+      if (/tik ?tok/.test(text)) return { group, lane: 'drop', sub: 1, channel: 'TikTok', unmatched };
+      return { group, lane: 'drop', sub: 2, channel: other, unmatched };
+    }
+    if (group === 'mfyc') {
+      if (/pena/.test(text)) return { group, lane: 'pena', channel: 'Pena', unmatched };
+      if (/ss ?scan/.test(text)) return { group, lane: 'ssscan', channel: 'SS scan', unmatched };
+      return { group, lane: 'other', channel: other, unmatched };
+    }
+    if (/(^|[^a-z])vira([^a-z]|$)/.test(text)) return { group, lane: 'vira', channel: 'Vira', unmatched };
+    const vc = /(^|[^a-z])(vc|b2c|thd)([^a-z]|$)/.exec(text);
+    if (vc) return { group, lane: 'vc', channel: vc[2].toUpperCase(), unmatched };
+    if (/(^|[^a-z])avc([^a-z]|$)/.test(text)) return { group, lane: 'avc', channel: 'AVC', unmatched };
+    if (/repack/.test(text)) return { group, lane: 'repack', channel: 'Repack', unmatched };
+    return { group, lane: 'other', channel: other, unmatched };
+  }
+
+  // Same-item grouping: only inside one priority block, never across a higher priority
+  function cluster(arr, key, on) {
+    if (!on) { arr.forEach(o => { o.gsize = 1; o.gpos = 0; o.gid = o.id; }); return arr; }
+    const out = [], used = new Set();
+    arr.forEach((o, i) => {
+      if (used.has(o)) return;
+      const g = [o]; used.add(o);
+      if (o.item) for (let j = i + 1; j < arr.length; j++) { const x = arr[j]; if (!used.has(x) && x.item === o.item && key(x) === key(o)) { g.push(x); used.add(x); } }
+      g.forEach((x, k) => { x.gsize = g.length; x.gpos = k; x.gid = o.id; });
+      out.push(...g);
+    });
+    return out;
+  }
+
+  /* items of one group: { id, group, lane, sub, channel, prev (days old), frd, carrier, skus, rel, cartons, item }
+     → lanes in priority order: VCDF cut-in (Etek), previous orders, then the whiteboard lanes. Sets item.team for LTL. */
+  function arrange(g, items, opts) {
+    opts = opts || {};
+    const on = !!opts.groupItems;
+    const laneIdx = id => g.lanes.findIndex(l => l.id === id);
+    const isCut = o => g.id === 'etek' && o.channel === 'VCDF';
+    const out = [];
+    if (g.id === 'etek') out.push({ id: 'cut', n: '!', t: 'VCDF cut-in', rule: 'Every VCDF order ships right away: ahead of everything, oldest first', cut: true,
+      items: cluster(items.filter(isCut).sort((a, b) => (b.prev || 0) - (a.prev || 0) || (a.rel || 0) - (b.rel || 0) || a.id.localeCompare(b.id)), o => o.prev, on) });
+    out.push({ id: 'prev', n: 'P', t: 'Previous orders', rule: 'Carried over from earlier days, oldest first', prev: true,
+      items: cluster(items.filter(o => o.prev > 0 && !isCut(o)).sort((a, b) => b.prev - a.prev || laneIdx(a.lane) - laneIdx(b.lane) || (a.sub || 0) - (b.sub || 0) || (a.rel || 0) - (b.rel || 0)), o => o.prev + o.lane, on) });
+    const rest = items.filter(o => !(o.prev > 0) && !isCut(o));
+    const byRel = (a, b) => (a.rel || 0) - (b.rel || 0) || a.id.localeCompare(b.id);
+    for (const lane of g.lanes) {
+      let li = rest.filter(o => o.lane === lane.id);
+      if (lane.ltl) {
+        li = cluster(li.sort((a, b) => String(a.frd || '9').localeCompare(String(b.frd || '9')) || String(a.carrier || '').localeCompare(String(b.carrier || '')) || (a.skus || 0) - (b.skus || 0) || byRel(a, b)), o => o.frd + o.carrier, on);
+        const load = { 1: 0, 2: 0 }; let t = '1';
+        li.forEach(o => { if (o.gpos === 0) t = load[1] <= load[2] ? '1' : '2'; o.team = t; load[t] += o.cartons || 0; });
+      } else if (lane.subs) li = cluster(li.sort((a, b) => (a.sub || 0) - (b.sub || 0) || byRel(a, b)), o => o.sub, on);
+      else li = cluster(li.sort(byRel), () => 0, on);
+      out.push(Object.assign({}, lane, { items: li }));
+    }
+    items.forEach(o => { if (!(o.lane === 'ltl' && !(o.prev > 0) && !isCut(o))) o.team = ''; });
+    return out;
+  }
+
+  /* Rank of every item across its group (1 = first to pick) */
+  function rank(items, opts) {
+    const out = {};
+    for (const g of GROUPS) arrange(g, items.filter(o => o.group === g.id), opts).flatMap(l => l.items).forEach((o, i) => { out[o.id] = i + 1; });
+    return out;
+  }
+
+  /* Who picks what next: one NEXT per group, one per LTL sub-team in Etek. st(o) → 'waiting' | 'picking' | 'picked' */
+  function nextMap(g, lanes, st) {
+    const map = {};
+    if (!g.teams) { const n = lanes.flatMap(l => l.items).find(o => st(o) === 'waiting'); if (n) map[n.id] = ''; return map; }
+    for (const t of g.teams) {
+      const q = lanes.flatMap(l => l.items.filter(o => !l.ltl || o.team === t));
+      const n = q.find(o => st(o) === 'waiting' && !(o.id in map));
+      if (n) map[n.id] = t;
+    }
+    return map;
+  }
+
+  root.PickRules = { GROUPS, TEAM_MARK, DEFAULT_KEYS, classify, arrange, rank, nextMap,
+    FEED_KEY: 'pg.feed', STATUS_KEY: 'pg.status', PACKED_KEY: 'opp.packed', UI_KEY: 'pgb.ui' };
+})(window);

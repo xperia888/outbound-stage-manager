@@ -52,15 +52,21 @@ WAREHOUSES_.TEST.wmsPullPrefix = 'WMS_PULL_TEST';
 WAREHOUSES_.ONT.pickerNamesProperty = 'PICKER_NAMES';
 WAREHOUSES_.CHINO.pickerNamesProperty = 'PICKER_NAMES_CHINO';
 WAREHOUSES_.TEST.pickerNamesProperty = 'PICKER_NAMES_TEST';
+// Pick planner + Picker Group Board (pick-planner.html, pick-board.html): the day's pick lists, pick status and planner settings
+WAREHOUSES_.ONT.pickSheet = 'Pick Plan';
+WAREHOUSES_.CHINO.pickSheet = 'Pick Plan CHINO';
+WAREHOUSES_.TEST.pickSheet = 'Pick Plan TEST';
 
 /** What each kind of key may call. */
 const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain',
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain'],
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain',
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -188,6 +194,11 @@ function runRequest_(req, role) {
     case 'saveImportTemplate': return saveImportTemplate_(args[0], args[1], args[2]);
     case 'deleteImportTemplate': return deleteImportTemplate_(args[0]);
     case 'reportData': return reportData_(args[0]);
+    case 'loadPickPlan': return loadPickPlan_();
+    case 'savePickPlan': return savePickPlan_(args[0], args[1]);
+    case 'savePickSettings': return savePickSettings_(args[0], args[1]);
+    case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3]);
+    case 'clearPickStatus': return clearPickStatus_(args[0]);
     default: return { ok: false, error: 'Unknown request: ' + req.fn };
   }
 }
@@ -2038,3 +2049,177 @@ function backupOrdersSheet_(sheet) {
   }
 }
 
+
+// =====================================================================================
+// Pick planning: the Pick Planner saves the day's pick lists here, the Picker Group Board
+// reads them and both set each list's pick status, so every device sees the same thing.
+// One "Pick Plan" tab per warehouse; each document (plan, status, settings) is JSON split
+// into chunks (a cell holds max 50,000 characters): columns Key | Part | Updated | Data.
+// =====================================================================================
+const PICK_DOCS_ = ['plan', 'status', 'settings'];
+const PICK_STATUSES_ = ['waiting', 'picking', 'picked', 'packed'];
+const PICK_MAX_LISTS_ = 3000;
+const PICK_TEXT_MAX_ = 120;
+
+function getPickSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(ACTIVE_WH_.pickSheet);
+  if (!sheet) {
+    sheet = ss.insertSheet(ACTIVE_WH_.pickSheet);
+    sheet.getRange(1, 1, 1, 4).setValues([['Key', 'Part', 'Updated', 'Data']]).setFontWeight('bold');
+    sheet.getRange('D:D').setNumberFormat('@');
+  }
+  return sheet;
+}
+
+function readPickRows_(sheet) {
+  const last = sheet.getLastRow();
+  return last < 2 ? [] : sheet.getRange(2, 1, last - 1, 4).getValues();
+}
+
+/** { value, updatedAt } of one document, or null if it was never saved. */
+function readPickDoc_(rows, key) {
+  const mine = rows.filter(r => String(r[0]) === key).sort((a, b) => Number(a[1]) - Number(b[1]));
+  if (!mine.length) return null;
+  const json = mine.map(r => String(r[3] || '').replace(CHUNK_PREFIX, '')).join('');
+  const updated = mine[0][2];
+  return { value: JSON.parse(json), updatedAt: updated instanceof Date ? updated.toISOString() : String(updated || '') };
+}
+
+/** Replaces one document; the other documents' rows stay as they are. */
+function writePickDoc_(sheet, rows, key, value) {
+  const json = JSON.stringify(value);
+  const now = new Date();
+  const fresh = [];
+  for (let i = 0, part = 0; i < json.length || part === 0; i += CHUNK_SIZE, part++) {
+    fresh.push([key, part, now, CHUNK_PREFIX + json.slice(i, i + CHUNK_SIZE)]);
+  }
+  const keep = rows.filter(r => String(r[0]) !== key && PICK_DOCS_.indexOf(String(r[0])) !== -1);
+  const all = keep.concat(fresh);
+  sheet.getRange(2, 1, all.length, 4).setValues(all);
+  const extra = rows.length - all.length;
+  if (extra > 0) sheet.deleteRows(all.length + 2, extra);
+  return now.toISOString();
+}
+
+const pickText_ = v => String(v == null ? '' : v).slice(0, PICK_TEXT_MAX_);
+const pickNum_ = v => (isFinite(Number(v)) ? Number(v) : 0);
+
+/** Everything the board and the planner need in one read. */
+function loadPickPlan_() {
+  try {
+    const rows = readPickRows_(getPickSheet_());
+    const plan = readPickDoc_(rows, 'plan');
+    const status = readPickDoc_(rows, 'status');
+    const settings = readPickDoc_(rows, 'settings');
+    return { ok: true, plan: plan ? plan.value : null, planUpdatedAt: plan ? plan.updatedAt : '',
+      status: status ? status.value : {}, settings: settings ? settings.value : null };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
+/** The planner saves the arranged day: pick lists (one per ticket) plus which orders are arranged. */
+function savePickPlan_(plan, by) {
+  const p = plan || {};
+  if (!Array.isArray(p.lists)) return { ok: false, error: 'The plan has no pick lists' };
+  if (p.lists.length > PICK_MAX_LISTS_) return { ok: false, error: 'Too many pick lists (max ' + PICK_MAX_LISTS_ + ')' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.day || ''))) return { ok: false, error: 'Plan day must be YYYY-MM-DD' };
+  const clean = {
+    day: String(p.day),
+    savedBy: pickText_(by),
+    lists: p.lists.map(l => ({
+      id: pickText_(l.id), pl: pickText_(l.pl), order: pickText_(l.order), part: pickNum_(l.part), parts: pickNum_(l.parts), cartons: pickNum_(l.cartons),
+      group: pickText_(l.group), lane: pickText_(l.lane), sub: l.sub == null ? null : pickNum_(l.sub), channel: pickText_(l.channel), unmatched: Boolean(l.unmatched),
+      prev: pickNum_(l.prev), frd: pickText_(l.frd), carrier: pickText_(l.carrier), rel: pickNum_(l.rel), at: pickText_(l.at), picker: pickText_(l.picker), start: pickText_(l.start)
+    })).filter(l => l.id),
+    pickers: (Array.isArray(p.pickers) ? p.pickers : []).slice(0, 200).map(x => ({ name: pickText_(x.name), group: pickText_(x.group), team: pickText_(x.team) })),
+    arranged: (Array.isArray(p.arranged) ? p.arranged : []).slice(0, 10000).map(pickText_),
+    runs: (Array.isArray(p.runs) ? p.runs : []).slice(-50)
+  };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getPickSheet_();
+    const updatedAt = writePickDoc_(sheet, readPickRows_(sheet), 'plan', clean);
+    SpreadsheetApp.flush();
+    return { ok: true, updatedAt: updatedAt, lists: clean.lists.length };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Planner rules shared by every PC: pickers (group, LTL sub-team, speed), customer words per group, timings. */
+function savePickSettings_(settings, by) {
+  const s = settings || {};
+  if (typeof s !== 'object' || Array.isArray(s)) return { ok: false, error: 'Settings must be an object' };
+  const json = JSON.stringify(s);
+  if (json.length > 100000) return { ok: false, error: 'Settings are too large' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getPickSheet_();
+    const updatedAt = writePickDoc_(sheet, readPickRows_(sheet), 'settings', Object.assign({}, s, { savedBy: pickText_(by) }));
+    SpreadsheetApp.flush();
+    return { ok: true, updatedAt: updatedAt };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * One pick list's status: waiting | picking | picked | packed (packed carries the pallet qty).
+ * Returns the whole status map so the page is up to date after every tap.
+ */
+function setPickStatus_(listId, status, by, pallets) {
+  const id = pickText_(listId).trim();
+  const st = String(status || '').toLowerCase();
+  if (!id) return { ok: false, error: 'Pick list is missing' };
+  if (PICK_STATUSES_.indexOf(st) === -1) return { ok: false, error: 'Status must be ' + PICK_STATUSES_.join(', ') };
+  let qty = null;
+  if (st === 'packed') {
+    qty = Number(pallets);
+    if (!isFinite(qty) || qty < 0 || Math.floor(qty) !== qty || qty > 999) return { ok: false, error: 'Pallet qty must be a whole number' };
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getPickSheet_();
+    const rows = readPickRows_(sheet);
+    const doc = readPickDoc_(rows, 'status');
+    const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
+    if (st === 'waiting') delete map[id];
+    else map[id] = { s: st, by: pickText_(by), at: new Date().toISOString(), pallets: qty };
+    writePickDoc_(sheet, rows, 'status', map);
+    SpreadsheetApp.flush();
+    return { ok: true, status: map };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Clears picking / picked marks. keepPacked: lists already packed (pallet qty entered) stay packed. */
+function clearPickStatus_(keepPacked) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getPickSheet_();
+    const rows = readPickRows_(sheet);
+    const doc = readPickDoc_(rows, 'status');
+    const map = {};
+    if (keepPacked && doc && doc.value) Object.keys(doc.value).forEach(k => { if (doc.value[k] && doc.value[k].s === 'packed') map[k] = doc.value[k]; });
+    writePickDoc_(sheet, rows, 'status', map);
+    SpreadsheetApp.flush();
+    return { ok: true, status: map };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}

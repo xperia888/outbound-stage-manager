@@ -1,0 +1,118 @@
+// Pick Planner + Picker Group Board against the real Code.gs (fake-apps-script.mjs, in-memory sheet):
+// live orders in, plan saved to the Pick Plan tab, a 2nd device's board shows it, statuses go both ways.
+// Usage: npm i --no-save playwright && node tests/e2e/pick_check.cjs   (CHROME_PATH=/usr/bin/google-chrome to use an installed Chrome)
+const { chromium } = require('playwright');
+const { spawn } = require('child_process');
+const fs = require('fs'), path = require('path');
+const REPO = path.resolve(__dirname, '..', '..');
+const OUT = path.join(__dirname, 'out'); fs.mkdirSync(OUT, { recursive: true });
+const PORT = 8791;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const post = async body => (await fetch(`http://127.0.0.1:${PORT}/exec`, { method: 'POST', body: JSON.stringify(body) })).json();
+const pad = n => String(n).padStart(2, '0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+(async () => {
+  const gas = spawn('node', [path.join(REPO, 'tests/e2e/fake-apps-script.mjs'), path.join(REPO, 'Code.gs'), String(PORT)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise(r => gas.stdout.once('data', r));
+  let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
+  try {
+    const now = new Date(), today = iso(now), y = new Date(now - 86400000);
+    const at = (d, h, m) => { const x = new Date(d); x.setHours(h, m, 0, 0); return x.toISOString(); };
+    const orders = [
+      { orderNumber: 'DN-A1', customer: 'Etekcity', releasedAt: at(now, 9, 0), releaseWindow: '8:30am-10:00am', cartons: 40, orderType: 'LTL', carrier: 'Saia', shipDate: today, readyDate: today },
+      { orderNumber: 'DN-A2', customer: 'Etekcity', releasedAt: at(now, 10, 15), cartons: 3, orderType: 'Drop Ship - TikTok', carrier: 'UPS', shipDate: today },
+      { orderNumber: 'DN-A3', customer: 'Etekcity', releasedAt: at(now, 11, 0), cartons: 2, orderType: 'Drop Ship - VCDF', carrier: 'UPS', shipDate: today },
+      { orderNumber: 'DN-B1', customer: 'MFYC', releasedAt: at(now, 9, 30), cartons: 5, orderType: 'Drop - Pena', carrier: 'FedEx', shipDate: today },
+      { orderNumber: 'DN-C1', customer: 'SS', releasedAt: at(y, 15, 0), cartons: 8, orderType: 'SUB - AVC', carrier: 'UPS', shipDate: today },
+      { orderNumber: 'DN-C2', customer: 'SS', releasedAt: at(now, 9, 45), cartons: 6, orderType: 'SUB - Vira', carrier: 'UPS', shipDate: today },
+      { orderNumber: 'DN-X9', customer: 'SS', releasedAt: at(now, 9, 45), cartons: 6, orderType: 'SUB - VC', carrier: 'UPS', shipDate: today },
+    ];
+    const up = await post({ fn: 'upsertOrders', key: 'cs-e2e', args: [orders, { enteredBy: 'Test CS' }] });
+    ok(up.ok, 'seed orders ' + JSON.stringify(up).slice(0, 120));
+    const cx = await post({ fn: 'setOrderStatus', key: 'cs-e2e', args: ['DN-X9', 'Cancelled', 'Test CS'] });
+    ok(cx.ok, 'cancel DN-X9');
+
+    const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, args: ['--no-sandbox'] } : {});
+    const mk = async (name) => {
+      const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+      await ctx.addInitScript(n => { if (!localStorage.getItem('outbound_intake_code_v1')) { localStorage.setItem('outbound_intake_code_v1', 'ont-e2e'); localStorage.setItem('outbound_intake_user', n); } }, name);
+      await ctx.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); const ct = f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8'; r.fulfill({ body: fs.readFileSync(f), contentType: ct }); });
+      await ctx.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));
+      await ctx.route('https://script.google.com/**', async r => { const res = await fetch(`http://127.0.0.1:${PORT}/exec`, { method: 'POST', body: r.request().postData() }); r.fulfill({ body: await res.text(), contentType: 'application/json' }); });
+      const page = await ctx.newPage(); page.errs = []; page.on('pageerror', e => page.errs.push(String(e))); page.on('dialog', d => d.accept());
+      return page;
+    };
+    const planner = await mk('Lead A');
+    await planner.goto('http://pick.test/pick-planner.html');
+    await planner.waitForFunction(() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent), null, { timeout: 10000 });
+    const tag = await planner.textContent('#dataTag');
+    ok(/6 open orders/.test(tag), 'planner loads 6 open live orders (cancelled left out): ' + tag);
+    await planner.screenshot({ path: path.join(OUT, 'planner-intake.png'), fullPage: false });
+    await planner.click('#runBtn');
+    await sleep(1500);
+    let dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
+    ok(dump.sheets['Pick Plan'] && dump.sheets['Pick Plan'].some(r => r[0] === 'plan'), 'plan saved to Pick Plan tab');
+
+    const board = await mk('Floor B');
+    await board.goto('http://pick.test/pick-board.html');
+    await board.waitForSelector('li.pl', { timeout: 10000 });
+    const n = await board.$$eval('li.pl', els => els.length);
+    ok(n === 6, 'board on 2nd device shows 6 pick lists: ' + n);
+    const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .ord')].map(x => x.textContent).join(',')));
+    console.log('  order:', etekFirst.join(' | '));
+    ok(/Etek:DN-A3/.test(etekFirst[0]), 'VCDF DN-A3 is first in Etek');
+    ok(/SS:DN-C1/.test(etekFirst[2]) && /DN-C2$/.test(etekFirst[2]), 'SS: previous-day DN-C1 first, Vira DN-C2 last');
+    ok(/Live · ONUS-ONT/.test(await board.textContent('#tLive')), 'board shows live tag');
+    await board.click('li.pl[data-id="DN-A3"]');
+    await sleep(800);
+    dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
+    const stRows = dump.sheets['Pick Plan'].filter(r => r[0] === 'status').map(r => r[3].replace(/^~/, '')).join('');
+    ok(/"DN-A3":\{"s":"picking","by":"Floor B"/.test(stRows), 'tap saved picking to the Sheet by Floor B');
+    // planner sees it after refresh
+    await planner.click('#liveBtn'); await sleep(1200);
+    await planner.click('nav.tabs button[data-view="tickets"]');
+    const picker = await planner.$$eval('.picker-tabs button', bs => bs.map(b => b.textContent));
+    console.log('  pickers:', picker.join(' / '));
+    // find ticket DN-A3
+    const sel = await planner.evaluate(() => { for (const b of document.querySelectorAll('.picker-tabs button')) { b.click(); if (document.getElementById('tk-DN-A3')) return b.textContent; } return ''; });
+    ok(sel, 'found DN-A3 ticket under ' + sel);
+    ok(/Picking/.test(await planner.textContent('#tk-DN-A3')), 'planner ticket shows Picking from the other device');
+    await planner.click('#tk-DN-A3 [data-startpack]');
+    await planner.fill('#tk-DN-A3 input[type=number]', '1');
+    await planner.click('#tk-DN-A3 button[type=submit]');
+    await sleep(1200);
+    await board.click('#tLive'); await sleep(1000);
+    ok(/Packed/.test(await board.textContent('li.pl[data-id="DN-A3"]')), 'board shows Packed after planner packs it');
+    await board.screenshot({ path: path.join(OUT, 'board.png') });
+    // clear keeps packed
+    await board.click('li.pl[data-id="DN-B1"]'); await sleep(800);
+    await board.click('#tReset'); await sleep(1000);
+    dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
+    const st2 = dump.sheets['Pick Plan'].filter(r => r[0] === 'status').map(r => r[3].replace(/^~/, '')).join('');
+    ok(/DN-A3/.test(st2) && !/DN-B1/.test(st2), 'clear statuses keeps packed only: ' + st2.slice(0, 100));
+    // rules sync to another device
+    await planner.click('nav.tabs button[data-view="rules"]');
+    await planner.fill('#gk-mfyc', 'mfyc, pena co');
+    await planner.press('#gk-mfyc', 'Tab'); await sleep(2500);
+    const p3 = await mk('Lead C'); await p3.goto('http://pick.test/pick-planner.html');
+    await p3.waitForFunction(() => /Live from/.test(document.querySelector('#dataTag').textContent), null, { timeout: 10000 });
+    await p3.click('nav.tabs button[data-view="rules"]');
+    ok((await p3.inputValue('#gk-mfyc')) === 'mfyc, pena co', 'rules saved and loaded on another PC');
+    ok(await p3.$eval('#newBadge', e => e.hidden), 'other PC sees orders as planned (arranged list shared)');
+    // sign-in box when no code
+    const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
+    await fresh.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));
+    const fp = await fresh.newPage(); const ferr = []; fp.on('pageerror', e => ferr.push(String(e)));
+    await fp.goto('http://pick.test/pick-planner.html'); await sleep(500);
+    ok(await fp.isVisible('#pc-signin'), 'not signed in: planner offers sign-in');
+    await fp.screenshot({ path: path.join(OUT, 'signin.png') });
+    await fp.click('[data-pc="later"]'); await sleep(300);
+    ok(/Sample/.test(await fp.textContent('#dataTag')), 'Not now falls back to sample data');
+    for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
+    await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
+    await browser.close();
+  } catch (e) { console.log('ERROR', e); fails++; }
+  gas.kill();
+  console.log(fails ? `${fails} FAILED` : 'ALL PASS');
+  process.exit(fails ? 1 : 0);
+})();
