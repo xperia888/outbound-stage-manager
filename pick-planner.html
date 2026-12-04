@@ -122,6 +122,7 @@ tr.new td:first-child { box-shadow: inset 3px 0 0 var(--info); }
 .g-cut b { position: absolute; top: 4px; left: 3px; font-size: 11px; color: var(--bad); white-space: nowrap; font-weight: 700; }
 .g-cut.end b { color: var(--muted); }
 .g-cut.lft b { left: auto; right: 3px; }
+.g-cut.low b { top: 20px; }
 .g-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
 .g-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 
@@ -209,6 +210,8 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 .prio-grid h3 { margin: 0; font-family: var(--f-display); font-size: 20px; }
 .synced { color: var(--ok); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+.sub-h { font-size: 14px; font-weight: 800; margin: 18px 0 4px; }
+details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; } details.more summary { cursor: pointer; font-weight: 700; font-size: 14px; } details.more summary::marker { color: var(--muted); }
 .hours { display: flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 600; } .hours input { padding: 4px 6px; border: 1px solid var(--line-strong, var(--line)); border-radius: 6px; font: inherit; background: var(--surface); color: var(--ink); }
 .ticket .seq small.who { font-family: var(--f-body); font-size: 12px; font-weight: 700; color: var(--ink); }
 .bulk-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; font-size: 13px; }
@@ -282,7 +285,7 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
           <tr><td>Release date, Release time</td><td>The order can't be picked before it's released. Window labels like <span class="mono">10:00am-12:00pm</span> or a plain time both work.</td></tr>
           <tr><td>Cartons</td><td>Carton qty on the ticket, and picking time. The Pallets column is ignored: pallet qty is entered on the ticket when packing is finished.</td></tr>
           <tr><td>Ship / appt date</td><td>Deadline. Shipping on the plan day means ready before the carrier pickup.</td></tr>
-          <tr><td>Carrier, Order type, VRID</td><td>Small parcel (UPS, FedEx, USPS, DHL) gets the later parcel pickup; freight, Amazon and truckload get the freight pickup.</td></tr>
+          <tr><td>Carrier, Order type, VRID</td><td>Small parcel must be ready for that carrier's next pickup (set per carrier in Rules); freight, Amazon and truckload shipping today must be ready by shift end. Orders with no carrier are left out.</td></tr>
           <tr><td>Picker</td><td>If customer service already assigned a picker, the order stays with them (can be turned off in Rules).</td></tr>
           <tr><td>Status, Floor status</td><td>Cancelled orders and orders already staged, at the dock or shipped are left out.</td></tr>
           <tr><td>Customer</td><td>Picker group (Etek, MFYC, SS), matched by the words set in Rules.</td></tr>
@@ -424,7 +427,9 @@ function genSample(day) {
 }
 
 const DEFAULT_SETTINGS = {
-  cartonsPerPallet: 50, shiftStart: '08:30', shiftEnd: '17:00', freightReadyBy: '15:00', parcelReadyBy: '16:30',
+  cartonsPerPallet: 50, shiftStart: '08:30', shiftEnd: '17:00', parcelReadyBy: '16:30',   // parcelReadyBy: carriers not listed below
+  // Small parcel pickups per carrier; a carrier can come several times a day ("12:00, 16:30")
+  parcelPickups: [{ carrier: 'UPS', times: '16:30' }, { carrier: 'FedEx', times: '16:30' }, { carrier: 'USPS', times: '16:00' }, { carrier: 'DHL', times: '16:00' }],
   secPerCarton: 12, minPerPallet: 5, minPerOrder: 4, maxTaskMin: 90, keepCsPicker: true,
   batchFitShift: true, batchMax: 0,   // each run adds only what fits before shift end (and at most batchMax orders; 0 = no limit)
   groupKeys: { ...PR.DEFAULT_KEYS },
@@ -538,11 +543,11 @@ function prepOrder(o) {
   if (relDay === planDay && !isNaN(o.relMin)) rel = Math.max(rel, o.relMin);
   const cls = orderClass(o);
   const shift0 = toMin(settings.shiftStart), shift1 = toMin(settings.shiftEnd);
-  let needBy, urgency;
+  let needBy, urgency, pk = null;
   const dd = o.shipDate ? dayDiff(o.shipDate, planDay) : null;
   if (dd === null) { needBy = shift1 + 24 * 60; urgency = 'none'; }
   else if (dd < 0) { needBy = shift0; urgency = 'past'; }
-  else if (dd === 0) { needBy = toMin(cls === 'parcel' ? settings.parcelReadyBy : settings.freightReadyBy); urgency = 'today'; }
+  else if (dd === 0) { urgency = 'today'; if (cls === 'parcel') { pk = parcelPickupFor(o, rel); needBy = pk.at; } else needBy = shift1; }
   else if (dd === 1) { needBy = shift1; urgency = 'tomorrow'; }
   else { needBy = shift1 + dd * 24 * 60; urgency = 'later'; }
   const work = settings.minPerOrder + (o.cartons || 0) * settings.secPerCarton / 60 + estPallets(o.cartons) * settings.minPerPallet;
@@ -550,9 +555,19 @@ function prepOrder(o) {
   const where = PR.classify(Object.assign({}, o, { freight: cls === 'ltl' || cls === 'tl' || cls === 'amz' }), settings.groupKeys, adj.group);
   const prev = o.releaseDate && o.releaseDate < planDay ? dayDiff(planDay, o.releaseDate) : 0;
   // adjusted by hand: picker set here always sticks (like a CS-assigned picker), Rush / On hold change the priority
-  return Object.assign({}, o, { rel, cls, needBy, urgency, work, prev }, where, { prio: adj.prio || '', adjusted: !!(adj.group || adj.picker || adj.prio), manualPicker: !!adj.picker }, adj.picker ? { picker: adj.picker } : {});
+  return Object.assign({}, o, { rel, cls, needBy, urgency, work, prev, pickupBy: pk ? pk.carrier : '' }, where, { prio: adj.prio || '', adjusted: !!(adj.group || adj.picker || adj.prio), manualPicker: !!adj.picker }, adj.picker ? { picker: adj.picker } : {});
 }
 const groupOf = id => PR.GROUPS.find(g => g.id === id);
+// "12:00, 4:30 PM" / "12:00 16:30" → sorted minutes
+const pickupTimes = v => String(v || '').split(/[,;\n]+/).map(x => parseReleaseTime(x.trim())).filter(n => !isNaN(n)).sort((a, b) => a - b);
+const pickupRow = o => { const c = ((o.carrier || '') + ' ' + (o.scac || '')).toLowerCase(); return (settings.parcelPickups || []).find(r => String(r.carrier || '').trim() && c.includes(String(r.carrier).trim().toLowerCase())); };
+// The pickup a small parcel order must make: that carrier's first pickup at or after the order is released (the last one if it's released after all of them)
+function parcelPickupFor(o, rel) {
+  const row = pickupRow(o);
+  let ts = pickupTimes(row ? row.times : settings.parcelReadyBy);
+  if (!ts.length) ts = [toMin(settings.parcelReadyBy)];
+  return { carrier: row ? String(row.carrier).trim() : 'Parcel', at: ts.find(t => t >= rel) ?? ts[ts.length - 1] };
+}
 // "Etek ①", or "Etek ① + MFYC + SS" for a driver who works in several groups
 const groupsLabel = p => PR.groupsOf(p).map(id => groupOf(id).name + (id === 'etek' && p.team ? ' ' + PR.TEAM_MARK[p.team] : '')).join(' + ');
 const groupChips = p => { const gs = PR.groupsOf(p); return gs.length ? gs.map(id => `<span class="gchip ${id}">${esc(groupOf(id).name)}${id === 'etek' && p.team ? ' ' + PR.TEAM_MARK[p.team] : ''}</span>`).join(' ') : '<span class="muted">no group</span>'; };
@@ -646,7 +661,7 @@ const STATE = {
   ok: ['ok', 'On time'], tight: ['warn', 'Late'], miss: ['bad', 'Misses pickup'], carry: ['warn', 'Carries to tomorrow'], past: ['bad', 'Past ship date'],
 };
 const pillFor = o => { const s = STATE[o.state]; return `<span class="pill ${s[0]}">${s[1]}</span>`; };
-const needLabel = o => o.urgency === 'past' ? `was due ${shortDay(o.shipDate)}` : o.urgency === 'today' ? `${fmt12(o.needBy)} pickup` : o.urgency === 'tomorrow' ? 'ships tomorrow' : o.urgency === 'later' ? `ships ${shortDay(o.shipDate)}` : 'no ship date';
+const needLabel = o => o.urgency === 'past' ? `was due ${shortDay(o.shipDate)}` : o.urgency === 'today' ? (o.cls === 'parcel' ? `${fmt12(o.needBy)} ${o.pickupBy} pickup` : 'ships today (by shift end)') : o.urgency === 'tomorrow' ? 'ships tomorrow' : o.urgency === 'later' ? `ships ${shortDay(o.shipDate)}` : 'no ship date';
 const taskDone = t => packed[t.id] != null;
 const packedPallets = ts => ts.reduce((s, t) => s + (packed[t.id] || 0), 0);
 function aggDone(ts) { const n = ts.filter(taskDone).length; const w = ts.reduce((s, t) => s + t.work, 0); const wd = ts.filter(taskDone).reduce((s, t) => s + t.work, 0); return { n, total: ts.length, pct: w ? wd / w : 0 }; }
@@ -670,7 +685,25 @@ function buildFeed() {
 }
 const boardSt = t => taskDone(t) ? 'picked' : (boardStatus[t.id] || 'waiting');
 
+// Pickers named in Order Intake (or chosen by hand) join the roster, and a picker set on an order
+// from another group gets that group added, so the list and the groups stay up to date by themselves
+function syncPickers() {
+  const key = v => String(v || '').trim().toLowerCase();
+  let added = 0, widened = 0;
+  for (const o of data.orders || []) {
+    const name = String(((data.adjust || {})[o.orderNumber] || {}).picker || o.picker || '').replace(/\s+/g, ' ').trim();
+    if (!name) continue;
+    const g = prepOrder(o).group;
+    const p = pickers.find(x => key(x.name) === key(name));
+    if (!p) { pickers.push({ id: 'p' + Date.now().toString(36) + pickers.length, name, speed: 1, note: 'Added from Order Intake', group: g, groups: [g], team: '' }); added++; continue; }
+    const gs = PR.groupsOf(p);
+    if (!gs.includes(g)) { p.groups = PR.GROUPS.map(x => x.id).filter(x => gs.includes(x) || x === g); p.group = p.groups[0]; widened++; }
+  }
+  if (added || widened) { saveRules(); toast([added && `${plural(added, 'picker')} added from Order Intake`, widened && `${plural(widened, 'picker')} got a new group`].filter(Boolean).join(' · ')); }
+}
+
 function renderAll() {
+  syncPickers();
   plan = makePlan();
   writeFeed();
   $('#dataTag').textContent = data.source === 'sample' ? 'Sample orders in Order Intake format' : data.source === 'live' ? (liveErr ? 'Live · offline: ' + liveErr : `Live from Order Intake · ${plural(data.orders.length, 'open order')}`) : 'Loaded: ' + (data.fileName || 'pasted rows');
@@ -874,7 +907,9 @@ function renderDash() {
   const ticks = []; for (let m = Math.ceil(span0 / 60) * 60; m <= span1; m += 60) ticks.push(m);
   const split = p.orders.filter(o => o.tasks.length > 1);
   const locked = p.tasks.filter(t => t.lock).length;
-  const cuts = [[toMin(settings.freightReadyBy), 'Freight pickup'], [toMin(settings.parcelReadyBy), 'Parcel pickup', 'lft'], [p.shift1, 'Shift end', 'end']];
+  const pk = new Map();   // pickup time → carriers
+  (settings.parcelPickups || []).forEach(r => pickupTimes(r.times).forEach(t => { if (String(r.carrier || '').trim()) pk.set(t, [...(pk.get(t) || []), String(r.carrier).trim()]); }));
+  const cuts = [...[...pk].sort((a, b) => a[0] - b[0]).map(([t, cs], i, all) => [t, cs.join(' / '), p.shift1 - t < 90 ? 'lft' : '']), [p.shift1, 'Shift end', 'end lft']];
   $('#v-dash').innerHTML = `
   <div class="kpis">
     <div class="kpi"><span class="lbl">Orders in plan</span><span class="val">${p.orders.length}</span><span class="sub">${p.cartons.toLocaleString()} cartons · ${packedPallets(p.tasks)} pallets packed so far</span></div>
@@ -898,9 +933,9 @@ function renderDash() {
           ${ts.map(t => `<button class="g-block ${t.end > t.order.needBy && t.order.urgency !== 'none' ? 'late' : ''}" type="button" data-picker="${pk.id}" data-ticket="${esc(t.id)}" title="${esc(t.id)} · ${esc(t.order.customer)} · ${t.pl} · ${t.cartons} ctn · ${fmt12(t.start)}–${fmt12(t.end)} · ${needLabel(t.order)}" style="left:${pct(t.start)};width:calc(${pct(t.end)} - ${pct(t.start)} - 2px);background:${clsColor(t.order.cls)}"><i class="fill" style="width:${taskDone(t) ? 100 : 0}%"></i><span>${esc(t.order.orderNumber.slice(-4))}${t.parts > 1 ? '·' + t.part : ''}</span></button>`).join('')}
         </div></div>`; }).join('')}
       <div class="g-row" style="min-height:26px"><div></div><div class="g-track" style="height:26px">${RELEASE_WINDOWS.map(w => `<div class="g-band" style="left:${pct(toMin(w.start))};width:calc(${pct(toMin(w.end))} - ${pct(toMin(w.start))})"><b>${w.label}</b></div>`).join('')}</div></div>
-      <div class="g-row" style="min-height:24px"><div></div><div class="g-track" style="height:24px">${cuts.map(c => `<div class="g-cut ${c[2] || ''}" style="left:${pct(c[0])};border:0"><b>${c[1]}</b></div>`).join('')}</div></div>
+      <div class="g-row" style="min-height:40px"><div></div><div class="g-track" style="height:40px">${cuts.map((c, i) => `<div class="g-cut ${c[2] || ''} ${i % 2 ? 'low' : ''}" style="left:${pct(c[0])};border:0"><b>${c[1]}</b></div>`).join('')}</div></div>
     </div></div>
-    <div class="g-legend">${['ltl', 'parcel', 'amz', 'tl'].map(c => `<span><i style="background:${clsColor(c)}"></i>${CLASS_LABEL[c]}</span>`).join('')}<span>Red dashed: freight pickup ${fmt12(toMin(settings.freightReadyBy))}, parcel pickup ${fmt12(toMin(settings.parcelReadyBy))}</span></div>
+    <div class="g-legend">${['ltl', 'parcel', 'amz', 'tl'].map(c => `<span><i style="background:${clsColor(c)}"></i>${CLASS_LABEL[c]}</span>`).join('')}<span>Red dashed: small parcel pickups by carrier (set in Rules). Freight shipping today is due by shift end.</span></div>
   </div>
 
   <div class="grid-2">
@@ -1008,15 +1043,22 @@ function renderRules() {
     <div class="form-grid">
       ${tf('shiftStart', 'Shift start', 'First release window opens 8:30am')}
       ${tf('shiftEnd', 'Shift end', 'Work after this rolls to tomorrow')}
-      ${tf('freightReadyBy', 'Freight ready by', 'LTL, Amazon and truckload shipping today')}
-      ${tf('parcelReadyBy', 'Small parcel ready by', 'UPS / FedEx / USPS / DHL pickup')}
+      ${nf('batchMax', 'Max orders per batch', 'Each run adds at most this many new orders. 0 = no limit', 0, 2000)}
+    </div>
+    <h3 class="sub-h">Small parcel pickups</h3>
+    <p class="muted" style="margin:0 0 8px;font-size:12px">Each carrier's pickup times. A carrier that comes more than once a day gets several times, separated by commas (e.g. <span class="mono">12:00, 4:30 PM</span>). An order must be ready for its carrier's first pickup after it is released. Freight, Amazon and truckload shipping today are due by shift end.</p>
+    <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Carrier (matched in Carrier or SCAC)</th><th>Pickup times</th><th></th></tr></thead><tbody>
+      ${(s.parcelPickups || []).map((r, i) => `<tr><td><input type="text" id="pp-c-${i}" data-pp="${i}" data-f="carrier" value="${esc(r.carrier)}" aria-label="Carrier"></td><td><input type="text" id="pp-t-${i}" data-pp="${i}" data-f="times" value="${esc(r.times)}" placeholder="12:00, 16:30" aria-label="Pickup times for ${esc(r.carrier)}"><small class="muted">${pickupTimes(r.times).map(fmt12).join(' · ') || 'no valid time'}</small></td><td><button class="btn small" type="button" data-delpp="${i}">Remove</button></td></tr>`).join('')}
+      <tr><td class="muted">Any other small parcel carrier</td><td><input type="time" id="s-parcelReadyBy" data-s="parcelReadyBy" value="${s.parcelReadyBy}" aria-label="Pickup time for other carriers"></td><td><button class="btn small" type="button" id="addPickup">Add carrier</button></td></tr>
+    </tbody></table></div>
+    <details class="more"><summary>Picking speed estimates</summary>
+      <div class="form-grid" style="margin-top:12px">
       ${nf('secPerCarton', 'Seconds per carton', 'Pick, label and place on the pallet', 1, 120)}
       ${nf('cartonsPerPallet', 'Cartons per pallet (estimate)', 'Only for the time estimate; real pallet qty is entered at packing', 5, 500)}
       ${nf('minPerPallet', 'Minutes per pallet', 'Build, wrap and label', 0, 60, 0.5)}
       ${nf('minPerOrder', 'Minutes per order', 'Paperwork, travel, staging', 0, 60, 0.5)}
       ${nf('maxTaskMin', 'Split orders longer than (min)', 'Big orders are split by pallets across pickers', 15, 480, 5)}
-      ${nf('batchMax', 'Max orders per batch', 'Each run adds at most this many new orders. 0 = no limit', 0, 2000)}
-    </div>
+      </div></details>
   </div>
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) found in Order type, Reference type, Reference, Notes or the Customer name, with the same rules.</span></div>
     <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><textarea id="gk-${g.id}" data-gk="${g.id}" rows="3" spellcheck="false" style="min-height:64px;font-family:var(--f-body);font-size:13px">${esc(s.groupKeys[g.id] || '')}</textarea><span class="help">Paste a column from Excel (one customer per line) or type names separated by commas. ${PR.words(s.groupKeys[g.id]).length} name${PR.words(s.groupKeys[g.id]).length === 1 ? '' : 's'}; part of a name matches.</span></div>`).join('')}</div>
@@ -1144,6 +1186,8 @@ document.addEventListener('click', e => {
   if (id === 'receiveBtn') return releaseNextWindow();
   if (id === 'vcdfBtn') return vcdfArrives();
   if (id === 'resetRules') { settings = { ...DEFAULT_SETTINGS, groupKeys: { ...PR.DEFAULT_KEYS } }; pickers = structuredClone(DEFAULT_PICKERS); saveRules(); renderAll(); toast('Default rules restored'); return; }
+  if (id === 'addPickup') { settings.parcelPickups = [...(settings.parcelPickups || []), { carrier: '', times: '' }]; saveRules(); renderRules(); document.getElementById('pp-c-' + (settings.parcelPickups.length - 1))?.focus(); return; }
+  const dpp = e.target.closest('[data-delpp]'); if (dpp) { settings.parcelPickups = settings.parcelPickups.filter((r, i) => i !== +dpp.dataset.delpp); saveRules(); renderAll(); toast('Pickup removed and re-planned'); return; }
   if (id === 'addPicker') { pickers.push({ id: 'p' + Date.now(), name: 'New picker', speed: 1, note: '', group: 'etek', team: '' }); saveRules(); renderAll(); return; }
   const del = e.target.closest('[data-del]'); if (del) { pickers.splice(+del.dataset.del, 1); saveRules(); renderAll(); return; }
 });
@@ -1168,6 +1212,7 @@ document.addEventListener('change', e => {
     else { const v = parseFloat(el.value); if (isNaN(v)) return; settings[k] = Math.max(+el.min || 0, Math.min(+el.max || 999, v)); }
     saveRules(); renderAll(); toast('Re-planned with the new rules'); return;
   }
+  if (el.dataset.pp != null) { settings.parcelPickups = settings.parcelPickups.map((r, i) => i === +el.dataset.pp ? { ...r, [el.dataset.f]: el.value.trim() } : r); saveRules(); renderAll(); toast('Pickup times updated and re-planned'); return; }
   if (el.dataset.gk) { settings.groupKeys[el.dataset.gk] = el.value; saveRules(); renderAll(); toast('Groups re-matched and re-planned'); return; }
   if (el.dataset.p != null) {
     const pk = pickers[+el.dataset.p];
