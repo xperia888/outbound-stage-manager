@@ -80,6 +80,10 @@ section.view { display: grid; gap: 20px; }
 .kpi .val { font-family: var(--f-display); font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .kpi .val small { font-family: var(--f-body); font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 4px; }
 .kpi .sub { font-size: 12px; color: var(--muted); }
+.panel { scroll-margin-top: 170px; }
+.kpi.click { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.kpi.click:hover, .kpi.click:focus-visible { border-color: var(--ink); outline: none; }
+.kpi.click.on { border-color: var(--info, var(--accent)); box-shadow: inset 0 -3px 0 var(--info, var(--accent)); }
 .kpi.hl { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
 .up { color: var(--ok); font-weight: 700; }
 .down { color: var(--bad); font-weight: 700; }
@@ -128,6 +132,13 @@ tr.new td:first-child { box-shadow: inset 3px 0 0 var(--info); }
 .g-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 
 .tbl-wrap { overflow-x: auto; }
+/* Released orders fits its panel: headers and long numbers wrap instead of scrolling sideways */
+.rel-tbl th { white-space: normal; }
+.rel-tbl th, .rel-tbl td { padding-left: 6px; padding-right: 6px; }
+.rel-tbl td { overflow-wrap: anywhere; }
+.rel-tbl .pill, .rel-tbl .gchip { white-space: normal; }
+@media (max-width: 900px) { .rel-tbl tr > :nth-child(2), .rel-tbl tr > :nth-child(4), .rel-tbl tr > :nth-child(9) { display: none; } }
+@media (max-width: 600px) { .rel-tbl tr > :nth-child(6), .rel-tbl tr > :nth-child(7), .rel-tbl tr > :nth-child(10) { display: none; } }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -468,7 +479,9 @@ let intakeQuery = '';
 let ticketQuery = '';
 const orderText = o => [o.orderNumber, o.customer, o.refType, o.reference, o.orderType, o.carrier, o.scac, o.proBol, o.vrid, o.picker, o.destination, o.notes].join(' ').toLowerCase();
 const selectedOrders = new Set();   // Released orders ticked for a bulk action
-let pasteText = '', pasteMsg = '';  // "Run on a pasted list": the pasted pick list / order numbers and the last result
+let pasteText = '', pasteMsg = '';
+let planFilter = 'all';   // Plan tab: which orders the Order plan lists (set by clicking a summary card)
+const PLAN_FILTERS = { all: 'All orders in the plan', today: 'Shipping today or past due', carry: 'Rolling past today’s shift', labor: 'Most labor first', open: 'Not packed yet' };  // "Run on a pasted list": the pasted pick list / order numbers and the last result
 const hasCarrier = o => !!String(o.carrier || o.scac || '').trim();   // no carrier: not arranged
 // An order that already has a Picker in Order Intake goes straight into the plan under that picker (no run needed)
 const csPicked = o => settings.keepCsPicker && !!String(o.picker || '').trim();
@@ -765,7 +778,7 @@ function renderIntake() {
   const nb = $('#newBadge'); nb.hidden = !fresh.length; nb.textContent = fresh.length;
   const q = intakeQuery.trim().toLowerCase();
   const hitQ = o => !q || [o.orderNumber, o.customer, o.refType, o.reference, o.orderType, o.carrier, o.scac, o.proBol, o.vrid, o.picker, o.destination, o.notes].join(' ').toLowerCase().includes(q);
-  const shown = os.filter(o => intakeFilter === 'all' || (intakeFilter === 'new' && o.status2 === 'new' && hasCarrier(o)) || (intakeFilter === 'nocarrier' && !hasCarrier(o)) || (intakeFilter === 'today' && o.urgency === 'today') || (intakeFilter === 'past' && o.urgency === 'past') || intakeFilter === o.cls || intakeFilter === o.group).filter(hitQ);
+  const shown = os.filter(o => intakeFilter === 'all' || (intakeFilter === 'new' && o.status2 === 'new' && hasCarrier(o)) || (intakeFilter === 'nocarrier' && !hasCarrier(o)) || (intakeFilter === 'today' && o.urgency === 'today') || (intakeFilter === 'past' && o.urgency === 'past') || (intakeFilter === 'cspicker' && !!o.picker) || intakeFilter === o.cls || intakeFilter === o.group).filter(hitQ);
   for (const n of [...selectedOrders]) if (!os.some(o => o.orderNumber === n)) selectedOrders.delete(n);
   const focusQ = document.activeElement && document.activeElement.id === 'intakeQ' ? document.activeElement.selectionStart : null;
   const allShownSel = shown.length > 0 && shown.every(o => selectedOrders.has(o.orderNumber));
@@ -789,12 +802,12 @@ function renderIntake() {
     ${pasteMsg ? `<div class="paste-msg">${pasteMsg}</div>` : ''}
   </details>
   <div class="kpis">
-    <div class="kpi"><span class="lbl">Open released orders</span><span class="val">${os.length}</span><span class="sub">${sum(os, 'cartons').toLocaleString()} cartons</span></div>
-    <div class="kpi"><span class="lbl">Not planned yet</span><span class="val" style="color:var(--info)">${fresh.length}</span><span class="sub">${fresh.length ? 'Waiting for the next run' : 'Nothing waiting'}</span></div>
-    <div class="kpi"><span class="lbl">Ship ${shortDay(planDay)}</span><span class="val">${os.filter(o => o.urgency === 'today').length}</span><span class="sub">Must be ready before pickup</span></div>
-    <div class="kpi"><span class="lbl">Past ship date</span><span class="val ${os.some(o => o.urgency === 'past') ? 'down' : ''}">${os.filter(o => o.urgency === 'past').length}</span><span class="sub">Picked first</span></div>
-    <div class="kpi ${noCarrier.length ? 'warn' : ''}"><span class="lbl">Missing carrier</span><span class="val">${noCarrier.length}</span><span class="sub">${noCarrier.length ? 'Not arranged until a carrier is set in Order Intake' : 'All have a carrier'}</span></div>
-    <div class="kpi"><span class="lbl">CS-assigned picker</span><span class="val">${os.filter(o => o.picker).length}</span><span class="sub">${settings.keepCsPicker ? 'Kept with that picker' : 'Ignored (see Rules)'}</span></div>
+    <div class="kpi click${intakeFilter === 'all' ? ' on' : ''}" role="button" tabindex="0" data-kf="all" title="Show these in Released orders"><span class="lbl">Open released orders</span><span class="val">${os.length}</span><span class="sub">${sum(os, 'cartons').toLocaleString()} cartons</span></div>
+    <div class="kpi click${intakeFilter === 'new' ? ' on' : ''}" role="button" tabindex="0" data-kf="new" title="Show these in Released orders"><span class="lbl">Not planned yet</span><span class="val" style="color:var(--info)">${fresh.length}</span><span class="sub">${fresh.length ? 'Waiting for the next run' : 'Nothing waiting'}</span></div>
+    <div class="kpi click${intakeFilter === 'today' ? ' on' : ''}" role="button" tabindex="0" data-kf="today" title="Show these in Released orders"><span class="lbl">Ship ${shortDay(planDay)}</span><span class="val">${os.filter(o => o.urgency === 'today').length}</span><span class="sub">Must be ready before pickup</span></div>
+    <div class="kpi click${intakeFilter === 'past' ? ' on' : ''}" role="button" tabindex="0" data-kf="past" title="Show these in Released orders"><span class="lbl">Past ship date</span><span class="val ${os.some(o => o.urgency === 'past') ? 'down' : ''}">${os.filter(o => o.urgency === 'past').length}</span><span class="sub">Picked first</span></div>
+    <div class="kpi click ${noCarrier.length ? 'warn' : ''}${intakeFilter === 'nocarrier' ? ' on' : ''}" role="button" tabindex="0" data-kf="nocarrier" title="Show these in Released orders"><span class="lbl">Missing carrier</span><span class="val">${noCarrier.length}</span><span class="sub">${noCarrier.length ? 'Not arranged until a carrier is set in Order Intake' : 'All have a carrier'}</span></div>
+    <div class="kpi click${intakeFilter === 'cspicker' ? ' on' : ''}" role="button" tabindex="0" data-kf="cspicker" title="Show these in Released orders"><span class="lbl">CS-assigned picker</span><span class="val">${os.filter(o => o.picker).length}</span><span class="sub">${settings.keepCsPicker ? 'Kept with that picker' : 'Ignored (see Rules)'}</span></div>
   </div>
   <div class="stack"> 
     <div class="panel">
@@ -807,8 +820,8 @@ function renderIntake() {
         <button class="btn primary small" type="button" id="bulkAssign">Assign and add to plan</button>
         <button class="btn small" type="button" id="bulkRemove">Take out of plan</button>
         <button class="btn small" type="button" id="bulkClear">Clear selection</button></div>` : ''}
-      <div class="filters" style="margin-bottom:10px">${[['all', 'All'], ['new', 'Not planned'], ['nocarrier', 'No carrier'], ['today', 'Ships today'], ['past', 'Past ship date'], ['etek', 'Etek'], ['mfyc', 'MFYC'], ['ss', 'SS'], ['ltl', 'LTL'], ['parcel', 'Small parcel']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${intakeFilter === k}">${l}</button>`).join('')}</div>
-      <div class="tbl-wrap" style="max-height:600px;overflow-y:auto"><table>
+      <div class="filters" style="margin-bottom:10px">${[['all', 'All'], ['new', 'Not planned'], ['nocarrier', 'No carrier'], ['today', 'Ships today'], ['past', 'Past ship date'], ['etek', 'Etek'], ['mfyc', 'MFYC'], ['ss', 'SS'], ['ltl', 'LTL'], ['parcel', 'Small parcel']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${intakeFilter === k}">${l}</button>`).join('')}${intakeFilter === 'cspicker' ? '<button type="button" data-filter="cspicker" aria-pressed="true">CS-assigned picker</button>' : ''}</div>
+      <div class="tbl-wrap" style="max-height:600px;overflow-y:auto"><table class="rel-tbl">
         <thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown orders" ${allShownSel ? 'checked' : ''}></th><th>Released</th><th>Order # / Type</th><th>Reference</th><th>Customer</th><th>Picker group</th><th>Carrier</th><th class="r">Cartons</th><th>Picker</th><th>Ship / appt</th><th>Plan</th></tr></thead>
         <tbody>${shown.map(o => `<tr class="${o.status2}">
           <td><input type="checkbox" data-selorder="${esc(o.orderNumber)}" aria-label="Select ${esc(o.orderNumber)}" ${selectedOrders.has(o.orderNumber) ? 'checked' : ''}></td>
@@ -986,6 +999,10 @@ function renderDash() {
   const today = p.orders.filter(o => o.urgency === 'today' || o.urgency === 'past');
   const todayOk = today.filter(o => o.state === 'ok').length;
   const util = p.work / p.capacity;
+  const planRows = planFilter === 'today' ? p.orders.filter(o => o.urgency === 'today' || o.urgency === 'past')
+    : planFilter === 'carry' ? p.orders.filter(o => o.state === 'carry' || o.finish > p.shift1)
+    : planFilter === 'labor' ? p.orders.slice().sort((a, b) => b.work - a.work)
+    : planFilter === 'open' ? p.orders.filter(o => !o.tasks.every(taskDone)) : p.orders;
   // one working day per page; tickets that roll past shift end are on the next days' pages
   const dayN = t => Math.floor((isFinite(t.start) ? t.start : 0) / 1440);
   const days = [...new Set([0, ...p.tasks.filter(t => isFinite(t.start)).map(dayN)])].sort((a, b) => a - b);
@@ -1006,11 +1023,11 @@ function renderDash() {
   const cuts = [...[...pk].sort((a, b) => a[0] - b[0]).map(([t, cs], i, all) => [t, cs.join(' / '), p.shift1 - t < 90 ? 'lft' : '']), [p.shift1, 'Shift end', 'end lft']].map(c => [c[0] + off, c[1], c[2]]).filter(c => c[0] >= span0 && c[0] <= span1);
   $('#v-dash').innerHTML = `
   <div class="kpis">
-    <div class="kpi"><span class="lbl">Orders in plan</span><span class="val">${p.orders.length}</span><span class="sub">${p.cartons.toLocaleString()} cartons · ${packedPallets(p.tasks)} pallets packed so far</span></div>
-    <div class="kpi hl"><span class="lbl">Ship today, ready in time</span><span class="val">${todayOk}<small>of ${today.length}</small></span><span class="sub">${miss.length ? `<b class="down">${miss.length === 1 ? '1 order misses pickup or is past due' : miss.length + ' orders miss pickup or are past due'}</b>` : 'Every order shipping today is ready before its pickup'}</span></div>
-    <div class="kpi hl"><span class="lbl">Picking done by</span><span class="val">${fmt12(p.finish)}</span><span class="sub">${carry.length ? `<b class="warnc">${plural(carry.length, 'order')}</b> ${carry.length === 1 ? 'rolls' : 'roll'} to tomorrow (not due today)` : 'Everything fits in today’s shift'}</span></div>
-    <div class="kpi"><span class="lbl">Labor needed</span><span class="val">${fmtDur(p.work)}</span><span class="sub">${(util * 100).toFixed(0)}% of ${fmtDur(p.capacity)} available (${plural(p.pickers.length, 'picker')})</span></div>
-    <div class="kpi"><span class="lbl">Progress</span><span class="val">${(prog.pct * 100).toFixed(0)}<small>%</small></span><span class="sub">${prog.n} of ${prog.total} tickets packed</span></div>
+    <div class="kpi click${planFilter === 'all' ? ' on' : ''}" role="button" tabindex="0" data-pf="all" title="Show these in the Order plan"><span class="lbl">Orders in plan</span><span class="val">${p.orders.length}</span><span class="sub">${p.cartons.toLocaleString()} cartons · ${packedPallets(p.tasks)} pallets packed so far</span></div>
+    <div class="kpi click hl${planFilter === 'today' ? ' on' : ''}" role="button" tabindex="0" data-pf="today" title="Show these in the Order plan"><span class="lbl">Ship today, ready in time</span><span class="val">${todayOk}<small>of ${today.length}</small></span><span class="sub">${miss.length ? `<b class="down">${miss.length === 1 ? '1 order misses pickup or is past due' : miss.length + ' orders miss pickup or are past due'}</b>` : 'Every order shipping today is ready before its pickup'}</span></div>
+    <div class="kpi click hl${planFilter === 'carry' ? ' on' : ''}" role="button" tabindex="0" data-pf="carry" title="Show these in the Order plan"><span class="lbl">Picking done by</span><span class="val">${fmt12(p.finish)}</span><span class="sub">${carry.length ? `<b class="warnc">${plural(carry.length, 'order')}</b> ${carry.length === 1 ? 'rolls' : 'roll'} to tomorrow (not due today)` : 'Everything fits in today’s shift'}</span></div>
+    <div class="kpi click${planFilter === 'labor' ? ' on' : ''}" role="button" tabindex="0" data-pf="labor" title="Show these in the Order plan"><span class="lbl">Labor needed</span><span class="val">${fmtDur(p.work)}</span><span class="sub">${(util * 100).toFixed(0)}% of ${fmtDur(p.capacity)} available (${plural(p.pickers.length, 'picker')})</span></div>
+    <div class="kpi click${planFilter === 'open' ? ' on' : ''}" role="button" tabindex="0" data-pf="open" title="Show these in the Order plan"><span class="lbl">Progress</span><span class="val">${(prog.pct * 100).toFixed(0)}<small>%</small></span><span class="sub">${prog.n} of ${prog.total} tickets packed</span></div>
   </div>
 
   <div class="panel">
@@ -1035,12 +1052,13 @@ function renderDash() {
     <div class="g-legend">${['ltl', 'parcel', 'amz', 'tl'].map(c => `<span><i style="background:${clsColor(c)}"></i>${CLASS_LABEL[c]}</span>`).join('')}<span>Red dashed: small parcel pickups by carrier (set in Rules). Freight shipping today is due by shift end.</span></div>
   </div>
 
-  <div class="grid-2">
+  <div class="stack">
     <div class="panel">
-      <div class="panel-h"><h2>Order plan</h2><span class="hint">In the order picking starts. Group and lane come from the Picker Group Board rules.</span></div>
+      <div class="panel-h" id="orderPlanH"><h2>Order plan</h2><span class="hint">In the order picking starts. Group and lane come from the Picker Group Board rules. Click a card above to filter.</span></div>
+      ${planFilter !== 'all' ? `<div class="filters" style="margin-bottom:10px"><button type="button" aria-pressed="true" disabled>${PLAN_FILTERS[planFilter]} · ${plural(planRows.length, 'order')}</button><button type="button" data-pf="all">Show all</button></div>` : ''}
       <div class="tbl-wrap" style="max-height:560px;overflow-y:auto"><table>
         <thead><tr><th>Order #</th><th>Carrier</th><th class="r">Cartons</th><th class="r">Pallets</th><th>Released</th><th>Group · lane</th><th>Picked by</th><th>Start → ready</th><th>Needed</th><th>Status</th></tr></thead>
-        <tbody>${p.orders.map(o => `<tr>
+        <tbody>${planRows.length ? '' : '<tr><td colspan="10" class="muted">No orders match this card.</td></tr>'}${planRows.map(o => `<tr>
           <td><b class="mono">${esc(o.orderNumber)}</b><small><span class="tdot" style="background:${clsColor(o.cls)}"></span>${esc(o.customer)}</small></td>
           <td>${esc(o.carrier || '—')}</td><td class="r">${o.cartons}</td><td class="r">${o.tasks.every(taskDone) ? packedPallets(o.tasks) : '<span class="muted" title="Entered when packing is finished">—</span>'}</td>
           <td class="mono">${o.releaseDate === planDay ? fmt12(o.rel) : shortDay(o.releaseDate)}</td>
@@ -1263,6 +1281,19 @@ function toCSV() {
   return [cols.map(c => c[1]).join(',')].concat(data.orders.map(o => cols.map(([k]) => q(o[k])).join(','))).join('\n');
 }
 
+// Summary cards are filters: on Order Intake they filter Released orders, on Plan the Order plan
+function cardFilter(kind, k) {
+  if (kind === 'kf') { intakeFilter = k; intakeQuery = ''; renderIntake(); }
+  else { planFilter = PLAN_FILTERS[k] ? k : 'all'; renderDash(); }
+  const target = kind === 'kf' ? $('#intakeQ') : $('#orderPlanH');
+  const panel = target && target.closest('.panel');
+  if (panel && k !== 'all') panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+document.addEventListener('keydown', e => {
+  const c = e.target.closest && e.target.closest('.kpi.click');
+  if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); c.click(); }
+});
+
 // ---------- events ----------
 function show(v) {
   document.querySelectorAll('nav.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.view === v));
@@ -1283,6 +1314,8 @@ document.addEventListener('click', e => {
   const ar = e.target.closest('[data-adjustreset]'); if (ar) { saveAdjust(ar.closest('form').dataset.adjustform, null); return; }
   const tso = e.target.closest('[data-tsort]'); if (tso) { ticketSort = tso.dataset.tsort; renderTickets(); return; }
   const sp = e.target.closest('[data-sel]'); if (sp) { selPicker = sp.dataset.sel; renderTickets(); return; }
+  const kf = e.target.closest('[data-kf]'); if (kf) { cardFilter('kf', kf.dataset.kf); return; }
+  const pf = e.target.closest('[data-pf]'); if (pf) { cardFilter('pf', pf.dataset.pf); return; }
   const f = e.target.closest('[data-filter]'); if (f) { intakeFilter = f.dataset.filter; renderIntake(); return; }
   const id = e.target.closest('button')?.id;
   if (id === 'runBtn') return runArrangement();

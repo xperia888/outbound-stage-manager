@@ -255,6 +255,30 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     // Arrangement runs sits below Released orders
     const pos = await fp.$$eval('#v-intake .stack > .panel', e => e.map(x => [x.querySelector('h2').textContent, x.getBoundingClientRect().top]));
     ok(pos.length === 2 && pos[0][0] === 'Released orders' && pos[1][0] === 'Arrangement runs' && pos[1][1] > pos[0][1], 'Arrangement runs is below Released orders');
+    // summary cards are filters on both tabs
+    await fp.click('nav.tabs button[data-view="intake"]');
+    await fp.click('[data-kf="cspicker"]'); await sleep(200);
+    const csN = +(await fp.$eval('[data-kf="cspicker"] .val', e => e.textContent));
+    ok(csN > 0 && (await fp.$$eval('#v-intake tbody tr [data-selorder]', e => e.length)) === csN, 'Order Intake card CS-assigned picker filters Released orders to ' + csN);
+    await fp.click('[data-kf="all"]'); await sleep(150);
+    await fp.click('nav.tabs button[data-view="dash"]');
+    const planAll = await fp.$$eval('#orderPlanH ~ .tbl-wrap tbody tr', e => e.length);
+    await fp.click('.kpi[data-pf="today"]'); await sleep(200);
+    const todayN = +(await fp.$eval('.kpi[data-pf="today"] .val small', e => e.textContent.replace(/\D/g, '')));
+    ok((await fp.$$eval('#orderPlanH ~ .tbl-wrap tbody tr', e => e.length)) === todayN && todayN < planAll, `Plan card Ship today filters the Order plan to ${todayN} of ${planAll}`);
+    await fp.click('.filters [data-pf="all"]'); await sleep(150);
+    ok((await fp.$$eval('#orderPlanH ~ .tbl-wrap tbody tr', e => e.length)) === planAll, 'Show all brings every order back');
+    // How it was arranged sits below the Order plan; Released orders fits without sideways scrolling
+    await fp.click('nav.tabs button[data-view="dash"]');
+    const pp = await fp.$$eval('#v-dash .stack > .panel', e => e.map(x => [x.querySelector('h2').textContent, x.getBoundingClientRect().top]));
+    ok(pp.length === 2 && pp[0][0] === 'Order plan' && pp[1][0] === 'How it was arranged' && pp[1][1] > pp[0][1], 'How it was arranged is below the Order plan');
+    await fp.click('nav.tabs button[data-view="intake"]');
+    for (const w of [1024, 1280, 390]) {
+      await fp.setViewportSize({ width: w, height: 900 }); await sleep(150);
+      const sw = await fp.$eval('.rel-tbl', t => t.closest('.tbl-wrap').scrollWidth - t.closest('.tbl-wrap').clientWidth);
+      ok(sw <= 0, `Released orders fits ${w}px without sideways scrolling (${sw})`);
+    }
+    await fp.setViewportSize({ width: 1440, height: 900 });
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();
