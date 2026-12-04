@@ -178,7 +178,7 @@ Customer service releases orders to the warehouse here: https://xperia888.github
 Sign in with the same code as Order Intake or the staging board (floor or CS code); the code picks the warehouse. A PC already signed in to Order Intake is signed in here too.
 
 - **Orders:** the planner reads released orders from Order Intake (`listOrders`, last 14 days) and refreshes every minute. Cancelled orders and orders with pallets on the floor or shipped are left out.
-- **Picker groups and priorities** (`pick-rules.js`, used by both pages): orders go to Etek, MFYC or SS by the Customer field (words set in Rules) and to a lane by the channel word in Order type, Reference or Notes.
+- **Picker groups and priorities** (`pick-rules.js`, used by both pages): orders go to Etek, MFYC or SS by the Customer field (names set in Rules: paste a column from Excel, one per line, or type them with commas) and to a lane by the channel word in Order type, Reference or Notes.
   - Every group: previous-day lists first, oldest first.
   - Etek: every VCDF order cuts in ahead of everything; then LTL by FRD date (Order ready date, else Ship date), carrier, SKU count, split across sub-teams ① and ② by cartons; then Drop: TikTok, all others.
   - MFYC: Pena, SS scan, all others. SS: VC / B2C / THD, AVC, Repack, all others, Vira last.
