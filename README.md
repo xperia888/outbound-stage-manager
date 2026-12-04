@@ -200,6 +200,7 @@ Sign in with the same code as Order Intake or the staging board (floor or CS cod
 - **Small parcel pickups by carrier:** Rules → Small parcel pickups lists each carrier (matched on Carrier or SCAC) with one or more pickup times a day, for example UPS `11:00, 4:30 PM`. A small parcel order is due by the first pickup of its carrier at or after its release; any other carrier uses the "Any other small parcel carrier" time. Freight that ships today is due by shift end (there is no separate freight ready-by time). Pickups show as red dashed lines on the timeline.
 - **Picking speed estimates** (seconds per carton, minutes per pallet, and so on) sit in a collapsed section in Rules; click it to open.
 - **Pickers from Order Intake:** a picker name on an Order Intake order (or set with Adjust) that is not in Rules yet is added automatically, and a picker who is picking a customer's list gets that customer's group added to their groups.
+- **One day per page:** the Plan tab's picker timeline shows one working day. Work that doesn't fit before shift end starts the next morning, and **Previous day / Next day** pages through those days.
 - **Version:** shown next to each page title (`VERSION` in `pick-cloud.js`, raised with each change).
 - **Offline:** without signing in, the planner runs on sample orders or an Order Intake CSV export and the two pages sync only inside one browser.
 - **Not in Order Intake yet:** SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with.
