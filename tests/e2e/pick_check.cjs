@@ -58,7 +58,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await board.waitForSelector('li.pl', { timeout: 10000 });
     const n = await board.$$eval('li.pl', els => els.length);
     ok(n === 6, 'board on 2nd device shows 6 pick lists: ' + n);
-    const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .ord')].map(x => x.textContent).join(',')));
+    const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
     console.log('  order:', etekFirst.join(' | '));
     ok(/Etek:DN-A3/.test(etekFirst[0]), 'VCDF DN-A3 is first in Etek');
     ok(/SS:DN-C1/.test(etekFirst[2]) && /DN-C2$/.test(etekFirst[2]), 'SS: previous-day DN-C1 first, Vira DN-C2 last');
@@ -102,6 +102,35 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await p3.click('nav.tabs button[data-view="rules"]');
     ok((await p3.inputValue('#gk-mfyc')) === 'mfyc\npena co', 'rules saved and loaded on another PC');
     ok(await p3.$eval('#newBadge', e => e.hidden), 'other PC sees orders as planned (arranged list shared)');
+    // pick list # is the order number
+    const pls = await board.$$eval('li.pl .plno', els => els.map(e => e.textContent));
+    ok(pls.includes('DN-A1') && pls.every(x => /^DN-/.test(x)), 'pick list numbers are the order numbers: ' + pls.join(','));
+    // adjust after the arrangement: DN-A2 (TikTok) → Rush, picker Ana P.; DN-B1 → moved to SS
+    const openAdjust = async (pg, num) => {
+      await pg.click('nav.tabs button[data-view="tickets"]');
+      await pg.evaluate(num => { const n = document.querySelectorAll('.picker-tabs button').length; for (let i = 0; i < n; i++) { document.querySelectorAll('.picker-tabs button')[i].click(); if (document.querySelector(`[data-adjust="${num}"]`)) return; } }, num);
+      await pg.click(`[data-adjust="${num}"]`);
+    };
+    await openAdjust(p3, 'DN-A2');
+    await p3.selectOption('[data-adjustform="DN-A2"] select[name=prio]', 'rush');
+    await p3.selectOption('[data-adjustform="DN-A2"] select[name=picker]', 'Ana P.');
+    await p3.click('[data-adjustform="DN-A2"] button[type=submit]'); await sleep(1200);
+    await openAdjust(p3, 'DN-B1');
+    await p3.selectOption('[data-adjustform="DN-B1"] select[name=group]', 'ss');
+    await p3.click('[data-adjustform="DN-B1"] button[type=submit]'); await sleep(1200);
+    await board.click('#tLive'); await sleep(1000);
+    const cols2 = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
+    console.log('  after adjust:', cols2.join(' | '));
+    ok(/^Etek:DN-A2,/.test(cols2[0]), 'rushed DN-A2 is first in Etek, ahead of the VCDF cut-in');
+    ok(/DN-B1/.test(cols2[2]) && !/DN-B1/.test(cols2[1]), 'DN-B1 moved from MFYC to SS');
+    ok(/Ana P\./.test(await board.textContent('li.pl[data-id="DN-A2"]')), 'DN-A2 assigned to Ana P. by hand');
+    await board.screenshot({ path: path.join(OUT, 'board-adjusted.png') });
+    // undo the run: everything back to Not planned, board empty
+    await p3.click('nav.tabs button[data-view="intake"]');
+    await p3.click('#undoRunBtn'); await sleep(1500);
+    ok(!(await p3.$eval('#newBadge', e => e.hidden)), 'undo: orders back to Not planned');
+    await board.click('#tLive'); await sleep(1000);
+    ok(await board.isVisible('#emptyState'), 'undo: board shows no pick lists');
     // sign-in box when no code
     const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
     await fresh.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));

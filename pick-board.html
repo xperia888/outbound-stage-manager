@@ -206,7 +206,7 @@ li.grp-h b { font-family: var(--f-mono); }
   <div class="notes">
     <h3>How this board and the Pick Planner share data</h3>
     <ul>
-      <li><b>One set of pick lists.</b> The planner turns Order Intake orders into pick lists (PL numbers) and assigns pickers by group. This board shows those same lists, in the same priority order, from the same rules file.</li>
+      <li><b>One set of pick lists.</b> The planner turns Order Intake orders into pick lists (the order number is the pick list number) and assigns pickers by group. This board shows those same lists, in the same priority order, from the same rules file.</li>
       <li><b>Status goes both ways.</b> Picking / Picked set here shows on the planner's Picker Tickets; a ticket packed in the planner shows as Picked here. Signed in, both pages read and write the Pick Plan tab in the Google Sheet, so every device sees the same lists and statuses (the board refreshes every 20 seconds).</li>
       <li><b>Every group:</b> previous-day lists first, oldest first. <b>Etek:</b> every VCDF order cuts in ahead of everything, then LTL (FRD date, carrier, SKU count) split across sub-teams ① and ②, then Drop: TikTok, all others. <b>MFYC:</b> Pena, SS scan, all others. <b>SS:</b> VC / B2C / THD, AVC, Repack, all others, Vira last.</li>
       <li><b>Not in Order Intake yet:</b> SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with for now.</li>
@@ -288,9 +288,9 @@ function chips(o, lane, g) {
 function render() {
   load();
   liveTag();
-  $('#emptyState').hidden = !!(feed && feed.lists);
-  $('#boardWrap').hidden = !(feed && feed.lists);
-  if (!feed || !feed.lists) return;
+  $('#emptyState').hidden = !!(feed && feed.lists && feed.lists.length);
+  $('#boardWrap').hidden = !(feed && feed.lists && feed.lists.length);
+  if (!feed || !feed.lists || !feed.lists.length) return;
   const lists = feed.lists;
   const hasItems = lists.some(o => o.item);
   $('#tGroup').hidden = !hasItems;
@@ -323,7 +323,7 @@ function render() {
       const badge = isNext ? `<span class="st next">NEXT${next[o.id] ? ' · ' + PR.TEAM_MARK[next[o.id]] : ''}</span>` : s === 'picking' ? '<span class="st picking">Picking</span>' : s === 'picked' ? `<span class="st done">${packed[o.id] != null ? 'Packed' : 'Picked'}</span>` : '';
       return `${gh}<li class="pl ${o.gsize > 1 ? 'g' : ''} ${isNext ? 'next' : ''} ${s === 'picked' ? 'done' : ''}" data-id="${esc(o.id)}" tabindex="0" role="button" aria-label="${esc(o.pl)}, ${s}">
         <span class="seq">${s === 'picked' ? '✓' : pos.get(o.id)}</span>
-        <span class="ids"><span class="plno">${esc(o.pl || o.id)}</span><span class="ord">${esc(o.order)}${o.parts > 1 ? ` · part ${o.part}/${o.parts}` : ''}</span>${badge}</span>
+        <span class="ids"><span class="plno">${esc(o.pl || o.id)}</span>${o.pl !== o.order || o.parts > 1 ? `<span class="ord">${o.pl !== o.order && !(o.parts > 1) ? esc(o.order) : ''}${o.parts > 1 ? `part ${o.part}/${o.parts}` : ''}</span>` : ''}${badge}</span>
         <span class="ctn">${o.cartons}<small>ctn</small></span>
         <span class="meta">${chips(o, l, g)}</span></li>`;
     };

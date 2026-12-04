@@ -1799,7 +1799,7 @@ test('pick-rules: VCDF cuts in, previous-day lists next, LTL split across sub-te
     ];
     const plain = v => JSON.parse(JSON.stringify(v));
     const lanes = PR.arrange(etek, items, {});
-    assert.deepEqual(plain(lanes.map(l => l.id)), ['cut', 'prev', 'ltl', 'drop']);
+    assert.deepEqual(plain(lanes.map(l => l.id)), ['rush', 'cut', 'prev', 'ltl', 'drop', 'hold'], 'Rush and On hold lanes are empty unless set by hand');
     assert.deepEqual(plain(lanes.flatMap(l => l.items).map(o => o.id)), ['vcdf', 'old', 'ltlC', 'ltlB', 'ltlA', 'tik'], 'FRD then carrier');
     assert.deepEqual(['ltlC', 'ltlB', 'ltlA'].map(id => items.find(o => o.id === id).team), ['1', '2', '1'], 'dealt to the sub-team with fewer cartons');
     const next = PR.nextMap(etek, lanes, () => 'waiting');
@@ -1859,4 +1859,35 @@ test('pick-rules: a driver can work in several groups', () => {
     assert.equal(PR.canPick(driver, 'etek', '2'), true);
     assert.equal(PR.canPick(driver, 'etek', '1'), false, 'LTL sub-team still applies inside Etek');
     assert.equal(PR.canPick({ groups: ['etek'], team: '' }, 'etek', '1'), true, 'no sub-team: any LTL');
+});
+
+test('pick-rules: adjusted by hand: Rush goes first, On hold last, moved group wins', () => {
+    const { PR } = loadPickModules();
+    const plain = v => JSON.parse(JSON.stringify(v));
+    const etek = PR.GROUPS.find(g => g.id === 'etek');
+    const items = [
+        { id: 'vcdf', group: 'etek', lane: 'drop', sub: 0, channel: 'VCDF', rel: 900 },
+        { id: 'tik', group: 'etek', lane: 'drop', sub: 1, channel: 'TikTok', rel: 500, prio: 'rush' },
+        { id: 'old', group: 'etek', lane: 'drop', sub: 2, channel: 'Wayfair', prev: 2, rel: 0, prio: 'hold' },
+        { id: 'ltl', group: 'etek', lane: 'ltl', channel: 'LTL', frd: '2026-12-04', carrier: 'Saia', rel: 510, cartons: 50 },
+        { id: 'vc2', group: 'etek', lane: 'drop', sub: 0, channel: 'VCDF', rel: 950, prio: 'hold' }
+    ];
+    const lanes = PR.arrange(etek, items, {});
+    assert.deepEqual(plain(lanes.flatMap(l => l.items).map(o => o.id)), ['tik', 'vcdf', 'ltl', 'old', 'vc2'], 'rush beats the VCDF cut-in, hold goes after everything');
+    assert.equal(items.find(o => o.id === 'tik').team, '', 'a rushed list is open to both LTL sub-teams');
+    assert.deepEqual(plain(PR.nextMap(etek, lanes, () => 'waiting')), { tik: '1', vcdf: '2' });
+    assert.equal(PR.classify({ customer: 'Etekcity', orderType: 'SUB - AVC' }, null, 'ss').lane, 'avc', 'moved to SS: lane follows SS rules');
+    assert.equal(PR.classify({ customer: 'Etekcity' }, null, 'nope').group, 'etek', 'unknown group is ignored');
+});
+
+test('Pick plan: manual adjustments and Rush / On hold are saved with the plan', () => {
+    const { call } = pickGs();
+    const r = call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('DN1', { prio: 'rush' }), pickList('DN2', { prio: 'evil' })],
+        adjust: { DN1: { prio: 'rush', group: 'ss', junk: 1 }, DN2: { picker: 'Ana' }, DN3: {}, DN4: { prio: 'later' } } }, 'Lee']);
+    assert.equal(r.ok, true, r.error);
+    const plan = call('loadPickPlan', []).plan;
+    assert.deepEqual(plan.lists.map(l => l.prio), ['rush', '']);
+    assert.deepEqual(plan.adjust, { DN1: { group: 'ss', picker: '', prio: 'rush' }, DN2: { group: '', picker: 'Ana', prio: '' } });
+    assert.deepEqual(call('savePickPlan', [{ day: '2026-12-04', lists: [], adjust: 'x' }, 'Lee']).ok, true);
+    assert.deepEqual(call('loadPickPlan', []).plan.adjust, {});
 });
