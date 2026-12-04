@@ -182,6 +182,8 @@
     .sub2.since { color: var(--text-2); font-weight: 600; }
     .cust { font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
     .sub2 { font-size: 11.5px; color: var(--muted); }
+    .ship-type { color: var(--ink, inherit); font-weight: 700; }
+    .src-cell { white-space: nowrap; }
     .empty { text-align: center; color: var(--muted); padding: 40px 10px; }
 
     .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
@@ -506,7 +508,7 @@
                     <thead>
                         <tr>
                             <th class="sel-col"><input type="checkbox" id="sel-all" aria-label="Select all shown" title="Select all shown"></th><th>Released</th><th>Order # / Type</th><th>Customer</th><th>Reference</th>
-                            <th class="num">Plt / Ctn</th><th>Floor</th><th>Stage Lane</th><th>Picker</th><th>Carrier / VRID</th><th>Ready / Ship</th>
+                            <th class="num">Plt / Ctn</th><th>Floor</th><th>Stage Lane</th><th>Picker</th><th>Carrier / VRID</th><th>Ready / Ship</th><th>Source</th>
                         </tr>
                     </thead>
                     <tbody id="orders-body"></tbody>
@@ -956,7 +958,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.64';
+    const APP_VERSION = '1.65';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1388,7 +1390,7 @@
         const list = filteredOrders();
         const body = $('orders-body');
         if (!list.length) {
-            body.innerHTML = `<tr><td colspan="11" class="empty">${orders.length ? 'No orders match these filters.' : 'No orders yet. Use “+ New Order” or “Import from WMS”.'}</td></tr>`;
+            body.innerHTML = `<tr><td colspan="12" class="empty">${orders.length ? 'No orders match these filters.' : 'No orders yet. Use “+ New Order” or “Import from WMS”.'}</td></tr>`;
         } else {
             body.innerHTML = list.map(o => {
                 const st = floorState(o);
@@ -1418,7 +1420,7 @@
                 return `<tr data-order="${esc(o.orderNumber)}" class="${o.status === 'Cancelled' ? 'cancelled' : ''}${sel ? ' selected' : ''}">
                     <td class="sel-col"><input type="checkbox" class="sel-row" data-ono="${esc(norm(o.orderNumber))}"${sel ? ' checked' : ''} aria-label="Select ${esc(o.orderNumber)}"></td>
                     <td class="nw">${releasedCell(o)}<div class="sub2">${esc(o.enteredBy || '')}</div></td>
-                    <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><div class="sub2 nw">${esc(o.orderType || '')}${o.orderType && o.source ? ' · ' : ''}${esc(o.source || '')}</div></td>
+                    <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><div class="sub2 nw">${shipTypeCell(o)}</div></td>
                     <td class="w-cust"><div class="cust" title="${esc(o.customer)}">${esc(o.customer)}</div>${o.destination ? `<div class="sub2">${esc(o.destination)}</div>` : ''}</td>
                     <td class="w-mid">${o.reference ? `<span class="sub2">${esc(o.refType || '')}</span> <span class="mono">${esc(o.reference)}</span>` : (o.refType ? esc(o.refType) : '')}</td>
                     <td class="num nw">${o.pallets == null ? '' : `<b>${o.pallets}</b>`}${o.cartons == null ? '' : `<div class="sub2">${o.cartons} ctn</div>`}</td>
@@ -1427,12 +1429,32 @@
                     <td class="w-mid">${pickerCell(o.picker)}</td>
                     <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${o.vrid ? `<div class="sub2 mono">VRID ${esc(o.vrid)}</div>` : ''}</td>
                     <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Ship</span> ${esc(shortDay(o.shipDate))}</span>` : ''}</td>
+                    <td class="w-mid sub2 src-cell">${esc(o.source || '—')}</td>
                 </tr>`;
             }).join('');
         }
         $('list-foot').textContent = `${list.length} of ${orders.length} order(s) shown. Floor progress comes from the staging board.`;
         renderBulkBar(list);
         $('list-updated').textContent = lastLoadedAt ? `Updated ${new Date(lastLoadedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+    }
+
+    /** Shipping type the way the floor talks about it (same rules as the Pick Planner):
+        Amazon (Amazon order type / carrier or a VRID), Small parcel (parcel order type or UPS / FedEx / USPS / DHL),
+        Truckload, else LTL when there is a carrier. */
+    const PARCEL_CARRIERS = /\b(ups|fedex|fed ex|usps|dhl)\b/i;
+    function shipType(o) {
+        const t = String(o.orderType || '').toLowerCase(), c = String(o.carrier || '') + ' ' + String(o.scac || '');
+        if (/amazon/i.test(t) || /amazon/i.test(c) || o.vrid) return 'Amazon';
+        if (/parcel|spd|small/i.test(t) || (PARCEL_CARRIERS.test(c) && !/freight/i.test(c))) return 'Small parcel';
+        if (/truck|\bftl\b|\btl\b/i.test(t)) return 'Truckload';
+        if (/ltl/i.test(t) || c.trim()) return 'LTL';
+        return '';
+    }
+    /** Under the Order #: the shipping type, then the order type from the WMS when it says more (e.g. "Small parcel · Drop Ship - TikTok") */
+    function shipTypeCell(o) {
+        const st = shipType(o), ot = String(o.orderType || '').trim();
+        const more = ot && ot.toLowerCase() !== st.toLowerCase() && !(st === 'Small parcel' && /^parcel$/i.test(ot)) && !(st === 'Truckload' && /^ftl$/i.test(ot)) ? ot : '';
+        return `${st ? `<b class="ship-type">${esc(st)}</b>` : ''}${st && more ? ' · ' : ''}${esc(more)}`;
     }
 
     /** Copies text to the clipboard (with a fallback for older browsers / plain http). */
