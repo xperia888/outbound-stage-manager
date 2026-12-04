@@ -209,6 +209,7 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 .prio-grid h3 { margin: 0; font-family: var(--f-display); font-size: 20px; }
 .synced { color: var(--ok); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+.gpick { display: flex; gap: 10px; flex-wrap: wrap; } .gpick label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; cursor: pointer; } .gpick input { width: 16px; height: 16px; }
 </style>
 <link rel="stylesheet" href="pick-theme.css">
 </head>
@@ -217,7 +218,7 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 <header class="top">
   <div class="wrap">
     <div class="top-row">
-      <div class="brand"><div class="brand-mark" aria-hidden="true"></div><h1>Outbound Pick Planner<small>Arranges the orders customer service releases in Order Intake into a picking plan for the floor</small></h1></div>
+      <div class="brand"><div class="brand-mark" aria-hidden="true"></div><h1>Outbound Pick Planner <span class="ver" id="appVer"></span><small>Arranges the orders customer service releases in Order Intake into a picking plan for the floor</small></h1></div>
       <div class="top-meta">
         <span class="tag" id="dataTag">Sample data</span>
         <button class="btn small" id="liveBtn" type="button">Sign in</button>
@@ -367,6 +368,7 @@ const DEFAULT_PICKERS = [
   { id: 'p6', name: 'Sofia H.', speed: 0.85, note: 'New hire', group: 'mfyc', team: '' },
   { id: 'p7', name: 'David L.', speed: 0.95, note: '', group: 'ss', team: '' },
   { id: 'p8', name: 'Brian C.', speed: 0.85, note: 'New hire', group: 'ss', team: '' },
+  { id: 'p9', name: 'Carlos D.', speed: 1.0, note: 'Driver', group: 'etek', groups: ['etek', 'mfyc', 'ss'], team: '' },
 ];
 const pickW = (r, list) => { let x = r() * list.reduce((s, e) => s + e[0], 0); for (const e of list) { x -= e[0]; if (x < 0) return e[1]; } return list[0][1]; };
 function genOrder(r, day, n, releaseDate, relMin, windowLabel, opts = {}) {
@@ -435,6 +437,7 @@ let planDay = data.day || today;
 let plan = null, selPicker = null, intakeFilter = 'all';
 // ---------- live data (Apps Script backend, shared with Order Intake) ----------
 const PC = window.PickCloud;
+$('#appVer').textContent = 'v' + PC.VERSION;
 const LIVE_DAYS = 14, LIVE_REFRESH_MS = 60000;
 let live = store.get('opp.mode', 'live') === 'live' && PC.signedIn();
 let liveBusy = false, liveErr = '';
@@ -527,6 +530,9 @@ function prepOrder(o) {
   return Object.assign({}, o, { rel, cls, needBy, urgency, work, prev }, where);
 }
 const groupOf = id => PR.GROUPS.find(g => g.id === id);
+// "Etek ①", or "Etek ① + MFYC + SS" for a driver who works in several groups
+const groupsLabel = p => PR.groupsOf(p).map(id => groupOf(id).name + (id === 'etek' && p.team ? ' ' + PR.TEAM_MARK[p.team] : '')).join(' + ');
+const groupChips = p => { const gs = PR.groupsOf(p); return gs.length ? gs.map(id => `<span class="gchip ${id}">${esc(groupOf(id).name)}${id === 'etek' && p.team ? ' ' + PR.TEAM_MARK[p.team] : ''}</span>`).join(' ') : '<span class="muted">no group</span>'; };
 const laneLabel = (o, t) => {
   if (o.group === 'etek' && o.channel === 'VCDF') return ['cut', 'VCDF cut-in'];
   if (o.prev > 0) return ['prev', `Previous (${plural(o.prev, 'day')})`];
@@ -563,7 +569,8 @@ function makePlan() {
     frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons }));
   const ranks = PR.rank(items, {});
   items.forEach((it, i) => { tasks[i].rank = ranks[it.id]; tasks[i].team = it.team; });
-  const elig = (p, t) => t.lock ? t.lock === p.id : (p.group === t.order.group && (!t.team || !p.team || p.team === t.team));
+  // a driver set to several groups takes the highest-priority list across those groups
+  const elig = (p, t) => t.lock ? t.lock === p.id : PR.canPick(p, t.order.group, t.team);
 
   // list scheduling: whoever in the group frees up first takes the highest-priority released task;
   // a task locked to a picker waits for them
@@ -630,7 +637,7 @@ function writeFeed() { store.set(PR.FEED_KEY, buildFeed()); }
 function buildFeed() {
   const ts = (t, k) => t.order[k];
   return { day: planDay, updated: Date.now(), source: data.source === 'sample' ? 'Sample orders' : data.source === 'live' ? 'Live orders' : 'Loaded: ' + (data.fileName || 'pasted rows'),
-    pickers: plan.pickers.filter(p => p.group).map(p => ({ name: p.name, group: p.group, team: p.team || '' })),
+    pickers: plan.pickers.filter(p => PR.groupsOf(p).length).map(p => ({ name: p.name, group: PR.groupsOf(p).join(','), team: p.team || '' })),
     lists: plan.tasks.map(t => ({ id: t.id, pl: t.pl, order: t.order.orderNumber, part: t.part, parts: t.parts, cartons: t.cartons, group: ts(t, 'group'), lane: ts(t, 'lane'), sub: ts(t, 'sub'),
       channel: ts(t, 'channel'), unmatched: ts(t, 'unmatched'), prev: ts(t, 'prev'), frd: ts(t, 'readyDate') || ts(t, 'shipDate'), carrier: ts(t, 'carrier'),
       rel: (ts(t, 'releaseDate') === planDay ? ts(t, 'relMin') || 0 : 0) + t.part / 100, at: ts(t, 'releaseDate') === planDay && !isNaN(ts(t, 'relMin')) ? fmt12(ts(t, 'relMin')) : '',
@@ -769,7 +776,7 @@ function renderDash() {
       ${p.pickers.map(pk => {
         const ts = p.tasks.filter(t => t.picker === pk.id);
         const busy = ts.reduce((s, t) => s + t.dur, 0);
-        return `<div class="g-row"><div class="g-name">${esc(pk.name)}<small>${pk.group ? esc(groupOf(pk.group).name) + (pk.team ? ' LTL ' + PR.TEAM_MARK[pk.team] : '') + ' · ' : ''}${fmtDur(busy)} · ${plural(ts.length, 'ticket')}</small></div><div class="g-track">
+        return `<div class="g-row"><div class="g-name">${esc(pk.name)}<small>${PR.groupsOf(pk).length ? esc(groupsLabel(pk)) + ' · ' : ''}${fmtDur(busy)} · ${plural(ts.length, 'ticket')}</small></div><div class="g-track">
           ${RELEASE_WINDOWS.map(w => `<div class="g-band" style="left:${pct(toMin(w.start))};width:calc(${pct(toMin(w.end))} - ${pct(toMin(w.start))})"></div>`).join('')}
           ${cuts.map(c => `<div class="g-cut ${c[2] || ''}" style="left:${pct(c[0])}"></div>`).join('')}
           ${ts.map(t => `<button class="g-block ${t.end > t.order.needBy && t.order.urgency !== 'none' ? 'late' : ''}" type="button" data-picker="${pk.id}" data-ticket="${esc(t.id)}" title="${esc(t.id)} · ${esc(t.order.customer)} · ${t.pl} · ${t.cartons} ctn · ${fmt12(t.start)}–${fmt12(t.end)} · ${needLabel(t.order)}" style="left:${pct(t.start)};width:calc(${pct(t.end)} - ${pct(t.start)} - 2px);background:${clsColor(t.order.cls)}"><i class="fill" style="width:${taskDone(t) ? 100 : 0}%"></i><span>${esc(t.order.orderNumber.slice(-4))}${t.parts > 1 ? '·' + t.part : ''}</span></button>`).join('')}
@@ -812,7 +819,7 @@ function renderDash() {
     <div class="tbl-wrap"><table>
       <thead><tr><th>Picker</th><th class="r">Speed</th><th class="r">Tickets</th><th class="r">Cartons</th><th class="r">Pallets packed</th><th class="r">Busy</th><th>Shift load</th><th>Done at</th><th>Progress</th></tr></thead>
       <tbody>${p.pickers.map(pk => { const ts = p.tasks.filter(t => t.picker === pk.id); const busy = ts.reduce((s, t) => s + t.dur, 0); const load = busy / (p.shift1 - p.shift0); const end = ts.length ? Math.max(...ts.map(t => t.end)) : 0; const d = aggDone(ts); return `<tr>
-        <td><b>${esc(pk.name)}</b> ${pk.group ? `<span class="gchip ${pk.group}">${esc(groupOf(pk.group).name)}${pk.team ? ' ' + PR.TEAM_MARK[pk.team] : ''}</span>` : '<span class="muted">no group</span>'}${pk.note ? ` <span class="muted">${esc(pk.note)}</span>` : ''}</td><td class="r">${pk.speed.toFixed(2)}</td><td class="r">${ts.length}</td><td class="r">${ts.reduce((s, t) => s + t.cartons, 0)}</td><td class="r">${packedPallets(ts)}</td>
+        <td><b>${esc(pk.name)}</b> ${groupChips(pk)}${pk.note ? ` <span class="muted">${esc(pk.note)}</span>` : ''}</td><td class="r">${pk.speed.toFixed(2)}</td><td class="r">${ts.length}</td><td class="r">${ts.reduce((s, t) => s + t.cartons, 0)}</td><td class="r">${packedPallets(ts)}</td>
         <td class="r">${fmtDur(busy)}</td><td><div class="bar load ${load > 1 ? 'over' : ''}"><i style="width:${Math.min(100, load * 100)}%"></i></div></td><td class="mono">${ts.length ? fmt12(end) : '—'}</td><td><div class="bar"><i style="width:${d.pct * 100}%"></i></div></td></tr>`; }).join('')}</tbody>
     </table></div>
   </div>`;
@@ -825,7 +832,7 @@ function renderTickets() {
   const ts = pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
   $('#v-tickets').innerHTML = `
   <div class="panel"><div class="panel-h"><h2>Picker tickets</h2><span class="hint">Pick a person to see their tickets in order. Picking / Picked comes live from the Picker Group Board. When an order is packed, tap Finish packing and enter the pallet qty.</span></div>
-    <div class="picker-tabs">${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${x.group ? esc(groupOf(x.group).name) + (x.team ? ' ' + PR.TEAM_MARK[x.team] : '') + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
+    <div class="picker-tabs">${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
   </div>
   ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
     <div class="seq">${i + 1}<small>${fmt12(t.start)}</small></div>
@@ -870,12 +877,12 @@ function renderRules() {
     </div>
     <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date is read from Order ready date (Ship / appt date if blank).</p>
   </div>
-  <div class="panel"><div class="panel-h"><h2>Pickers on shift</h2><span class="hint">Speed 1.0 is standard; experienced pickers 1.1–1.3, new hires 0.8–0.9. Names should match the Picker field in Order Intake.</span><div class="right"><button class="btn small" type="button" id="addPicker">Add picker</button></div></div>
-    <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Name</th><th>Group</th><th>LTL sub-team</th><th>Speed</th><th>Note</th><th></th></tr></thead>
+  <div class="panel"><div class="panel-h"><h2>Pickers on shift</h2><span class="hint">Tick more than one group for a driver who works across groups: they get the most urgent list in any of them. Speed 1.0 is standard; experienced pickers 1.1–1.3, new hires 0.8–0.9. Names should match the Picker field in Order Intake.</span><div class="right"><button class="btn small" type="button" id="addPicker">Add picker</button></div></div>
+    <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Name</th><th>Groups</th><th>LTL sub-team</th><th>Speed</th><th>Note</th><th></th></tr></thead>
     <tbody>${pickers.map((pk, i) => `<tr>
       <td><input type="text" id="pn-${pk.id}" data-p="${i}" data-f="name" value="${esc(pk.name)}"></td>
-      <td><select id="pg-${pk.id}" data-p="${i}" data-f="group">${PR.GROUPS.map(g => `<option value="${g.id}" ${pk.group === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></td>
-      <td><select id="pt-${pk.id}" data-p="${i}" data-f="team" ${pk.group === 'etek' ? '' : 'disabled'}><option value="">${pk.group === 'etek' ? 'Any' : '—'}</option><option value="1" ${pk.team === '1' ? 'selected' : ''}>LTL ①</option><option value="2" ${pk.team === '2' ? 'selected' : ''}>LTL ②</option></select></td>
+      <td><div class="gpick" role="group" aria-label="Groups for ${esc(pk.name)}">${PR.GROUPS.map(g => `<label><input type="checkbox" id="pg-${pk.id}-${g.id}" data-p="${i}" data-f="groups" data-g="${g.id}" ${PR.groupsOf(pk).includes(g.id) ? 'checked' : ''}>${esc(g.name)}</label>`).join('')}</div></td>
+      <td><select id="pt-${pk.id}" data-p="${i}" data-f="team" ${PR.groupsOf(pk).includes('etek') ? '' : 'disabled'}><option value="">${PR.groupsOf(pk).includes('etek') ? 'Any' : '—'}</option><option value="1" ${pk.team === '1' ? 'selected' : ''}>LTL ①</option><option value="2" ${pk.team === '2' ? 'selected' : ''}>LTL ②</option></select></td>
       <td><input type="number" id="ps-${pk.id}" data-p="${i}" data-f="speed" value="${pk.speed}" min="0.3" max="2" step="0.05" style="width:70px"></td>
       <td><input type="text" id="pnote-${pk.id}" data-p="${i}" data-f="note" value="${esc(pk.note || '')}"></td>
       <td><button class="btn small" type="button" data-del="${i}" ${pickers.length <= 1 ? 'disabled' : ''}>Remove</button></td></tr>`).join('')}</tbody></table></div>
@@ -996,8 +1003,13 @@ document.addEventListener('change', e => {
   if (el.dataset.gk) { settings.groupKeys[el.dataset.gk] = el.value; saveRules(); renderAll(); toast('Groups re-matched and re-planned'); return; }
   if (el.dataset.p != null) {
     const pk = pickers[+el.dataset.p];
-    if (el.dataset.f === 'speed') { const v = parseFloat(el.value); if (v > 0) pk.speed = v; } else pk[el.dataset.f] = el.value;
-    if (el.dataset.f === 'group' && el.value !== 'etek') pk.team = '';
+    if (el.dataset.f === 'groups') {
+      const gs = PR.groupsOf(pk).filter(g => g !== el.dataset.g);
+      if (el.checked) gs.push(el.dataset.g);
+      if (!gs.length) { el.checked = true; toast('Every picker needs at least one group'); return; }
+      pk.groups = PR.GROUPS.map(g => g.id).filter(g => gs.includes(g)); pk.group = pk.groups[0];
+      if (!pk.groups.includes('etek')) pk.team = '';
+    } else if (el.dataset.f === 'speed') { const v = parseFloat(el.value); if (v > 0) pk.speed = v; } else pk[el.dataset.f] = el.value;
     saveRules(); renderAll(); toast('Assignments updated');
   }
 });

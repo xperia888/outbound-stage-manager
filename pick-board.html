@@ -176,7 +176,7 @@ li.grp-h b { font-family: var(--f-mono); }
 <header class="top">
   <div class="wrap">
     <div class="top-row">
-      <div class="brand"><div class="brand-mark"></div><h1>Picker Group Board<small id="dayLbl">Pick lists from the Pick Planner, arranged by the whiteboard priorities</small></h1></div>
+      <div class="brand"><div class="brand-mark"></div><h1>Picker Group Board <span class="ver" id="appVer"></span><small id="dayLbl">Pick lists from the Pick Planner, arranged by the whiteboard priorities</small></h1></div>
       <div class="controls">
         <a class="sw back" href="pick-planner.html">← Pick Planner</a>
         <span class="tag synced" id="syncTag">Synced</span>
@@ -236,6 +236,7 @@ const ui = Object.assign({ hideDone: false, groupItems: false, horiz: false, tab
 const saveUi = () => store.set(PR.UI_KEY, ui);
 // Live: the plan and statuses come from the Google Sheet (Pick Plan tab) and are mirrored into this browser's storage
 const PC = window.PickCloud;
+$('#appVer').textContent = 'v' + PC.VERSION;
 const POLL_MS = 20000;
 let live = PC.signedIn(), liveErr = '', pulling = false;
 function mirror(map) { const sp = PC.splitStatus(map); store.set(PR.STATUS_KEY, sp.status); store.set(PR.PACKED_KEY, sp.packed); }
@@ -354,7 +355,7 @@ function render() {
         ${shown.length ? `<ol class="lists">${body}</ol>` : `<div class="empty">${emptyTxt}</div>`}</section>`;
     }).join('');
     groupHits[g.id] = matches;
-    const crew = (feed.pickers || []).filter(x => x.group === g.id);
+    const crew = (feed.pickers || []).filter(x => PR.groupsOf(x).includes(g.id));
     const teams = g.teams ? `<div class="teams">${g.teams.map(t => { const id = Object.keys(next).find(k => next[k] === t); const o = all.find(x => x.id === id); const who = crew.filter(x => x.team === t).map(x => x.name).join(', ');
       return `<span class="team" title="${esc(who)}"><span class="lbl">LTL ${PR.TEAM_MARK[t]} next</span><b>${esc(o ? o.pl : 'done')}</b></span>`; }).join('')}</div>` : '';
     return `<article class="col ${g.id === ui.tab ? 'on' : ''} ${ui.horiz ? 'h' : ''}" style="--gc:${COLORS[g.id]}">

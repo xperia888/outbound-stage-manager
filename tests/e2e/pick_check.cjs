@@ -63,6 +63,9 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(/Etek:DN-A3/.test(etekFirst[0]), 'VCDF DN-A3 is first in Etek');
     ok(/SS:DN-C1/.test(etekFirst[2]) && /DN-C2$/.test(etekFirst[2]), 'SS: previous-day DN-C1 first, Vira DN-C2 last');
     ok(/Live · ONUS-ONT/.test(await board.textContent('#tLive')), 'board shows live tag');
+    const crews = await board.$$eval('article.col .crew', els => els.map(e => e.title));
+    ok(crews.length === 3 && crews.every(t => /Carlos D\./.test(t)), 'driver set to all 3 groups is in every group crew: ' + crews.join(' | '));
+    ok(/^v\d/.test(await board.textContent('#appVer')) && /^v\d/.test(await planner.textContent('#appVer')), 'version number shown on both pages');
     await board.click('li.pl[data-id="DN-A3"]');
     await sleep(800);
     dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
@@ -74,7 +77,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     const picker = await planner.$$eval('.picker-tabs button', bs => bs.map(b => b.textContent));
     console.log('  pickers:', picker.join(' / '));
     // find ticket DN-A3
-    const sel = await planner.evaluate(() => { for (const b of document.querySelectorAll('.picker-tabs button')) { b.click(); if (document.getElementById('tk-DN-A3')) return b.textContent; } return ''; });
+    const sel = await planner.evaluate(() => { const n = document.querySelectorAll('.picker-tabs button').length; for (let i = 0; i < n; i++) { const b = document.querySelectorAll('.picker-tabs button')[i]; const t = b.textContent; b.click(); if (document.getElementById('tk-DN-A3')) return t; } return ''; });   // each click re-renders the tabs
     ok(sel, 'found DN-A3 ticket under ' + sel);
     ok(/Picking/.test(await planner.textContent('#tk-DN-A3')), 'planner ticket shows Picking from the other device');
     await planner.click('#tk-DN-A3 [data-startpack]');
