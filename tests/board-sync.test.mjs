@@ -1845,3 +1845,18 @@ test('pick-rules: customer list pasted from Excel (lines or tabs) needs no comma
     assert.equal(PR.classify({ customer: 'Levoit Home' }, { etek: 'Etekcity\nLevoit', mfyc: '', ss: '' }).group, 'etek');
     assert.equal(PR.classify({ customer: 'Acme, Inc.' }, { etek: 'x', mfyc: 'Pena Co\nAcme, Inc.', ss: '' }).group, 'mfyc');
 });
+
+test('pick-rules: a driver can work in several groups', () => {
+    const { PR } = loadPickModules();
+    const plain = v => JSON.parse(JSON.stringify(v));
+    assert.deepEqual(plain(PR.groupsOf({ group: 'ss' })), ['ss'], 'older saved pickers');
+    assert.deepEqual(plain(PR.groupsOf({ group: 'etek', groups: ['etek', 'ss', 'ss', 'nope'] })), ['etek', 'ss']);
+    assert.deepEqual(plain(PR.groupsOf({ group: 'etek, mfyc' })), ['etek', 'mfyc'], 'as saved on the board');
+    assert.deepEqual(plain(PR.groupsOf({})), []);
+    const driver = { groups: ['etek', 'mfyc'], team: '2' };
+    assert.equal(PR.canPick(driver, 'mfyc', ''), true);
+    assert.equal(PR.canPick(driver, 'ss', ''), false);
+    assert.equal(PR.canPick(driver, 'etek', '2'), true);
+    assert.equal(PR.canPick(driver, 'etek', '1'), false, 'LTL sub-team still applies inside Etek');
+    assert.equal(PR.canPick({ groups: ['etek'], team: '' }, 'etek', '1'), true, 'no sub-team: any LTL');
+});

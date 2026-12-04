@@ -40,6 +40,7 @@ header.top { background: var(--bar); color: #fff; border-bottom: 1px solid var(-
 .brand-mark::after { content: ""; position: absolute; inset: 9px 8px; border: 2.5px solid #020617; border-radius: 3px; border-top-width: 6px; }
 .brand h1 { font-family: var(--f-body); font-size: 17px; font-weight: 800; letter-spacing: -.01em; text-transform: none; line-height: 1.25; color: #fff; }
 .brand small { color: var(--bar-muted); font-size: 11px; }
+.brand .ver { font-family: var(--f-mono); font-size: 11px; font-weight: 700; color: var(--bar-muted); background: var(--bar-2); border: 1px solid var(--bar-line); border-radius: 6px; padding: 1px 6px; vertical-align: middle; }
 header.top .tag { background: rgba(56, 189, 248, .15); border: 1px solid rgba(56, 189, 248, .45); color: #bae6fd; font-family: var(--f-mono); font-size: 11px; font-weight: 800; border-radius: 6px; }
 header.top .tag.sample { background: rgba(245, 158, 11, .15); border-color: rgba(245, 158, 11, .5); color: #fde68a; }
 header.top .tag.synced { background: rgba(52, 211, 153, .15); border-color: rgba(52, 211, 153, .45); color: #a7f3d0; }

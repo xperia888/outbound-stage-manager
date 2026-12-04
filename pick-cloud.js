@@ -5,6 +5,8 @@
 (function (root) {
   'use strict';
 
+  // Version of the Pick Planner + Picker Group Board, shown in both headers; raised with every change
+  const VERSION = '1.2';
   const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
   const TIMEOUT_MS = 30000;
   const WAREHOUSES = {
@@ -177,6 +179,6 @@
       pickers: plan.pickers || [], lists: plan.lists };
   }
 
-  root.PickCloud = { CLOUD_API_URL, WAREHOUSES, warehouse, warehouseName, key, signedIn, userName, call, signIn, signOut, askSignIn,
+  root.PickCloud = { VERSION, CLOUD_API_URL, WAREHOUSES, warehouse, warehouseName, key, signedIn, userName, call, signIn, signOut, askSignIn,
     isOpen, toPlannerOrder, splitStatus, planToFeed, windowStart, dayOf };
 })(typeof window !== 'undefined' ? window : globalThis);

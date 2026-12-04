@@ -102,6 +102,18 @@
     return out;
   }
 
+  /* Groups a picker works in. A driver can work in several: p.groups (array) or p.group ("etek" or "etek,ss"). */
+  function groupsOf(p) {
+    const raw = p && Array.isArray(p.groups) && p.groups.length ? p.groups : String((p && p.group) || '').split(',');
+    const ids = GROUPS.map(g => g.id);
+    return raw.map(x => String(x).trim()).filter((x, i, a) => ids.indexOf(x) !== -1 && a.indexOf(x) === i);
+  }
+  /* Can picker p take a list in group `group` (LTL sub-team `team`)? The sub-team only matters inside Etek. */
+  function canPick(p, group, team) {
+    if (groupsOf(p).indexOf(group) === -1) return false;
+    return group !== 'etek' || !team || !p.team || p.team === team;
+  }
+
   /* Rank of every item across its group (1 = first to pick) */
   function rank(items, opts) {
     const out = {};
@@ -121,6 +133,6 @@
     return map;
   }
 
-  root.PickRules = { GROUPS, TEAM_MARK, DEFAULT_KEYS, words, classify, arrange, rank, nextMap,
+  root.PickRules = { GROUPS, TEAM_MARK, DEFAULT_KEYS, words, groupsOf, canPick, classify, arrange, rank, nextMap,
     FEED_KEY: 'pg.feed', STATUS_KEY: 'pg.status', PACKED_KEY: 'opp.packed', UI_KEY: 'pgb.ui' };
 })(window);

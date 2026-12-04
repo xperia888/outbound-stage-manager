@@ -185,6 +185,8 @@ Sign in with the same code as Order Intake or the staging board (floor or CS cod
 - **Run picking arrangement** saves the pick lists to the **Pick Plan** tab (`Pick Plan CHINO` for CHINO). The board on every device reads that tab every 20 seconds.
 - **Status:** tapping a list on the board sets waiting → picking → picked; **Finish packing** on a planner ticket sets packed with the pallet qty. **Clear statuses** on the board keeps packed lists.
 - **Rules** (pickers, groups, LTL sub-teams, timings) are saved to the same tab, so every PC plans the same way.
+- **Drivers across groups:** tick more than one group for a picker or driver in Rules; they get the most urgent list in any of their groups (the LTL sub-team still applies inside Etek).
+- **Version:** shown next to each page title (`VERSION` in `pick-cloud.js`, raised with each change).
 - **Offline:** without signing in, the planner runs on sample orders or an Order Intake CSV export and the two pages sync only inside one browser.
 - **Not in Order Intake yet:** SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with.
 
