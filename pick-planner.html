@@ -209,6 +209,8 @@ nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
 .prio-grid h3 { margin: 0; font-family: var(--f-display); font-size: 20px; }
 .synced { color: var(--ok); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+.adjust-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; padding-top: 10px; border-top: 1px dashed var(--line); }
+.adjust-form .field { min-width: 170px; } .adjust-form .adjust-btns { display: flex; gap: 6px; } .adjust-form p { flex-basis: 100%; margin: 0; font-size: 12px; }
 .gpick { display: flex; gap: 10px; flex-wrap: wrap; } .gpick label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; cursor: pointer; } .gpick input { width: 16px; height: 16px; }
 </style>
 <link rel="stylesheet" href="pick-theme.css">
@@ -433,6 +435,7 @@ settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
 let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
 let packed = store.get('opp.packed', {}) || {};
 let packing = null; // ticket whose pallet qty is being entered
+let adjusting = null; // order # whose group / picker / priority is being changed by hand
 let planDay = data.day || today;
 let plan = null, selPicker = null, intakeFilter = 'all';
 // ---------- live data (Apps Script backend, shared with Order Intake) ----------
@@ -460,7 +463,8 @@ async function loadLive(quiet) {
   const orders = r.orders.filter(PC.isOpen).map(PC.toPlannerOrder);
   const keepArranged = new Set(saved ? saved.arranged || [] : (data.source === 'live' && data.day === day ? data.arranged || [] : []));
   data = { day, orders, pending: [], source: 'live', fileName: '', arranged: orders.map(o => o.orderNumber).filter(n => keepArranged.has(n)),
-    runs: saved ? saved.runs || [] : (data.source === 'live' && data.day === day ? data.runs || [] : []), released: 0, planUpdatedAt: p.planUpdatedAt || '' };
+    runs: saved ? saved.runs || [] : (data.source === 'live' && data.day === day ? data.runs || [] : []),
+    adjust: saved ? saved.adjust || {} : (data.source === 'live' && data.day === day ? data.adjust || {} : {}), released: 0, planUpdatedAt: p.planUpdatedAt || '' };
   planDay = day;
   const sp = PC.splitStatus(p.status);
   boardStatus = sp.status; packed = sp.packed;
@@ -483,7 +487,7 @@ function goOffline() { live = false; store.set('opp.mode', 'offline'); liveDot()
 async function pushPlan() {
   if (!live) return;
   const f = buildFeed();
-  const r = await PC.call('savePickPlan', [{ day: f.day, lists: f.lists, pickers: f.pickers, arranged: data.arranged || [], runs: data.runs || [] }, PC.userName()]);
+  const r = await PC.call('savePickPlan', [{ day: f.day, lists: f.lists, pickers: f.pickers, arranged: data.arranged || [], runs: data.runs || [], adjust: data.adjust || {} }, PC.userName()]);
   if (!r.ok) toast('Plan not saved to the Sheet: ' + (r.error || 'error')); else data.planUpdatedAt = r.updatedAt;
 }
 let settingsT;
@@ -525,9 +529,11 @@ function prepOrder(o) {
   else if (dd === 1) { needBy = shift1; urgency = 'tomorrow'; }
   else { needBy = shift1 + dd * 24 * 60; urgency = 'later'; }
   const work = settings.minPerOrder + (o.cartons || 0) * settings.secPerCarton / 60 + estPallets(o.cartons) * settings.minPerPallet;
-  const where = PR.classify(Object.assign({}, o, { freight: cls === 'ltl' || cls === 'tl' || cls === 'amz' }), settings.groupKeys);
+  const adj = (data.adjust || {})[o.orderNumber] || {};
+  const where = PR.classify(Object.assign({}, o, { freight: cls === 'ltl' || cls === 'tl' || cls === 'amz' }), settings.groupKeys, adj.group);
   const prev = o.releaseDate && o.releaseDate < planDay ? dayDiff(planDay, o.releaseDate) : 0;
-  return Object.assign({}, o, { rel, cls, needBy, urgency, work, prev }, where);
+  // adjusted by hand: picker set here always sticks (like a CS-assigned picker), Rush / On hold change the priority
+  return Object.assign({}, o, { rel, cls, needBy, urgency, work, prev }, where, { prio: adj.prio || '', adjusted: !!(adj.group || adj.picker || adj.prio), manualPicker: !!adj.picker }, adj.picker ? { picker: adj.picker } : {});
 }
 const groupOf = id => PR.GROUPS.find(g => g.id === id);
 // "Etek ①", or "Etek ① + MFYC + SS" for a driver who works in several groups
@@ -535,6 +541,8 @@ const groupsLabel = p => PR.groupsOf(p).map(id => groupOf(id).name + (id === 'et
 const groupChips = p => { const gs = PR.groupsOf(p); return gs.length ? gs.map(id => `<span class="gchip ${id}">${esc(groupOf(id).name)}${id === 'etek' && p.team ? ' ' + PR.TEAM_MARK[p.team] : ''}</span>`).join(' ') : '<span class="muted">no group</span>'; };
 const laneLabel = (o, t) => {
   if (o.group === 'etek' && o.channel === 'VCDF') return ['cut', 'VCDF cut-in'];
+  if (o.prio === 'rush') return ['cut', 'Rush (by hand)'];
+  if (o.prio === 'hold') return ['prev', 'On hold (by hand)'];
   if (o.prev > 0) return ['prev', `Previous (${plural(o.prev, 'day')})`];
   const l = groupOf(o.group).lanes.find(x => x.id === o.lane);
   if (l.ltl) return ['', `LTL${t && t.team ? ' ' + PR.TEAM_MARK[t.team] : ''}`];
@@ -548,12 +556,12 @@ function makePlan() {
   // roster: configured pickers plus anyone CS assigned who isn't on it yet
   const ps = pickers.filter(p => p.name.trim()).map(p => ({ ...p }));
   const key = s => String(s || '').trim().toLowerCase();
-  if (settings.keepCsPicker) for (const o of orders) if (o.picker && !ps.some(p => key(p.name) === key(o.picker))) ps.push({ id: 'x-' + key(o.picker), name: o.picker.trim(), speed: 1, note: 'From intake', auto: true });
+  for (const o of orders) if ((settings.keepCsPicker || o.manualPicker) && o.picker && !ps.some(p => key(p.name) === key(o.picker))) ps.push({ id: 'x-' + key(o.picker), name: o.picker.trim(), speed: 1, note: 'From intake', auto: true });
 
   // split big orders into parts by cartons so two or more people can pick them in parallel
   const tasks = [];
   for (const o of orders) {
-    const lock = settings.keepCsPicker && o.picker ? ps.find(p => key(p.name) === key(o.picker))?.id : null;
+    const lock = (settings.keepCsPicker || o.manualPicker) && o.picker ? ps.find(p => key(p.name) === key(o.picker))?.id : null;
     let parts = Math.max(1, Math.ceil(o.work / settings.maxTaskMin));
     if (lock) parts = 1;
     parts = Math.min(parts, Math.max(1, Math.floor(o.cartons / 20)), 4);
@@ -566,7 +574,7 @@ function makePlan() {
 
   // priority from the Picker Group Board rules (shared pick-rules.js): cut-ins, previous orders, then the whiteboard lanes
   const items = tasks.map(t => ({ id: t.id, group: t.order.group, lane: t.order.lane, sub: t.order.sub, channel: t.order.channel, prev: t.order.prev,
-    frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons }));
+    frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons, prio: t.order.prio }));
   const ranks = PR.rank(items, {});
   items.forEach((it, i) => { tasks[i].rank = ranks[it.id]; tasks[i].team = it.team; });
   // a driver set to several groups takes the highest-priority list across those groups
@@ -592,8 +600,8 @@ function makePlan() {
     avail[p.id] = t.end; left.delete(t);
   }
   for (const t of left) { t.unplanned = true; }
-  const mmdd = planDay.slice(5).replace('-', '');
-  [...tasks].sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity) || a.id.localeCompare(b.id)).forEach((t, i) => { t.pl = `PL${mmdd}-${String(i + 1).padStart(3, '0')}`; });
+  // pick list # = the order number; a big order split across pickers adds the part: DN123-1, DN123-2
+  for (const t of tasks) t.pl = t.order.orderNumber + (t.parts > 1 ? '-' + t.part : '');
 
   for (const o of orders) {
     const ts = tasks.filter(t => t.order === o);
@@ -639,7 +647,7 @@ function buildFeed() {
   return { day: planDay, updated: Date.now(), source: data.source === 'sample' ? 'Sample orders' : data.source === 'live' ? 'Live orders' : 'Loaded: ' + (data.fileName || 'pasted rows'),
     pickers: plan.pickers.filter(p => PR.groupsOf(p).length).map(p => ({ name: p.name, group: PR.groupsOf(p).join(','), team: p.team || '' })),
     lists: plan.tasks.map(t => ({ id: t.id, pl: t.pl, order: t.order.orderNumber, part: t.part, parts: t.parts, cartons: t.cartons, group: ts(t, 'group'), lane: ts(t, 'lane'), sub: ts(t, 'sub'),
-      channel: ts(t, 'channel'), unmatched: ts(t, 'unmatched'), prev: ts(t, 'prev'), frd: ts(t, 'readyDate') || ts(t, 'shipDate'), carrier: ts(t, 'carrier'),
+      channel: ts(t, 'channel'), unmatched: ts(t, 'unmatched'), prev: ts(t, 'prev'), prio: ts(t, 'prio'), frd: ts(t, 'readyDate') || ts(t, 'shipDate'), carrier: ts(t, 'carrier'),
       rel: (ts(t, 'releaseDate') === planDay ? ts(t, 'relMin') || 0 : 0) + t.part / 100, at: ts(t, 'releaseDate') === planDay && !isNaN(ts(t, 'relMin')) ? fmt12(ts(t, 'relMin')) : '',
       picker: pickerById(t.picker)?.name || '', start: isFinite(t.start) ? fmt12(t.start) : '' })) };
 }
@@ -703,7 +711,7 @@ function renderIntake() {
       </table></div>
     </div>
     <div class="panel">
-      <div class="panel-h"><h2>Arrangement runs</h2></div>
+      <div class="panel-h"><h2>Arrangement runs</h2>${runs.length ? `<div class="right"><button class="btn small" type="button" id="undoRunBtn" ${runs[runs.length - 1].added ? '' : 'disabled title="This run was made before undo was added"'}>Undo run ${runs[runs.length - 1].n}</button></div>` : ''}</div>
       ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>Run ${r.n}</b>: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.</div></li>`).join('')}</ul>`
         : `<p class="muted" style="margin:0">No runs yet. ${plural(os.length, 'order')} are released${data.source === 'sample' ? ": yesterday's leftovers plus the 8:30am-10:00am window" : ''}. Click <b>Run picking arrangement</b> to sequence them by release time and ship deadline and hand out pick tickets.</p>`}
     </div>
@@ -714,14 +722,27 @@ function runArrangement() {
   const os = allOrders();
   const fresh = os.filter(o => o.status2 === 'new');
   if (!fresh.length) return;
+  const before = new Set(data.arranged || []);
   data.arranged = os.map(o => o.orderNumber);
   plan = makePlan();
   const lastRel = Math.max(...os.filter(o => o.releaseDate === planDay).map(o => o.relMin || 0), toMin(settings.shiftStart));
   data.runs = data.runs || [];
-  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), pulled: fresh.length, total: os.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
+  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), added: data.arranged.filter(n => !before.has(n)), pulled: fresh.length, total: os.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
     miss: plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length, carry: plan.orders.filter(o => o.state === 'carry').length });
   saveData(); saveAll(); renderAll(); show('dash');
   toast(`Planned ${os.length} orders as ${plan.tasks.length} pick tickets`);
+  pushPlan();
+}
+// Reverse the last run: its orders go back to "Not planned" and the pick lists of the run before come back
+function undoRun() {
+  const runs = data.runs || [], last = runs[runs.length - 1];
+  if (!last || !last.added) return;
+  if (live && !confirm(`Undo run ${last.n}? Its ${plural(last.added.length, 'order')} go back to Not planned on every device. Picking status already set stays with each order.`)) return;
+  const back = new Set(last.added);
+  data.arranged = (data.arranged || []).filter(n => !back.has(n));
+  runs.pop();
+  saveData(); renderAll();
+  toast(`Run ${last.n} undone: ${plural(back.size, 'order')} back to Not planned`);
   pushPlan();
 }
 function vcdfArrives() {
@@ -838,15 +859,39 @@ function renderTickets() {
     <div class="seq">${i + 1}<small>${fmt12(t.start)}</small></div>
     <div class="main tk-fields">
       <div><span>Picklist #</span><b class="mono">${t.pl}</b></div>
-      <div><span>Order #</span><b class="mono">${esc(o.orderNumber)}</b>${t.parts > 1 ? `<small>Part ${t.part} of ${t.parts}</small>` : ''}</div>
+      <div><span>Group · lane</span><b>${esc(groupOf(o.group).name)}</b> <small>${esc(laneLabel(o, t)[1])}${t.parts > 1 ? ` · part ${t.part} of ${t.parts}` : ''}${o.adjusted ? ' · <span class="pill warn">Adjusted</span>' : ''}</small></div>
       <div><span>Cartons</span><b class="big">${t.cartons}</b></div>
       <div><span>Pallets</span>${dn ? `<b class="big">${packed[t.id]}</b>` : '<small class="muted">after packing</small>'}</div>
     </div>
     <div class="side">${editing
       ? `<form class="pack-form" data-pack="${esc(t.id)}"><label for="pq-${esc(t.id)}">Pallet qty</label><input type="number" id="pq-${esc(t.id)}" min="0" max="99" step="1" inputmode="numeric" required value="${dn ? packed[t.id] : ''}"><button class="btn primary small" type="submit">Save</button><button class="btn small" type="button" data-cancelpack="1">Cancel</button></form>`
       : dn ? `<span class="pill ok">Packed · ${plural(packed[t.id], 'pallet')}</span><button class="btn small" type="button" data-startpack="${esc(t.id)}">Edit</button>`
-      : `${boardSt(t) === 'picking' ? '<span class="pill info">Picking</span>' : boardSt(t) === 'picked' ? '<span class="pill ok">Picked</span>' : ''}<button class="btn primary" type="button" data-startpack="${esc(t.id)}">Finish packing</button>`}</div>
+      : `${boardSt(t) === 'picking' ? '<span class="pill info">Picking</span>' : boardSt(t) === 'picked' ? '<span class="pill ok">Picked</span>' : ''}<button class="btn small" type="button" data-adjust="${esc(o.orderNumber)}">Adjust</button><button class="btn primary" type="button" data-startpack="${esc(t.id)}">Finish packing</button>`}</div>
+    ${adjusting === o.orderNumber && !dn ? adjustForm(o) : ''}
   </div>`; }).join('') : '<div class="panel muted">No tickets for this person.</div>'}`;
+}
+
+// Adjust after the arrangement: another group, a set picker, Rush (top of the group) or On hold (end of the group)
+function adjustForm(o) {
+  const a = (data.adjust || {})[o.orderNumber] || {};
+  const id = 'adj-' + o.orderNumber.replace(/[^A-Za-z0-9_-]/g, '_');
+  const names = [...new Set(pickers.map(p => p.name.trim()).filter(Boolean).concat(a.picker ? [a.picker] : []))];
+  return `<form class="adjust-form" data-adjustform="${esc(o.orderNumber)}">
+    <div class="field"><label for="${id}-g">Group</label><select id="${id}-g" name="group"><option value="">Auto (${esc(groupOf(PR.classify(o, settings.groupKeys).group).name)})</option>${PR.GROUPS.map(g => `<option value="${g.id}" ${a.group === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></div>
+    <div class="field"><label for="${id}-p">Picker</label><select id="${id}-p" name="picker"><option value="">Auto (planner decides)</option>${names.map(n => `<option ${a.picker === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+    <div class="field"><label for="${id}-r">Priority</label><select id="${id}-r" name="prio"><option value="">Normal (board rules)</option><option value="rush" ${a.prio === 'rush' ? 'selected' : ''}>Rush: top of the group</option><option value="hold" ${a.prio === 'hold' ? 'selected' : ''}>On hold: end of the group</option></select></div>
+    <div class="adjust-btns"><button class="btn primary small" type="submit">Save</button>${a.group || a.picker || a.prio ? '<button class="btn small" type="button" data-adjustreset="1">Back to auto</button>' : ''}<button class="btn small" type="button" data-adjustcancel="1">Cancel</button></div>
+    <p class="muted">Applies to the whole order (all parts) and stays when the plan is run again.</p></form>`;
+}
+function saveAdjust(num, a) {
+  data.adjust = data.adjust || {};
+  if (a && (a.group || a.picker || a.prio)) data.adjust[num] = a; else delete data.adjust[num];
+  adjusting = null;
+  saveData(); renderAll();
+  const t = plan.tasks.find(x => x.order.orderNumber === num);
+  if (t && t.picker && t.picker !== selPicker) toast(`${num} now goes to ${pickerById(t.picker)?.name || 'another picker'}`);
+  else toast(a ? `${num} adjusted` : `${num} back to automatic`);
+  if ((data.arranged || []).includes(num)) pushPlan();
 }
 
 function renderRules() {
@@ -978,10 +1023,14 @@ document.addEventListener('click', e => {
   if (tk) { selPicker = tk.dataset.picker; renderTickets(); show('tickets'); const el = document.getElementById('tk-' + tk.dataset.ticket); if (el) { el.scrollIntoView({ block: 'start' }); window.scrollBy(0, -120); } return; }
   const st = e.target.closest('[data-startpack]'); if (st) { packing = st.dataset.startpack; renderTickets(); const inp = document.getElementById('pq-' + packing); if (inp) inp.focus(); return; }
   if (e.target.closest('[data-cancelpack]')) { packing = null; renderTickets(); return; }
+  const adj = e.target.closest('[data-adjust]'); if (adj) { adjusting = adjusting === adj.dataset.adjust ? null : adj.dataset.adjust; packing = null; renderTickets(); return; }
+  if (e.target.closest('[data-adjustcancel]')) { adjusting = null; renderTickets(); return; }
+  const ar = e.target.closest('[data-adjustreset]'); if (ar) { saveAdjust(ar.closest('form').dataset.adjustform, null); return; }
   const sp = e.target.closest('[data-sel]'); if (sp) { selPicker = sp.dataset.sel; renderTickets(); return; }
   const f = e.target.closest('[data-filter]'); if (f) { intakeFilter = f.dataset.filter; renderIntake(); return; }
   const id = e.target.closest('button')?.id;
   if (id === 'runBtn') return runArrangement();
+  if (id === 'undoRunBtn') return undoRun();
   if (id === 'liveBtn') return live ? loadLive(false).then(ok => ok && toast('Orders refreshed')) : goLive();
   if (id === 'goLiveBtn') return goLive();
   if (id === 'receiveBtn') return releaseNextWindow();
@@ -1014,6 +1063,8 @@ document.addEventListener('change', e => {
   }
 });
 document.addEventListener('submit', e => {
+  const af = e.target.closest('[data-adjustform]');
+  if (af) { e.preventDefault(); saveAdjust(af.dataset.adjustform, { group: af.group.value, picker: af.picker.value, prio: af.prio.value }); return; }
   const f = e.target.closest('[data-pack]'); if (!f) return;
   e.preventDefault();
   const v = parseInt(f.querySelector('input').value, 10);

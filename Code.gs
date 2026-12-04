@@ -2060,6 +2060,20 @@ const PICK_DOCS_ = ['plan', 'status', 'settings'];
 const PICK_STATUSES_ = ['waiting', 'picking', 'picked', 'packed'];
 const PICK_MAX_LISTS_ = 3000;
 const PICK_TEXT_MAX_ = 120;
+const PICK_PRIOS_ = ['', 'rush', 'hold'];
+
+/** Changes made by hand after the arrangement, per order #: { group, picker, prio } */
+function cleanPickAdjust_(adjust) {
+  const out = {};
+  if (!adjust || typeof adjust !== 'object' || Array.isArray(adjust)) return out;
+  Object.keys(adjust).slice(0, 5000).forEach(k => {
+    const a = adjust[k] || {};
+    const key = pickText_(k).trim();
+    const e = { group: pickText_(a.group), picker: pickText_(a.picker), prio: PICK_PRIOS_.indexOf(String(a.prio || '')) === -1 ? '' : String(a.prio || '') };
+    if (key && (e.group || e.picker || e.prio)) out[key] = e;
+  });
+  return out;
+}
 
 function getPickSheet_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -2131,11 +2145,13 @@ function savePickPlan_(plan, by) {
     lists: p.lists.map(l => ({
       id: pickText_(l.id), pl: pickText_(l.pl), order: pickText_(l.order), part: pickNum_(l.part), parts: pickNum_(l.parts), cartons: pickNum_(l.cartons),
       group: pickText_(l.group), lane: pickText_(l.lane), sub: l.sub == null ? null : pickNum_(l.sub), channel: pickText_(l.channel), unmatched: Boolean(l.unmatched),
-      prev: pickNum_(l.prev), frd: pickText_(l.frd), carrier: pickText_(l.carrier), rel: pickNum_(l.rel), at: pickText_(l.at), picker: pickText_(l.picker), start: pickText_(l.start)
+      prev: pickNum_(l.prev), frd: pickText_(l.frd), carrier: pickText_(l.carrier), rel: pickNum_(l.rel), at: pickText_(l.at), picker: pickText_(l.picker), start: pickText_(l.start),
+      prio: PICK_PRIOS_.indexOf(String(l.prio || '')) === -1 ? '' : String(l.prio)
     })).filter(l => l.id),
     pickers: (Array.isArray(p.pickers) ? p.pickers : []).slice(0, 200).map(x => ({ name: pickText_(x.name), group: pickText_(x.group), team: pickText_(x.team) })),
     arranged: (Array.isArray(p.arranged) ? p.arranged : []).slice(0, 10000).map(pickText_),
-    runs: (Array.isArray(p.runs) ? p.runs : []).slice(-50)
+    runs: (Array.isArray(p.runs) ? p.runs : []).slice(-50),
+    adjust: cleanPickAdjust_(p.adjust)
   };
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };

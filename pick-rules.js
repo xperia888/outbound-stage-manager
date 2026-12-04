@@ -32,12 +32,13 @@
   ];
 
   /* o: { customer, orderType, refType, reference, notes, freight (LTL / truckload / Amazon) } → where it is picked */
-  function classify(o, keys) {
+  function classify(o, keys, forceGroup) {
     keys = Object.assign({}, DEFAULT_KEYS, keys || {});
     const cust = String(o.customer || '').toLowerCase();
     const text = [o.orderType, o.refType, o.reference, o.notes, o.customer].join(' ').toLowerCase();
     const ch = CHANNELS.find(c => c.re.test(text));
-    let group = (GROUPS.find(g => words(keys[g.id]).some(k => hit(cust, k))) || {}).id;
+    // forceGroup: moved to another group by hand after the arrangement
+    let group = GROUPS.some(g => g.id === forceGroup) ? forceGroup : (GROUPS.find(g => words(keys[g.id]).some(k => hit(cust, k))) || {}).id;
     let unmatched = false;
     if (!group) { group = ch ? ch.group : 'etek'; unmatched = !ch; }
     const other = String(o.orderType || '').replace(/^.*?[-–:]\s*/, '') || o.customer || 'Other';
@@ -74,14 +75,22 @@
     return out;
   }
 
-  /* items of one group: { id, group, lane, sub, channel, prev (days old), frd, carrier, skus, rel, cartons, item }
-     → lanes in priority order: VCDF cut-in (Etek), previous orders, then the whiteboard lanes. Sets item.team for LTL. */
+  /* items of one group: { id, group, lane, sub, channel, prev (days old), frd, carrier, skus, rel, cartons, item, prio }
+     → lanes in priority order: Rush (set by hand), VCDF cut-in (Etek), previous orders, the whiteboard lanes, then On hold (set by hand).
+     Sets item.team for LTL. */
   function arrange(g, items, opts) {
     opts = opts || {};
     const on = !!opts.groupItems;
     const laneIdx = id => g.lanes.findIndex(l => l.id === id);
-    const isCut = o => g.id === 'etek' && o.channel === 'VCDF';
+    const manual = o => o.prio === 'rush' || o.prio === 'hold';
+    const isCut = o => g.id === 'etek' && o.channel === 'VCDF' && !manual(o);
+    const byManual = (a, b) => (b.prev || 0) - (a.prev || 0) || (a.rel || 0) - (b.rel || 0) || a.id.localeCompare(b.id);
     const out = [];
+    out.push({ id: 'rush', n: 'R', t: 'Rush', rule: 'Moved to the top by hand in the Pick Planner', prev: true, manual: true,
+      items: cluster(items.filter(o => o.prio === 'rush').sort(byManual), () => 0, on) });
+    items = items.filter(o => o.prio !== 'rush');
+    const held = items.filter(o => o.prio === 'hold');
+    items = items.filter(o => o.prio !== 'hold');
     if (g.id === 'etek') out.push({ id: 'cut', n: '!', t: 'VCDF cut-in', rule: 'Every VCDF order ships right away: ahead of everything, oldest first', cut: true,
       items: cluster(items.filter(isCut).sort((a, b) => (b.prev || 0) - (a.prev || 0) || (a.rel || 0) - (b.rel || 0) || a.id.localeCompare(b.id)), o => o.prev, on) });
     out.push({ id: 'prev', n: 'P', t: 'Previous orders', rule: 'Carried over from earlier days, oldest first', prev: true,
@@ -98,7 +107,9 @@
       else li = cluster(li.sort(byRel), () => 0, on);
       out.push(Object.assign({}, lane, { items: li }));
     }
+    out.push({ id: 'hold', n: 'H', t: 'On hold', rule: 'Moved to the end by hand in the Pick Planner', prev: true, manual: true, items: cluster(held.sort(byManual), () => 0, on) });
     items.forEach(o => { if (!(o.lane === 'ltl' && !(o.prev > 0) && !isCut(o))) o.team = ''; });
+    out[0].items.concat(held).forEach(o => { o.team = ''; });
     return out;
   }
 
