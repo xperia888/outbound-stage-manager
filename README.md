@@ -23,6 +23,9 @@ Outbound pallet management app: ONUS-ONT Outbound Pallet Staging Manager (v2). A
 | `dashboard.html` | Big-screen TV dashboard (read-only, auto-refresh) |
 | `intake.html` | Order Intake portal for customer service: new orders, WMS import, API connector |
 | `tests/e2e/` | Browser click-through tests (`npm test`) and `dashboard_check.py` |
+| `pick-planner.html` | Pick Planner: turns released Order Intake orders into pick lists per picker group |
+| `pick-board.html` | Picker Group Board: each group's pick lists in whiteboard priority order, tap to mark picking / picked |
+| `pick-rules.js`, `pick-cloud.js`, `pick-theme.css` | Shared by the two pick pages: priority rules, backend connection, theme |
 
 ## One board on every link
 
@@ -167,6 +170,26 @@ Customer service releases orders to the warehouse here: https://xperia888.github
 
 **Setup:** update `Code.gs` in Apps Script, add the properties you need, then use **Deploy → Manage deployments → Edit → New version**. The `Orders` tab is created on the first save.
 
+## Pick Planner and Picker Group Board
+
+- **Pick Planner:** https://xperia888.github.io/outbound-stage-manager/pick-planner.html
+- **Picker Group Board:** https://xperia888.github.io/outbound-stage-manager/pick-board.html
+
+Sign in with the same code as Order Intake or the staging board (floor or CS code); the code picks the warehouse. A PC already signed in to Order Intake is signed in here too.
+
+- **Orders:** the planner reads released orders from Order Intake (`listOrders`, last 14 days) and refreshes every minute. Cancelled orders and orders with pallets on the floor or shipped are left out.
+- **Picker groups and priorities** (`pick-rules.js`, used by both pages): orders go to Etek, MFYC or SS by the Customer field (words set in Rules) and to a lane by the channel word in Order type, Reference or Notes.
+  - Every group: previous-day lists first, oldest first.
+  - Etek: every VCDF order cuts in ahead of everything; then LTL by FRD date (Order ready date, else Ship date), carrier, SKU count, split across sub-teams ① and ② by cartons; then Drop: TikTok, all others.
+  - MFYC: Pena, SS scan, all others. SS: VC / B2C / THD, AVC, Repack, all others, Vira last.
+- **Run picking arrangement** saves the pick lists to the **Pick Plan** tab (`Pick Plan CHINO` for CHINO). The board on every device reads that tab every 20 seconds.
+- **Status:** tapping a list on the board sets waiting → picking → picked; **Finish packing** on a planner ticket sets packed with the pallet qty. **Clear statuses** on the board keeps packed lists.
+- **Rules** (pickers, groups, LTL sub-teams, timings) are saved to the same tab, so every PC plans the same way.
+- **Offline:** without signing in, the planner runs on sample orders or an Order Intake CSV export and the two pages sync only inside one browser.
+- **Not in Order Intake yet:** SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with.
+
+After updating `Code.gs`, deploy a new version (**Deploy → Manage deployments → Edit → New version**); the `Pick Plan` tab is created on first use.
+
 ## Adding a shipment
 
 No SLP barcodes are needed. A shipment is an order number plus a number of pallets.
@@ -274,4 +297,5 @@ Browser click-through tests (two devices per warehouse, real `Code.gs` against a
 ```bash
 cd tests/e2e && npm install && npm test     # needs Python 3 + Playwright and Google Chrome
 python3 tests/e2e/intake_check.py           # Order Intake portal (also needs openpyxl)
+node tests/e2e/pick_check.cjs               # Pick Planner + Picker Group Board (needs the playwright npm package)
 ```

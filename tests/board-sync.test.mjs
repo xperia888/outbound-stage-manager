@@ -1661,3 +1661,178 @@ test('shipDock: ships only the pallets seen at that dock, like the staging page;
     // Again: nothing left of what was seen
     assert.match(api('shipDock', ['D7', { palletIds: ['p1', 'p2'] }]).error, /shipped already/);
 });
+
+// =====================================================================================
+// Pick Planner + Picker Group Board: plan, pick status and settings in the "Pick Plan" tab
+// =====================================================================================
+function pickGs() {
+    const props = { CS_CODE: 'cs-1', WMS_API_KEY: 'wms-key-1' };
+    const gs = loadCodeGs({ extraProps: props });
+    const call = (fn, args, key = 'cs-1') => JSON.parse(JSON.stringify(gs.ctx.api({ fn, key, args })));
+    return { ...gs, call };
+}
+const pickList = (id, extra = {}) => ({ id, pl: 'PL-' + id, order: id.split('#')[0], part: 1, parts: 1, cartons: 5, group: 'etek', lane: 'drop', sub: 1, channel: 'TikTok', prev: 0, rel: 600, ...extra });
+
+test('Pick plan: floor and CS codes may use it, the WMS key may not', () => {
+    const { call } = pickGs();
+    assert.equal(call('loadPickPlan', [], 'secret-1').ok, true, 'floor code');
+    assert.equal(call('loadPickPlan', []).ok, true, 'CS code');
+    for (const fn of ['loadPickPlan', 'savePickPlan', 'setPickStatus', 'clearPickStatus', 'savePickSettings']) {
+        assert.equal(call(fn, [], 'wms-key-1').ok, false, fn + ' is not for the WMS key');
+    }
+    const empty = call('loadPickPlan', []);
+    assert.deepEqual([empty.plan, empty.status, empty.settings], [null, {}, null]);
+});
+
+test('Pick plan: saved plan is cleaned, validated and read back', () => {
+    const { call, sheets } = pickGs();
+    assert.match(call('savePickPlan', [{ day: '2026-12-04' }, 'Lee']).error, /no pick lists/);
+    assert.match(call('savePickPlan', [{ day: 'today', lists: [] }, 'Lee']).error, /YYYY-MM-DD/);
+    const r = call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('DN1', { evil: 'x', picker: 'Jose' }), pickList('DN2#1'), { pl: 'no id' }],
+        pickers: [{ name: 'Jose', group: 'etek', team: '1', speed: 9 }], arranged: ['DN1', 'DN2'], runs: [{ n: 1 }] }, 'Lee']);
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.lists, 2, 'a list without id is dropped');
+    const back = call('loadPickPlan', []);
+    assert.equal(back.plan.day, '2026-12-04');
+    assert.equal(back.plan.savedBy, 'Lee');
+    assert.deepEqual(back.plan.lists.map(l => l.id), ['DN1', 'DN2#1']);
+    assert.equal('evil' in back.plan.lists[0], false, 'unknown fields are not stored');
+    assert.equal(back.plan.lists[0].picker, 'Jose');
+    assert.deepEqual(back.plan.pickers, [{ name: 'Jose', group: 'etek', team: '1' }]);
+    assert.deepEqual(back.plan.arranged, ['DN1', 'DN2']);
+    assert.ok(back.planUpdatedAt);
+    assert.deepEqual(sheets.get('Pick Plan').rows[0], ['Key', 'Part', 'Updated', 'Data']);
+});
+
+test('Pick plan: a big plan is split into chunks and a smaller one removes the extra rows', () => {
+    const { call, sheets } = pickGs();
+    const lists = Array.from({ length: 900 }, (_, i) => pickList('DN' + i, { channel: 'x'.repeat(100) }));
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists }, 'Lee']).ok, true);
+    call('setPickStatus', ['DN1', 'picking', 'Ana']);
+    const rows = () => sheets.get('Pick Plan').rows.slice(1).filter(r => r && r[0]);
+    const planRows = rows().filter(r => r[0] === 'plan');
+    assert.ok(planRows.length > 1, 'split into ' + planRows.length + ' chunks');
+    assert.equal(call('loadPickPlan', []).plan.lists.length, 900);
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('DN1')] }, 'Lee']).ok, true);
+    assert.equal(rows().filter(r => r[0] === 'plan').length, 1);
+    assert.equal(sheets.get('Pick Plan').rows.length, 3, 'header + plan + status, no leftover rows');
+    const back = call('loadPickPlan', []);
+    assert.equal(back.plan.lists.length, 1);
+    assert.equal(back.status.DN1.s, 'picking', 'status kept when the plan is saved again');
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists: Array.from({ length: 3001 }, (_, i) => pickList('X' + i)) }, 'Lee']).ok, false, 'too many lists');
+});
+
+test('Pick status: picking / picked / packed, waiting removes, clear keeps packed', () => {
+    const { call } = pickGs();
+    assert.match(call('setPickStatus', ['', 'picking', 'Ana']).error, /missing/);
+    assert.match(call('setPickStatus', ['DN1', 'lost', 'Ana']).error, /Status must be/);
+    assert.match(call('setPickStatus', ['DN1', 'packed', 'Ana', 1.5]).error, /whole number/);
+    assert.match(call('setPickStatus', ['DN1', 'packed', 'Ana', -1]).error, /whole number/);
+    assert.equal(call('setPickStatus', ['DN1', 'picking', 'Ana']).status.DN1.s, 'picking');
+    assert.equal(call('setPickStatus', ['DN2', 'picked', 'Ana']).ok, true);
+    const p = call('setPickStatus', ['DN3', 'PACKED', 'Lee', 2]);
+    assert.deepEqual([p.status.DN3.s, p.status.DN3.pallets, p.status.DN3.by], ['packed', 2, 'Lee']);
+    assert.equal('DN1' in call('setPickStatus', ['DN1', 'waiting', 'Ana']).status, false);
+    const c = call('clearPickStatus', [true]);
+    assert.deepEqual(Object.keys(c.status), ['DN3']);
+    assert.deepEqual(call('loadPickPlan', [], 'secret-1').status, c.status, 'the floor code sees the same map');
+    assert.deepEqual(call('clearPickStatus', [false]).status, {});
+});
+
+test('Pick settings: shared between PCs, must be an object', () => {
+    const { call } = pickGs();
+    assert.equal(call('savePickSettings', [['x'], 'Lee']).ok, false);
+    assert.equal(call('savePickSettings', [{ big: 'x'.repeat(100001) }, 'Lee']).ok, false);
+    assert.equal(call('savePickSettings', [{ settings: { groupKeys: { mfyc: 'mfyc, pena co' } }, pickers: [{ name: 'Ana', group: 'mfyc' }] }, 'Lee']).ok, true);
+    const s = call('loadPickPlan', [], 'secret-1').settings;
+    assert.equal(s.settings.groupKeys.mfyc, 'mfyc, pena co');
+    assert.equal(s.pickers[0].name, 'Ana');
+    assert.equal(s.savedBy, 'Lee');
+});
+
+test('Pick plan: each warehouse has its own tab', () => {
+    const gs = loadCodeGs({ chinoCode: 'chino-1' });
+    const api = (fn, args, key, warehouse) => JSON.parse(JSON.stringify(gs.ctx.api({ fn, key, args, warehouse })));
+    api('setPickStatus', ['DN1', 'picking', 'Ana'], 'secret-1');
+    assert.equal(api('loadPickPlan', [], 'secret-1', 'CHINO').ok, false, 'the ONT code does not open CHINO');
+    assert.deepEqual(api('loadPickPlan', [], 'chino-1', 'CHINO').status, {});
+    assert.equal(api('loadPickPlan', [], 'secret-1').status.DN1.s, 'picking');
+    assert.ok(gs.sheets.get('Pick Plan CHINO'));
+});
+
+// ---------- shared browser modules: pick-rules.js and pick-cloud.js ----------
+function loadPickModules(storage = {}) {
+    const win = {
+        localStorage: { getItem: k => (k in storage ? storage[k] : null), setItem: (k, v) => { storage[k] = String(v); }, removeItem: k => { delete storage[k]; } },
+        location: { search: '' }
+    };
+    const ctx = vm.createContext({ window: win, globalThis: win, URLSearchParams, Date, JSON, Object, Array, String, Number, RegExp, Set, Map, Math, isNaN, setTimeout, clearTimeout });
+    for (const f of ['../pick-rules.js', '../pick-cloud.js']) vm.runInContext(readFileSync(new URL(f, import.meta.url), 'utf8'), ctx);
+    return { PR: win.PickRules, PC: win.PickCloud, storage, win };
+}
+
+test('pick-rules: customer → group, channel word → lane', () => {
+    const { PR } = loadPickModules();
+    const c = o => { const r = PR.classify(o); return [r.group, r.lane, r.sub ?? null, r.channel]; };   // plain array built here
+    assert.deepEqual(c({ customer: 'Etekcity', orderType: 'Drop Ship - VCDF' }), ['etek', 'drop', 0, 'VCDF']);
+    assert.deepEqual(c({ customer: 'Etekcity', orderType: 'LTL', freight: true }), ['etek', 'ltl', null, 'LTL']);
+    assert.deepEqual(c({ customer: 'Etekcity', orderType: 'Drop Ship - TikTok' }), ['etek', 'drop', 1, 'TikTok']);
+    assert.deepEqual(c({ customer: 'MFYC', orderType: 'Drop - Pena' }), ['mfyc', 'pena', null, 'Pena']);
+    assert.deepEqual(c({ customer: 'MFYC', notes: 'ss scan' }).slice(0, 2), ['mfyc', 'ssscan']);
+    assert.deepEqual(c({ customer: 'SS', orderType: 'SUB - AVC' }).slice(0, 2), ['ss', 'avc'], 'AVC is not read as VC');
+    assert.deepEqual(c({ customer: 'SS', orderType: 'SUB - THD' }).slice(0, 2), ['ss', 'vc']);
+    assert.deepEqual(c({ customer: 'SS', orderType: 'SUB - Vira' }).slice(0, 2), ['ss', 'vira']);
+    assert.equal(PR.classify({ customer: 'Mystery Co' }).unmatched, true);
+    assert.equal(PR.classify({ customer: 'Pena Co' }, { mfyc: 'pena co' }).group, 'mfyc', 'words set in Rules');
+});
+
+test('pick-rules: VCDF cuts in, previous-day lists next, LTL split across sub-teams, Vira last', () => {
+    const { PR } = loadPickModules();
+    const etek = PR.GROUPS.find(g => g.id === 'etek'), ss = PR.GROUPS.find(g => g.id === 'ss');
+    const items = [
+        { id: 'tik', group: 'etek', lane: 'drop', sub: 1, channel: 'TikTok', rel: 500 },
+        { id: 'ltlA', group: 'etek', lane: 'ltl', channel: 'LTL', frd: '2026-12-05', carrier: 'Saia', rel: 510, cartons: 100 },
+        { id: 'ltlB', group: 'etek', lane: 'ltl', channel: 'LTL', frd: '2026-12-04', carrier: 'Saia', rel: 520, cartons: 30 },
+        { id: 'ltlC', group: 'etek', lane: 'ltl', channel: 'LTL', frd: '2026-12-04', carrier: 'ABF', rel: 530, cartons: 30 },
+        { id: 'old', group: 'etek', lane: 'drop', sub: 2, channel: 'Wayfair', prev: 1, rel: 0 },
+        { id: 'vcdf', group: 'etek', lane: 'drop', sub: 0, channel: 'VCDF', rel: 900 }
+    ];
+    const plain = v => JSON.parse(JSON.stringify(v));
+    const lanes = PR.arrange(etek, items, {});
+    assert.deepEqual(plain(lanes.map(l => l.id)), ['cut', 'prev', 'ltl', 'drop']);
+    assert.deepEqual(plain(lanes.flatMap(l => l.items).map(o => o.id)), ['vcdf', 'old', 'ltlC', 'ltlB', 'ltlA', 'tik'], 'FRD then carrier');
+    assert.deepEqual(['ltlC', 'ltlB', 'ltlA'].map(id => items.find(o => o.id === id).team), ['1', '2', '1'], 'dealt to the sub-team with fewer cartons');
+    const next = PR.nextMap(etek, lanes, () => 'waiting');
+    assert.deepEqual(plain(next), { vcdf: '1', old: '2' }, 'one NEXT per sub-team');
+    const ssLanes = PR.arrange(ss, [{ id: 'v', group: 'ss', lane: 'vira' }, { id: 'a', group: 'ss', lane: 'avc' }, { id: 'b', group: 'ss', lane: 'vc' }], {});
+    assert.deepEqual(plain(ssLanes.flatMap(l => l.items).map(o => o.id)), ['b', 'a', 'v']);
+    assert.deepEqual(PR.rank(items, {}).vcdf, 1);
+});
+
+test('pick-cloud: Order Intake order → planner row; cancelled and staged orders are left out', () => {
+    const { PC } = loadPickModules();
+    const rel = new Date(2026, 11, 4, 10, 20);
+    const o = PC.toPlannerOrder({ orderNumber: ' DN1 ', customer: 'SS', releasedAt: rel.toISOString(), releaseWindow: '10:00am-12:00pm', cartons: '1,200', readyDate: '2026-12-05', shipDate: '2026-12-06T08:00:00.000Z', orderType: 'SUB - AVC' });
+    assert.deepEqual([o.orderNumber, o.releaseDate, o.relMin, o.cartons, o.readyDate], ['DN1', '2026-12-04', 600, 1200, '2026-12-05'], 'window start wins');
+    assert.equal(PC.toPlannerOrder({ orderNumber: 'X', releasedAt: rel.toISOString() }).relMin, 620, 'no window: release time');
+    assert.equal(PC.windowStart('Other: 5:10 PM'), 17 * 60 + 10);
+    assert.equal(PC.isOpen({ orderNumber: 'A', status: 'Released' }), true);
+    assert.equal(PC.isOpen({ orderNumber: 'A', status: 'Cancelled' }), false);
+    assert.equal(PC.isOpen({ orderNumber: 'A', palletsOnFloor: 2 }), false);
+    assert.equal(PC.isOpen({ orderNumber: 'A', palletsShipped: 1 }), false);
+    assert.equal(PC.isOpen({ orderNumber: '' }), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(PC.splitStatus({ a: { s: 'picking' }, b: { s: 'packed', pallets: 3 }, c: { s: 'picked' } }))),
+        { status: { a: 'picking', c: 'picked' }, packed: { b: 3 } });
+    assert.equal(PC.planToFeed(null), null);
+    assert.equal(PC.planToFeed({ day: '2026-12-04', lists: [], savedBy: 'Lee' }, '').source, 'Live, planned by Lee');
+});
+
+test('pick-cloud: uses the Order Intake / staging board code and warehouse', () => {
+    const { PC } = loadPickModules({ outbound_intake_warehouse: 'CHINO', outbound_access_code_v2_chino: 'floor-c', outbound_intake_user: 'Ana' });
+    assert.equal(PC.warehouse(), 'CHINO');
+    assert.equal(PC.key(), 'floor-c', 'falls back to the staging board code');
+    assert.equal(PC.userName(), 'Ana');
+    const t = loadPickModules({ outbound_intake_warehouse: 'TEST' }).PC;
+    assert.equal(t.key(), 'test-mode');
+    assert.equal(loadPickModules().PC.signedIn(), false);
+});

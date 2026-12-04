@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Outbound Pick Planner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&display=swap">
+<style>
+/* Layout: dispatcher's console. Sticky header + tabs, one working view at a time. Safety-yellow marks what the planner decided. */
+:root {
+  --bg: #EEF1F4; --surface: #FFFFFF; --sunk: #E3E8ED; --ink: #15202B; --muted: #5A6774; --line: #D4DBE2;
+  --accent: #F2B705; --accent-ink: #6E5100; --accent-soft: #FFF4CC;
+  --ok: #23845A; --ok-soft: #DDF2E7; --warn: #B86E00; --warn-soft: #FCEBD0; --bad: #C2372C; --bad-soft: #FBE1DE; --info: #2F6FB3; --info-soft: #DDEAF8;
+  --t-ltl: #2F6FB3; --t-parcel: #8456C2; --t-amz: #CF6F22; --t-tl: #2C9483; --t-other: #6B7785;
+  --g-etek: #2F6FB3; --g-mfyc: #8456C2; --g-ss: #2C9483;
+  --band: rgba(47, 111, 179, .07);
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-display: "Barlow Condensed", "Arial Narrow", "IBM Plex Sans", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --r: 8px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0E141A; --surface: #17202A; --sunk: #111920; --ink: #E5EAF0; --muted: #98A6B3; --line: #2A3743;
+  --accent: #F5C022; --accent-ink: #F5C022; --accent-soft: #3A3010;
+  --ok: #47C08A; --ok-soft: #143628; --warn: #F0A23A; --warn-soft: #3A2A12; --bad: #F06A5E; --bad-soft: #3D1A17; --info: #6AA6E8; --info-soft: #16283C;
+  --t-ltl: #5B9BE0; --t-parcel: #A983E6; --t-amz: #EB9350; --t-tl: #45BFAA; --t-other: #8A96A3; --band: rgba(106, 166, 232, .08); --g-etek: #3F7FC6; --g-mfyc: #8E63D0; --g-ss: #2E9C89;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0E141A; --surface: #17202A; --sunk: #111920; --ink: #E5EAF0; --muted: #98A6B3; --line: #2A3743;
+  --accent: #F5C022; --accent-ink: #F5C022; --accent-soft: #3A3010;
+  --ok: #47C08A; --ok-soft: #143628; --warn: #F0A23A; --warn-soft: #3A2A12; --bad: #F06A5E; --bad-soft: #3D1A17; --info: #6AA6E8; --info-soft: #16283C;
+  --t-ltl: #5B9BE0; --t-parcel: #A983E6; --t-amz: #EB9350; --t-tl: #45BFAA; --t-other: #8A96A3; --band: rgba(106, 166, 232, .08); --g-etek: #3F7FC6; --g-mfyc: #8E63D0; --g-ss: #2E9C89;
+  color-scheme: dark; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 14px; line-height: 1.5; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 30; background: var(--surface); }
+.wrap { max-width: 1320px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.mono { font-family: var(--f-mono); }
+h1, h2 { text-wrap: balance; margin: 0; }
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); }
+.top-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding-block: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark { width: 30px; height: 30px; border-radius: 6px; background: repeating-linear-gradient(135deg, var(--accent) 0 6px, var(--ink) 6px 12px); flex: none; }
+.brand h1 { font-family: var(--f-display); font-size: 24px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; line-height: 1.1; }
+.brand small { display: block; font-family: var(--f-body); color: var(--muted); font-size: 12px; font-weight: 400; text-transform: none; }
+.top-meta { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.tag.sample { background: var(--accent-soft); color: var(--accent-ink); }
+.tag input { border: 0; background: transparent; font-family: var(--f-mono); font-size: 12px; color: var(--ink); padding: 0; }
+nav.tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+nav.tabs button { border: 0; background: none; padding: 10px 14px; cursor: pointer; color: var(--muted); font-weight: 500; border-bottom: 3px solid transparent; white-space: nowrap; }
+nav.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 700; }
+nav.tabs button:hover { color: var(--ink); }
+.badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.badge.info { background: var(--info); }
+
+main { padding-block: 20px 60px; }
+section.view { display: grid; gap: 20px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; min-width: 0; }
+.panel-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.panel-h h2 { font-family: var(--f-display); font-size: 20px; font-weight: 700; letter-spacing: .02em; }
+.panel-h .hint { color: var(--muted); font-size: 12px; }
+.panel-h .right { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { border: 1px solid var(--line); background: var(--surface); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: 500; white-space: nowrap; }
+.btn:hover { border-color: var(--muted); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #1B1400; font-weight: 700; }
+.btn.big { padding: 10px 18px; font-size: 15px; }
+.btn.small { padding: 3px 8px; font-size: 12px; }
+
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; display: grid; gap: 2px; align-content: start; }
+.kpi .lbl { color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 500; }
+.kpi .val { font-family: var(--f-display); font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.kpi .val small { font-family: var(--f-body); font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+.kpi .sub { font-size: 12px; color: var(--muted); }
+.kpi.hl { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.up { color: var(--ok); font-weight: 700; }
+.down { color: var(--bad); font-weight: 700; }
+.warnc { color: var(--warn); font-weight: 700; }
+.grid-2 { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; }
+@media (max-width: 900px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
+
+.run-bar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r); padding: 16px; box-shadow: inset 4px 0 0 var(--accent); }
+.run-bar .txt { flex: 1 1 280px; min-width: 0; }
+.run-bar .txt b { font-size: 16px; }
+.run-bar .txt div { color: var(--muted); font-size: 13px; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.filters button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.filters button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.log { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13px; }
+.log li { display: grid; grid-template-columns: 52px 1fr; gap: 8px; }
+.log time { font-family: var(--f-mono); color: var(--muted); }
+tr.new td:first-child { box-shadow: inset 3px 0 0 var(--info); }
+.empty { text-align: center; padding: 40px 16px; display: grid; gap: 12px; justify-items: center; }
+.empty h2 { font-family: var(--f-display); font-size: 26px; }
+.empty p { margin: 0; color: var(--muted); max-width: 56ch; }
+
+.gantt { overflow-x: auto; }
+.gantt-inner { min-width: 760px; position: relative; }
+.g-axis { display: grid; grid-template-columns: 130px 1fr; font-size: 11px; color: var(--muted); }
+.g-ticks { position: relative; height: 20px; }
+.g-ticks span { position: absolute; transform: translateX(-50%); font-family: var(--f-mono); }
+.g-row { display: grid; grid-template-columns: 130px 1fr; align-items: center; min-height: 42px; border-top: 1px solid var(--line); }
+.g-name { font-weight: 700; font-size: 13px; line-height: 1.3; padding-right: 8px; }
+.g-name small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
+.g-track { position: relative; height: 42px; }
+.g-band { position: absolute; top: 0; bottom: 0; background: var(--band); border-left: 1px solid var(--line); pointer-events: none; }
+.g-band b { position: absolute; top: 2px; left: 4px; font-size: 10px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.g-block { position: absolute; top: 8px; height: 26px; border-radius: 4px; color: #fff; font-size: 11px; font-family: var(--f-mono); display: flex; align-items: center; padding: 0 5px; overflow: hidden; white-space: nowrap; cursor: pointer; border: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+.g-block.late { box-shadow: inset 0 0 0 2px var(--bad); }
+.g-block .fill { position: absolute; inset: 0 auto 0 0; background: rgba(255,255,255,.35); pointer-events: none; }
+.g-block span { position: relative; }
+.g-cut { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--bad); pointer-events: none; opacity: .75; }
+.g-cut.end { border-left-color: var(--muted); }
+.g-cut b { position: absolute; top: 4px; left: 3px; font-size: 11px; color: var(--bad); white-space: nowrap; font-weight: 700; }
+.g-cut.end b { color: var(--muted); }
+.g-cut.lft b { left: auto; right: 3px; }
+.g-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.g-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+.tbl-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+td small { display: block; color: var(--muted); font-size: 11px; }
+tr.done td { color: var(--muted); }
+tr.done td.ord { text-decoration: line-through; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.info { background: var(--info-soft); color: var(--info); }
+.pill.mute { background: var(--sunk); color: var(--muted); }
+.tdot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
+.bar { height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; min-width: 60px; }
+.bar > i { display: block; height: 100%; background: var(--ok); }
+.bar.load > i { background: var(--info); }
+.bar.load.over > i { background: var(--bad); }
+
+.notes { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.notes li { display: grid; grid-template-columns: 22px 1fr; gap: 8px; font-size: 13px; }
+.notes li b.n { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #1B1400; font-size: 12px; display: grid; place-items: center; font-weight: 700; }
+.notes li em { font-style: normal; font-weight: 700; }
+
+.picker-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.picker-tabs button { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 8px 12px; cursor: pointer; text-align: left; display: grid; gap: 2px; min-width: 120px; }
+.picker-tabs button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--accent); }
+.picker-tabs small { color: var(--muted); font-size: 11px; }
+.ticket { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 14px; padding: 12px 16px; align-items: center; }
+.ticket.done { opacity: .6; }
+.ticket .seq { font-family: var(--f-display); font-size: 30px; font-weight: 700; line-height: 1; color: var(--muted); }
+.ticket .seq small { display: block; font-family: var(--f-mono); font-size: 11px; font-weight: 500; margin-top: 4px; }
+.ticket .main { display: grid; gap: 4px; min-width: 0; }
+.ticket .ord { font-family: var(--f-mono); font-weight: 700; font-size: 16px; }
+.ticket .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.ticket .meta b { color: var(--ink); }
+.ticket .qty { display: flex; gap: 16px; text-align: right; }
+.ticket .qty div { display: grid; }
+.ticket .qty b { font-family: var(--f-display); font-size: 26px; line-height: 1; }
+.ticket .qty span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.ticket label.chk { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+@media (max-width: 640px) { .ticket { grid-template-columns: 52px minmax(0, 1fr); } .ticket .side { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; } }
+.ticket .side { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.tk-fields { grid-template-columns: repeat(4, minmax(0, auto)); justify-content: start; gap: 6px 32px !important; align-items: end; }
+.tk-fields > div { display: grid; gap: 2px; }
+.tk-fields span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.tk-fields b.mono { font-size: 17px; }
+.tk-fields b.big { font-family: var(--f-display); font-size: 28px; line-height: 1; }
+.tk-fields small { font-size: 12px; }
+@media (max-width: 640px) { .tk-fields { grid-template-columns: repeat(2, minmax(0, auto)); gap: 8px 24px !important; } }
+.pack-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.pack-form label { font-size: 12px; color: var(--muted); }
+.pack-form input { width: 70px; padding: 5px 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); font-family: var(--f-mono); font-size: 16px; }
+input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--ok); cursor: pointer; }
+
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.field { display: grid; gap: 4px; align-content: start; }
+.field label { font-weight: 500; }
+.field .help { color: var(--muted); font-size: 12px; }
+.field input[type="number"], .field input[type="time"] { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); width: 100%; max-width: 160px; }
+.switch { display: flex; gap: 10px; align-items: flex-start; }
+.switch input { margin-top: 3px; }
+textarea { width: 100%; min-height: 150px; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--surface); font-family: var(--f-mono); font-size: 12px; resize: vertical; }
+.drop { border: 2px dashed var(--line); border-radius: var(--r); padding: 20px; text-align: center; color: var(--muted); display: grid; gap: 8px; justify-items: center; }
+.drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.msg { padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+.msg.ok { background: var(--ok-soft); color: var(--ok); }
+.msg.bad { background: var(--bad-soft); color: var(--bad); }
+.ptable input[type="text"], .ptable input[type="number"] { border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; background: var(--surface); width: 110px; }
+.muted { color: var(--muted); }
+nav.tabs a.navlink { margin-left: auto; padding: 10px 14px; color: var(--info); font-weight: 700; text-decoration: none; white-space: nowrap; border-bottom: 3px solid transparent; }
+nav.tabs a.navlink:hover { border-bottom-color: var(--info); }
+.gchip { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; font-weight: 700; color: #fff; white-space: nowrap; }
+.gchip.etek { background: var(--g-etek); } .gchip.mfyc { background: var(--g-mfyc); } .gchip.ss { background: var(--g-ss); }
+.lanechip { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; background: var(--sunk); white-space: nowrap; }
+.lanechip.cut { background: var(--bad-soft); color: var(--bad); font-weight: 700; } .lanechip.prev { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+.ptable select, .field input[type="text"] { border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; background: var(--surface); color: var(--ink); font: inherit; }
+.field input[type="text"] { padding: 6px 8px; width: 100%; max-width: 240px; }
+.prio-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.prio-grid ol { margin: 6px 0 0; padding-left: 20px; font-size: 13px; }
+.prio-grid h3 { margin: 0; font-family: var(--f-display); font-size: 20px; }
+.synced { color: var(--ok); }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+</style>
+<link rel="stylesheet" href="pick-theme.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <div class="top-row">
+      <div class="brand"><div class="brand-mark" aria-hidden="true"></div><h1>Outbound Pick Planner<small>Arranges the orders customer service releases in Order Intake into a picking plan for the floor</small></h1></div>
+      <div class="top-meta">
+        <span class="tag" id="dataTag">Sample data</span>
+        <button class="btn small" id="liveBtn" type="button">Sign in</button>
+        <label class="tag" for="planDate">Plan day <input type="date" id="planDate"></label>
+        <button class="btn small" id="simBtn" type="button">Simulate picking progress</button>
+        <button class="btn small" id="resetBtn" type="button">Clear progress</button>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button role="tab" data-view="intake" aria-selected="true">Order Intake<span class="badge info" id="newBadge" hidden></span></button>
+      <button role="tab" data-view="dash" aria-selected="false">Plan<span class="badge" id="lateBadge" hidden></span></button>
+      <button role="tab" data-view="tickets" aria-selected="false">Picker Tickets</button>
+      <button role="tab" data-view="data" aria-selected="false">Load Intake Export</button>
+      <button role="tab" data-view="rules" aria-selected="false">Rules</button>
+      <a class="navlink" href="pick-board.html">Picker Group Board<span aria-hidden="true"> →</span></a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="view" id="v-intake"></section>
+  <section class="view" id="v-dash" hidden></section>
+  <section class="view" id="v-tickets" hidden></section>
+  <section class="view" id="v-data" hidden>
+    <div class="panel">
+      <div class="panel-h"><h2>Live orders from Order Intake</h2><span class="hint">Signed in, the planner reads the released orders straight from Order Intake (last 14 days), refreshes every minute, and saves the plan and pick status to the Google Sheet so the Picker Group Board on every device shows the same lists.</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" id="goLiveBtn" type="button">Use live orders</button><span class="muted" id="liveInfo"></span></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><h2>Or load an Order Intake export (offline)</h2><span class="hint">In Order Intake, open the order list and click <b>Export CSV</b>, then drop that file here. The import template file works too.</span></div>
+      <div class="drop" id="drop">
+        <div>Drop the exported CSV here, or</div>
+        <label class="btn primary" for="fileIn">Choose file</label>
+        <input type="file" id="fileIn" accept=".csv,text/csv,.txt" hidden>
+      </div>
+      <div style="margin-top:14px" class="field">
+        <label for="pasteIn">Or paste the rows here (copying from the Orders tab in Google Sheets works too)</label>
+        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,Order ready date,Ship / appt date,Destination,Notes,Status"></textarea>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn primary" id="importBtn" type="button">Load into Order Intake</button>
+        <button class="btn" id="fillTplBtn" type="button">Show current orders as CSV</button>
+        <button class="btn" id="copyBtn" type="button">Copy</button>
+        <button class="btn" id="sampleBtn" type="button">Restore sample orders</button>
+      </div>
+      <div id="importMsg" style="margin-top:10px"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><h2>What the planner reads</h2><span class="hint">Column names follow Order Intake. Other columns in the file are ignored.</span></div>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>Column</th><th>Used for</th></tr></thead>
+        <tbody>
+          <tr><td>Order #</td><td>Ticket number. Required.</td></tr>
+          <tr><td>Release date, Release time</td><td>The order can't be picked before it's released. Window labels like <span class="mono">10:00am-12:00pm</span> or a plain time both work.</td></tr>
+          <tr><td>Cartons</td><td>Carton qty on the ticket, and picking time. The Pallets column is ignored: pallet qty is entered on the ticket when packing is finished.</td></tr>
+          <tr><td>Ship / appt date</td><td>Deadline. Shipping on the plan day means ready before the carrier pickup.</td></tr>
+          <tr><td>Carrier, Order type, VRID</td><td>Small parcel (UPS, FedEx, USPS, DHL) gets the later parcel pickup; freight, Amazon and truckload get the freight pickup.</td></tr>
+          <tr><td>Picker</td><td>If customer service already assigned a picker, the order stays with them (can be turned off in Rules).</td></tr>
+          <tr><td>Status, Floor status</td><td>Cancelled orders and orders already staged, at the dock or shipped are left out.</td></tr>
+          <tr><td>Customer</td><td>Picker group (Etek, MFYC, SS), matched by the words set in Rules.</td></tr>
+          <tr><td>Order type, Reference, Notes</td><td>Lane inside the group: VCDF, TikTok, Pena, SS scan, VC / B2C / THD, AVC, Repack, Vira, or All others.</td></tr>
+          <tr><td>Order ready date</td><td>FRD date for Etek LTL order.</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+  <section class="view" id="v-rules" hidden></section>
+</main>
+<div class="toast" id="toast" hidden></div>
+
+<script src="pick-rules.js"></script>
+<script src="pick-cloud.js"></script>
+<script>
+(() => {
+'use strict';
+const PR = window.PickRules;
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const pad = n => String(n).padStart(2, '0');
+const toMin = hhmm => { const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || '').trim()); return m ? (+m[1]) * 60 + (+m[2]) : NaN; };
+const fmt = min => { min = Math.round(min); const h = Math.floor(min / 60), m = ((min % 60) + 60) % 60; return pad(h) + ':' + pad(m); };
+const fmt12 = min => { min = Math.round(min); const h = Math.floor(min / 60), m = min % 60; return `${h % 12 || 12}:${pad(m)} ${h < 12 || h === 24 ? 'AM' : 'PM'}`; };
+const fmtDur = min => { min = Math.round(min); return min >= 60 ? `${Math.floor(min / 60)}h${min % 60 ? ' ' + (min % 60) + 'm' : ''}` : `${min}m`; };
+const plural = (n, w, pl) => `${n} ${n === 1 ? w : (pl || w + 's')}`;
+const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return isoDay(new Date(y, m - 1, d + n)); };
+const dayDiff = (a, b) => { const p = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); }; return Math.round((p(a) - p(b)) / 86400000); };
+const shortDay = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+let toastT;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 2400); }
+
+// ---------- Order Intake conventions ----------
+const RELEASE_WINDOWS = [
+  { label: '8:30am-10:00am', start: '08:30', end: '10:00' },
+  { label: '10:00am-12:00pm', start: '10:00', end: '12:00' },
+  { label: '12:30pm-14:00pm', start: '12:30', end: '14:00' },
+  { label: '14:00pm-16:00pm', start: '14:00', end: '16:00' },
+];
+const PARCEL_CARRIERS = /\b(ups|fedex|fed ex|usps|dhl)\b/i;
+function orderClass(o) {
+  const t = (o.orderType || '').toLowerCase(), c = (o.carrier || '');
+  if (/amazon/i.test(t) || /amazon/i.test(c) || o.vrid) return 'amz';
+  if (/parcel|spd|small/i.test(t) || (PARCEL_CARRIERS.test(c) && !/freight/i.test(c))) return 'parcel';
+  if (/truck|\bftl\b|\btl\b/i.test(t)) return 'tl';
+  if (/ltl/i.test(t) || c) return 'ltl';
+  return 'other';
+}
+const CLASS_LABEL = { ltl: 'LTL', parcel: 'Small parcel', amz: 'Amazon', tl: 'Truckload', other: 'Other' };
+
+// "11/24/2026", "2026-11-24", "Nov 24, 2026", "2026-11-24 10:15" → "2026-11-24"
+function parseDate(v, fallbackYear) {
+  const s = String(v || '').trim(); if (!s) return '';
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s); if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/.exec(s); if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${pad(m[1])}-${pad(m[2])}`;
+  const d = new Date(s); if (!isNaN(d)) return isoDay(d);
+  m = /^([A-Za-z]{3})\s+(\d{1,2})$/.exec(s); if (m && fallbackYear) { const d2 = new Date(`${m[1]} ${m[2]}, ${fallbackYear}`); if (!isNaN(d2)) return isoDay(d2); }
+  return '';
+}
+// window label, "10:15", "5:10 PM", "Other: 5:10 PM" → minutes
+function parseReleaseTime(v) {
+  const s = String(v || '').replace(/^other:\s*/i, '').trim(); if (!s) return NaN;
+  const w = RELEASE_WINDOWS.find(x => x.label.replace(/\s+/g, '').toLowerCase() === s.replace(/\s+/g, '').toLowerCase());
+  if (w) return toMin(w.start);
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(s); if (!m) return NaN;
+  let h = +m[1]; const mi = +(m[2] || 0); const ap = (m[3] || '').toLowerCase();
+  if (ap === 'pm' && h < 12) h += 12; if (ap === 'am' && h === 12) h = 0;
+  return h * 60 + mi;
+}
+const windowOf = min => RELEASE_WINDOWS.find(w => min >= toMin(w.start) && min < toMin(w.end));
+
+// ---------- sample data in Order Intake's format ----------
+// Customers are the three picker groups; the channel (VCDF, TikTok, Pena, SS scan, VC, AVC, Repack, Vira…) is in Order type
+const LTL = [['Saia', 'SAIA'], ['Estes Express', 'EXLA'], ['Old Dominion', 'ODFL'], ['XPO Logistics', 'CNWY'], ['FedEx Freight', 'FXFE'], ['R+L Carriers', 'RLCA'], ['ABF Freight', 'ABFS'], ['TForce Freight', 'TFIN'], ['Southeastern', 'SEFL']];
+const CITIES = ['Phoenix, AZ', 'Dallas, TX', 'Reno, NV', 'Denver, CO', 'Salt Lake City, UT', 'Portland, OR', 'Las Vegas, NV', 'Fresno, CA', 'Sacramento, CA', 'Albuquerque, NM', 'Boise, ID', 'Tucson, AZ'];
+const DEFAULT_PICKERS = [
+  { id: 'p1', name: 'Jose M.', speed: 1.2, note: 'Lead picker', group: 'etek', team: '1' },
+  { id: 'p2', name: 'Maria G.', speed: 1.1, note: '', group: 'etek', team: '1' },
+  { id: 'p3', name: 'Luis R.', speed: 1.1, note: '', group: 'etek', team: '2' },
+  { id: 'p4', name: 'Kevin T.', speed: 1.0, note: '', group: 'etek', team: '2' },
+  { id: 'p5', name: 'Ana P.', speed: 1.0, note: '', group: 'mfyc', team: '' },
+  { id: 'p6', name: 'Sofia H.', speed: 0.85, note: 'New hire', group: 'mfyc', team: '' },
+  { id: 'p7', name: 'David L.', speed: 0.95, note: '', group: 'ss', team: '' },
+  { id: 'p8', name: 'Brian C.', speed: 0.85, note: 'New hire', group: 'ss', team: '' },
+];
+const pickW = (r, list) => { let x = r() * list.reduce((s, e) => s + e[0], 0); for (const e of list) { x -= e[0]; if (x < 0) return e[1]; } return list[0][1]; };
+function genOrder(r, day, n, releaseDate, relMin, windowLabel, opts = {}) {
+  const ds = day.replace(/-/g, '').slice(2);
+  const o = { orderNumber: `DN${ds}${pad(Math.floor(n / 100))}${pad(n % 100)}`, customer: '', releaseDate, releaseTime: windowLabel || fmt(relMin), relMin,
+    cartons: 0, pallets: 0, picker: '', refType: 'PO#', reference: 'PO-' + (40000 + Math.floor(r() * 9999)), orderType: '', carrier: '', scac: '', proBol: '', vrid: '', readyDate: '', shipDate: '', destination: CITIES[Math.floor(r() * CITIES.length)], notes: '', status: 'Released', floorStatus: 'Waiting', source: 'Sample' };
+  const shipIn = (pToday, pTomorrow) => { const x = r(); return addDays(day, x < pToday ? 0 : x < pToday + pTomorrow ? 1 : 2); };
+  const parcel = (max) => { const ups = r() < 0.6; Object.assign(o, { carrier: ups ? 'UPS' : 'FedEx', scac: ups ? 'UPSN' : 'FDEG', cartons: 1 + Math.floor(r() * max), shipDate: shipIn(0.85, 0.15) }); o.pallets = o.cartons > 12 ? 1 : 0; };
+  const freight = (lo, span) => { const c = LTL[Math.floor(r() * LTL.length)]; Object.assign(o, { carrier: c[0], scac: c[1], cartons: lo + Math.floor(Math.pow(r(), 1.5) * span), shipDate: shipIn(0.5, 0.42) }); o.pallets = Math.max(1, Math.ceil(o.cartons / (45 + r() * 25))); o.readyDate = addDays(o.shipDate, -Math.floor(r() * 2)); };
+  const group = opts.group || pickW(r, [[45, 'etek'], [25, 'mfyc'], [30, 'ss']]);
+  if (group === 'etek') {
+    o.customer = 'Etekcity';
+    const kind = opts.kind || pickW(r, [[48, 'ltl'], [18, 'VCDF'], [18, 'TikTok'], [8, 'Walmart DSV'], [8, 'Wayfair']]);
+    if (kind === 'ltl') { o.orderType = 'LTL'; freight(20, 220); }
+    else { o.orderType = 'Drop Ship - ' + kind; parcel(14); }
+  } else if (group === 'mfyc') {
+    o.customer = 'MFYC'; o.orderType = 'Drop - ' + (opts.kind || pickW(r, [[35, 'Pena'], [30, 'SS scan'], [15, 'Wayfair'], [10, 'Overstock'], [10, "Lowe's"]])); parcel(10);
+  } else {
+    o.customer = 'SS'; const kind = opts.kind || pickW(r, [[12, 'VC'], [12, 'B2C'], [10, 'THD'], [20, 'AVC'], [15, 'Repack'], [10, 'Vira'], [11, 'Costco.com'], [10, "Kohl's"]]);
+    o.orderType = 'SUB - ' + kind;
+    if (kind === 'AVC' || r() < 0.2) freight(10, 90); else parcel(30);
+  }
+  if (opts.shipDate) o.shipDate = opts.shipDate;
+  if (r() < 0.1) { const ps = DEFAULT_PICKERS.filter(p => p.group === group); o.picker = ps[Math.floor(r() * ps.length)].name; }
+  if (r() < 0.08) o.notes = ['Customer labels required', 'Do not double stack', 'Call before pickup'][Math.floor(r() * 3)];
+  return o;
+}
+function genSample(day) {
+  const r = rng(Number(day.replace(/-/g, '')));
+  const orders = [];
+  let n = 301;
+  // left over from yesterday's last window, still waiting on the floor
+  for (let i = 0; i < 6; i++) orders.push(genOrder(r, day, n++, addDays(day, -1), toMin('14:00') + Math.floor(r() * 110), '14:00pm-16:00pm', { shipDate: i < 4 ? day : undefined }));
+  orders.push(genOrder(r, day, n++, addDays(day, -2), toMin('12:30'), '12:30pm-14:00pm', { group: 'etek', kind: 'ltl', shipDate: addDays(day, -1) }));
+  const sizes = [20, 16, 13, 10];
+  const pending = [];
+  RELEASE_WINDOWS.forEach((w, wi) => {
+    for (let i = 0; i < sizes[wi]; i++) {
+      const rel = toMin(w.start) + Math.floor(r() * (toMin(w.end) - toMin(w.start)));
+      const o = genOrder(r, day, n++, day, rel, w.label);
+      if (wi >= 2 && o.shipDate === day && o.orderType === 'LTL' && r() < 0.5) o.shipDate = addDays(day, 1);
+      (wi === 0 ? orders : pending).push(Object.assign(o, { _win: wi }));
+    }
+  });
+  return { day, orders, pending, source: 'sample', v: 2, arranged: [], runs: [], released: 1, nextN: n };
+}
+
+const DEFAULT_SETTINGS = {
+  cartonsPerPallet: 50, shiftStart: '08:30', shiftEnd: '17:00', freightReadyBy: '15:00', parcelReadyBy: '16:30',
+  secPerCarton: 12, minPerPallet: 5, minPerOrder: 4, maxTaskMin: 90, keepCsPicker: true,
+  groupKeys: { ...PR.DEFAULT_KEYS },
+};
+
+// ---------- state ----------
+const today = isoDay(new Date());
+let data = store.get('opp.data', null);
+if (!data || !data.orders || (data.source === 'sample' && data.v !== 2)) data = genSample(today);
+let pickers = store.get('opp.pickers', null);
+if (!pickers || pickers.some(p => !('group' in p))) pickers = structuredClone(DEFAULT_PICKERS);
+let settings = Object.assign({}, DEFAULT_SETTINGS, store.get('opp.settings', {}));
+settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
+let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
+let packed = store.get('opp.packed', {}) || {};
+let packing = null; // ticket whose pallet qty is being entered
+let planDay = data.day || today;
+let plan = null, selPicker = null, intakeFilter = 'all';
+// ---------- live data (Apps Script backend, shared with Order Intake) ----------
+const PC = window.PickCloud;
+const LIVE_DAYS = 14, LIVE_REFRESH_MS = 60000;
+let live = store.get('opp.mode', 'live') === 'live' && PC.signedIn();
+let liveBusy = false, liveErr = '';
+const liveDot = () => { const b = $('#liveBtn'); if (!b) return; b.textContent = live ? `Live · ${PC.warehouseName()}${PC.userName() ? ' · ' + PC.userName() : ''}` : (PC.signedIn() ? 'Use live orders' : 'Sign in'); b.title = live ? (liveErr || 'Orders refresh every minute. Click to refresh now.') : 'Load released orders from Order Intake'; b.classList.toggle('primary', !live); };
+async function loadLive(quiet) {
+  if (liveBusy) return false;
+  liveBusy = true;
+  const [r, p] = await Promise.all([PC.call('listOrders', [{ days: LIVE_DAYS }]), PC.call('loadPickPlan')]);
+  liveBusy = false;
+  if (!r.ok || !p.ok) {
+    const e = (!r.ok ? r : p);
+    liveErr = e.error || 'Could not load orders';
+    if (e.unauthorized) { live = false; liveDot(); if (await PC.askSignIn('That code no longer works. Please sign in again.', { offline: 'Not now' })) return goLive(); return false; }
+    if (!quiet) toast(liveErr); liveDot();
+    return false;
+  }
+  liveErr = '';
+  const day = isoDay(new Date());
+  const saved = p.plan && p.plan.day === day ? p.plan : null;
+  const orders = r.orders.filter(PC.isOpen).map(PC.toPlannerOrder);
+  const keepArranged = new Set(saved ? saved.arranged || [] : (data.source === 'live' && data.day === day ? data.arranged || [] : []));
+  data = { day, orders, pending: [], source: 'live', fileName: '', arranged: orders.map(o => o.orderNumber).filter(n => keepArranged.has(n)),
+    runs: saved ? saved.runs || [] : (data.source === 'live' && data.day === day ? data.runs || [] : []), released: 0, planUpdatedAt: p.planUpdatedAt || '' };
+  planDay = day;
+  const sp = PC.splitStatus(p.status);
+  boardStatus = sp.status; packed = sp.packed;
+  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed);
+  if (p.settings) {
+    if (p.settings.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, p.settings.settings); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
+    if (Array.isArray(p.settings.pickers) && p.settings.pickers.length) pickers = p.settings.pickers;
+    store.set('opp.settings', settings); store.set('opp.pickers', pickers);
+  }
+  saveData();
+  if (packing) rerenderKeepScroll(); else { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
+  return true;
+}
+async function goLive() {
+  if (!PC.signedIn() || !PC.userName()) { if (!(await PC.askSignIn('', { offline: 'Not now, use offline data' }))) { goOffline(); return; } }
+  live = true; store.set('opp.mode', 'live'); liveDot();
+  if (await loadLive(false)) toast(`Live: ${plural(data.orders.length, 'open order')} from Order Intake`);
+}
+function goOffline() { live = false; store.set('opp.mode', 'offline'); liveDot(); }
+async function pushPlan() {
+  if (!live) return;
+  const f = buildFeed();
+  const r = await PC.call('savePickPlan', [{ day: f.day, lists: f.lists, pickers: f.pickers, arranged: data.arranged || [], runs: data.runs || [] }, PC.userName()]);
+  if (!r.ok) toast('Plan not saved to the Sheet: ' + (r.error || 'error')); else data.planUpdatedAt = r.updatedAt;
+}
+let settingsT;
+function pushSettings() {
+  if (!live) return;
+  clearTimeout(settingsT);
+  settingsT = setTimeout(async () => {
+    const r = await PC.call('savePickSettings', [{ settings, pickers }, PC.userName()]);
+    if (!r.ok) toast('Rules not saved to the Sheet: ' + (r.error || 'error'));
+    else if ((data.arranged || []).length) pushPlan();   // the board follows the re-planned lists
+  }, 1200);
+}
+async function pushStatus(id, s, pallets) {
+  if (!live) return;
+  const r = await PC.call('setPickStatus', [id, s, PC.userName(), pallets]);
+  if (!r.ok) { toast('Not saved to the Sheet: ' + (r.error || 'error')); return; }
+  const sp = PC.splitStatus(r.status); boardStatus = sp.status; packed = sp.packed;
+  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed);
+  rerenderKeepScroll();
+}
+const saveAll = () => { store.set('opp.settings', settings); store.set('opp.pickers', pickers); store.set('opp.packed', packed); };
+const saveRules = () => { saveAll(); pushSettings(); };
+const saveData = () => store.set('opp.data', data);
+
+// ---------- planning engine ----------
+// pallet qty isn't known until packing is done, so build time is estimated from cartons
+const estPallets = c => c > 0 ? Math.ceil(c / settings.cartonsPerPallet) : 0;
+function prepOrder(o) {
+  const relDay = o.releaseDate || planDay;
+  let rel = toMin(settings.shiftStart);
+  if (relDay === planDay && !isNaN(o.relMin)) rel = Math.max(rel, o.relMin);
+  const cls = orderClass(o);
+  const shift0 = toMin(settings.shiftStart), shift1 = toMin(settings.shiftEnd);
+  let needBy, urgency;
+  const dd = o.shipDate ? dayDiff(o.shipDate, planDay) : null;
+  if (dd === null) { needBy = shift1 + 24 * 60; urgency = 'none'; }
+  else if (dd < 0) { needBy = shift0; urgency = 'past'; }
+  else if (dd === 0) { needBy = toMin(cls === 'parcel' ? settings.parcelReadyBy : settings.freightReadyBy); urgency = 'today'; }
+  else if (dd === 1) { needBy = shift1; urgency = 'tomorrow'; }
+  else { needBy = shift1 + dd * 24 * 60; urgency = 'later'; }
+  const work = settings.minPerOrder + (o.cartons || 0) * settings.secPerCarton / 60 + estPallets(o.cartons) * settings.minPerPallet;
+  const where = PR.classify(Object.assign({}, o, { freight: cls === 'ltl' || cls === 'tl' || cls === 'amz' }), settings.groupKeys);
+  const prev = o.releaseDate && o.releaseDate < planDay ? dayDiff(planDay, o.releaseDate) : 0;
+  return Object.assign({}, o, { rel, cls, needBy, urgency, work, prev }, where);
+}
+const groupOf = id => PR.GROUPS.find(g => g.id === id);
+const laneLabel = (o, t) => {
+  if (o.group === 'etek' && o.channel === 'VCDF') return ['cut', 'VCDF cut-in'];
+  if (o.prev > 0) return ['prev', `Previous (${plural(o.prev, 'day')})`];
+  const l = groupOf(o.group).lanes.find(x => x.id === o.lane);
+  if (l.ltl) return ['', `LTL${t && t.team ? ' ' + PR.TEAM_MARK[t.team] : ''}`];
+  return ['', l.subs ? `${l.t} · ${o.channel}` : l.t];
+};
+
+function makePlan() {
+  const arranged = new Set(data.arranged || []);
+  const orders = data.orders.filter(o => arranged.has(o.orderNumber)).map(prepOrder);
+  const shift0 = toMin(settings.shiftStart), shift1 = toMin(settings.shiftEnd);
+  // roster: configured pickers plus anyone CS assigned who isn't on it yet
+  const ps = pickers.filter(p => p.name.trim()).map(p => ({ ...p }));
+  const key = s => String(s || '').trim().toLowerCase();
+  if (settings.keepCsPicker) for (const o of orders) if (o.picker && !ps.some(p => key(p.name) === key(o.picker))) ps.push({ id: 'x-' + key(o.picker), name: o.picker.trim(), speed: 1, note: 'From intake', auto: true });
+
+  // split big orders into parts by cartons so two or more people can pick them in parallel
+  const tasks = [];
+  for (const o of orders) {
+    const lock = settings.keepCsPicker && o.picker ? ps.find(p => key(p.name) === key(o.picker))?.id : null;
+    let parts = Math.max(1, Math.ceil(o.work / settings.maxTaskMin));
+    if (lock) parts = 1;
+    parts = Math.min(parts, Math.max(1, Math.floor(o.cartons / 20)), 4);
+    for (let i = 0; i < parts; i++) {
+      const ctn = Math.round(o.cartons * (i + 1) / parts) - Math.round(o.cartons * i / parts);
+      const work = (i === 0 ? settings.minPerOrder : 2) + ctn * settings.secPerCarton / 60 + estPallets(ctn) * settings.minPerPallet;
+      tasks.push({ id: o.orderNumber + (parts > 1 ? '#' + (i + 1) : ''), order: o, part: i + 1, parts, cartons: ctn, work, lock });
+    }
+  }
+
+  // priority from the Picker Group Board rules (shared pick-rules.js): cut-ins, previous orders, then the whiteboard lanes
+  const items = tasks.map(t => ({ id: t.id, group: t.order.group, lane: t.order.lane, sub: t.order.sub, channel: t.order.channel, prev: t.order.prev,
+    frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons }));
+  const ranks = PR.rank(items, {});
+  items.forEach((it, i) => { tasks[i].rank = ranks[it.id]; tasks[i].team = it.team; });
+  const elig = (p, t) => t.lock ? t.lock === p.id : (p.group === t.order.group && (!t.team || !p.team || p.team === t.team));
+
+  // list scheduling: whoever in the group frees up first takes the highest-priority released task;
+  // a task locked to a picker waits for them
+  const avail = Object.fromEntries(ps.map(p => [p.id, shift0]));
+  const left = new Set(tasks);
+  const prio = (a, b) => (a.rank - b.rank) || (b.work - a.work);
+  let guard = 0;
+  while (left.size && guard++ < 10000) {
+    const p = ps.reduce((a, b) => (avail[b.id] < avail[a.id] ? b : a));
+    const t0 = avail[p.id];
+    const mine = [...left].filter(t => elig(p, t));
+    if (!mine.length) { avail[p.id] = Infinity; if (ps.every(x => avail[x.id] === Infinity)) break; continue; }
+    const ready = mine.filter(t => t.order.rel <= t0).sort(prio);
+    let t;
+    if (ready.length) t = ready[0];
+    else { const next = Math.min(...mine.map(x => x.order.rel)); avail[p.id] = next; continue; }
+    // don't let an unlocked task jump ahead of a locked one that is more urgent for this picker: already handled by sort
+    t.picker = p.id; t.start = t0; t.dur = t.work / p.speed; t.end = t0 + t.dur;
+    avail[p.id] = t.end; left.delete(t);
+  }
+  for (const t of left) { t.unplanned = true; }
+  const mmdd = planDay.slice(5).replace('-', '');
+  [...tasks].sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity) || a.id.localeCompare(b.id)).forEach((t, i) => { t.pl = `PL${mmdd}-${String(i + 1).padStart(3, '0')}`; });
+
+  for (const o of orders) {
+    const ts = tasks.filter(t => t.order === o);
+    o.tasks = ts;
+    o.finish = Math.max(...ts.map(t => t.end ?? Infinity));
+    o.start = Math.min(...ts.map(t => t.start ?? Infinity));
+    o.carry = o.finish > shift1;
+    o.late = o.urgency === 'past' || (o.finish > o.needBy && o.urgency !== 'none');
+    o.state = o.urgency === 'past' ? 'past' : o.carry && (o.urgency === 'today') ? 'miss' : o.late ? (o.urgency === 'today' ? 'miss' : o.carry ? 'carry' : 'tight') : o.carry ? 'carry' : 'ok';
+    o.slack = o.needBy - o.finish;
+  }
+  orders.sort((a, b) => a.start - b.start);
+  const gi = id => PR.GROUPS.findIndex(g => g.id === id);
+  ps.sort((a, b) => ((gi(a.group) + 1) || 9) - ((gi(b.group) + 1) || 9) || String(a.team || '').localeCompare(String(b.team || '')));
+  const tot = k => orders.reduce((s, o) => s + (o[k] || 0), 0);
+  const capacity = ps.filter(p => !p.auto || tasks.some(t => t.picker === p.id)).reduce((s, p) => s + (shift1 - shift0) * p.speed, 0);
+  return { orders, tasks, pickers: ps, shift0, shift1, cartons: tot('cartons'), work: tot('work'), capacity,
+    finish: tasks.length ? Math.max(...tasks.map(t => t.end || 0)) : shift0 };
+}
+
+// ---------- rendering ----------
+const clsColor = c => `var(--t-${c})`;
+const pickerById = id => plan.pickers.find(p => p.id === id);
+const STATE = {
+  ok: ['ok', 'On time'], tight: ['warn', 'Late'], miss: ['bad', 'Misses pickup'], carry: ['warn', 'Carries to tomorrow'], past: ['bad', 'Past ship date'],
+};
+const pillFor = o => { const s = STATE[o.state]; return `<span class="pill ${s[0]}">${s[1]}</span>`; };
+const needLabel = o => o.urgency === 'past' ? `was due ${shortDay(o.shipDate)}` : o.urgency === 'today' ? `${fmt12(o.needBy)} pickup` : o.urgency === 'tomorrow' ? 'ships tomorrow' : o.urgency === 'later' ? `ships ${shortDay(o.shipDate)}` : 'no ship date';
+const taskDone = t => packed[t.id] != null;
+const packedPallets = ts => ts.reduce((s, t) => s + (packed[t.id] || 0), 0);
+function aggDone(ts) { const n = ts.filter(taskDone).length; const w = ts.reduce((s, t) => s + t.work, 0); const wd = ts.filter(taskDone).reduce((s, t) => s + t.work, 0); return { n, total: ts.length, pct: w ? wd / w : 0 }; }
+const noPlanHtml = what => `<div class="panel empty"><h2>No picking plan yet</h2><p>${what} will appear here after you run the picking arrangement on the orders in Order Intake.</p><button class="btn primary big" type="button" data-goto="intake">Go to Order Intake</button></div>`;
+
+function allOrders() {
+  const arranged = new Set(data.arranged || []);
+  return data.orders.map(prepOrder).map(o => Object.assign(o, { status2: arranged.has(o.orderNumber) ? 'arranged' : 'new' }))
+    .sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || '') || (b.rel - a.rel) || b.orderNumber.localeCompare(a.orderNumber));
+}
+
+function writeFeed() { store.set(PR.FEED_KEY, buildFeed()); }
+function buildFeed() {
+  const ts = (t, k) => t.order[k];
+  return { day: planDay, updated: Date.now(), source: data.source === 'sample' ? 'Sample orders' : data.source === 'live' ? 'Live orders' : 'Loaded: ' + (data.fileName || 'pasted rows'),
+    pickers: plan.pickers.filter(p => p.group).map(p => ({ name: p.name, group: p.group, team: p.team || '' })),
+    lists: plan.tasks.map(t => ({ id: t.id, pl: t.pl, order: t.order.orderNumber, part: t.part, parts: t.parts, cartons: t.cartons, group: ts(t, 'group'), lane: ts(t, 'lane'), sub: ts(t, 'sub'),
+      channel: ts(t, 'channel'), unmatched: ts(t, 'unmatched'), prev: ts(t, 'prev'), frd: ts(t, 'readyDate') || ts(t, 'shipDate'), carrier: ts(t, 'carrier'),
+      rel: (ts(t, 'releaseDate') === planDay ? ts(t, 'relMin') || 0 : 0) + t.part / 100, at: ts(t, 'releaseDate') === planDay && !isNaN(ts(t, 'relMin')) ? fmt12(ts(t, 'relMin')) : '',
+      picker: pickerById(t.picker)?.name || '', start: isFinite(t.start) ? fmt12(t.start) : '' })) };
+}
+const boardSt = t => taskDone(t) ? 'picked' : (boardStatus[t.id] || 'waiting');
+
+function renderAll() {
+  plan = makePlan();
+  writeFeed();
+  $('#dataTag').textContent = data.source === 'sample' ? 'Sample orders in Order Intake format' : data.source === 'live' ? (liveErr ? 'Live · offline: ' + liveErr : `Live from Order Intake · ${plural(data.orders.length, 'open order')}`) : 'Loaded: ' + (data.fileName || 'pasted rows');
+  $('#dataTag').classList.toggle('sample', data.source !== 'live');
+  $('#dataTag').classList.toggle('synced', data.source === 'live' && !liveErr);
+  $('#planDate').value = planDay;
+  $('#planDate').disabled = data.source === 'live';
+  $('#simBtn').hidden = data.source === 'live';
+  $('#resetBtn').hidden = data.source === 'live';
+  liveDot();
+  const li = $('#liveInfo'); if (li) li.textContent = live ? `Signed in to ${PC.warehouseName()} as ${PC.userName() || '—'}.` : PC.signedIn() ? 'Signed in on this device. Click to switch from offline data.' : 'Uses the Order Intake access code.';
+  const bad = plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length;
+  const lb = $('#lateBadge'); lb.hidden = !bad; lb.textContent = bad;
+  if (!selPicker || !pickerById(selPicker)) selPicker = plan.pickers[0]?.id;
+  renderIntake(); renderDash(); renderTickets(); renderRules();
+}
+
+function renderIntake() {
+  const os = allOrders();
+  const fresh = os.filter(o => o.status2 === 'new');
+  const nb = $('#newBadge'); nb.hidden = !fresh.length; nb.textContent = fresh.length;
+  const shown = os.filter(o => intakeFilter === 'all' || (intakeFilter === 'new' && o.status2 === 'new') || (intakeFilter === 'today' && o.urgency === 'today') || (intakeFilter === 'past' && o.urgency === 'past') || intakeFilter === o.cls || intakeFilter === o.group);
+  const nextWin = data.source === 'sample' && data.pending?.length ? RELEASE_WINDOWS[data.released] : null;
+  const runs = data.runs || [];
+  const sum = (arr, k) => arr.reduce((s, o) => s + (o[k] || 0), 0);
+  $('#v-intake').innerHTML = `
+  <div class="run-bar">
+    <div class="txt">${fresh.length
+      ? `<b>${plural(fresh.length, 'released order')} not in the plan yet</b><div>${sum(fresh, 'cartons').toLocaleString()} cartons · ${fresh.filter(o => o.urgency === 'today' || o.urgency === 'past').length} must ship today. Running the arrangement re-plans the whole day.</div>`
+      : `<b>All ${plural(os.length, 'order')} are in the plan</b><div>${nextWin ? `Customer service releases the next batch in the ${nextWin.label} window.` : 'No more releases in the sample day.'}</div>`}</div>
+    ${data.source === 'sample' ? `<button class="btn" type="button" id="vcdfBtn" title="Sample: a VCDF order comes in now and cuts in right away" style="border-color:var(--bad);color:var(--bad);font-weight:700">+ VCDF order comes in</button>` : ''}
+    ${data.source === 'sample' ? `<button class="btn" type="button" id="receiveBtn" ${nextWin ? '' : 'disabled'}>${nextWin ? `Release ${nextWin.label} window` : 'All windows released'}</button>` : ''}
+    <button class="btn primary big" type="button" id="runBtn" ${fresh.length ? '' : 'disabled'}>Run picking arrangement</button>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><span class="lbl">Open released orders</span><span class="val">${os.length}</span><span class="sub">${sum(os, 'cartons').toLocaleString()} cartons</span></div>
+    <div class="kpi"><span class="lbl">Not planned yet</span><span class="val" style="color:var(--info)">${fresh.length}</span><span class="sub">${fresh.length ? 'Waiting for the next run' : 'Nothing waiting'}</span></div>
+    <div class="kpi"><span class="lbl">Ship ${shortDay(planDay)}</span><span class="val">${os.filter(o => o.urgency === 'today').length}</span><span class="sub">Must be ready before pickup</span></div>
+    <div class="kpi"><span class="lbl">Past ship date</span><span class="val ${os.some(o => o.urgency === 'past') ? 'down' : ''}">${os.filter(o => o.urgency === 'past').length}</span><span class="sub">Picked first</span></div>
+    <div class="kpi"><span class="lbl">CS-assigned picker</span><span class="val">${os.filter(o => o.picker).length}</span><span class="sub">${settings.keepCsPicker ? 'Kept with that picker' : 'Ignored (see Rules)'}</span></div>
+  </div>
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-h"><h2>Released orders</h2><span class="hint">Same fields as Order Intake. Blue edge = released since the last run.</span></div>
+      <div class="filters" style="margin-bottom:10px">${[['all', 'All'], ['new', 'Not planned'], ['today', 'Ships today'], ['past', 'Past ship date'], ['etek', 'Etek'], ['mfyc', 'MFYC'], ['ss', 'SS'], ['ltl', 'LTL'], ['parcel', 'Small parcel']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${intakeFilter === k}">${l}</button>`).join('')}</div>
+      <div class="tbl-wrap" style="max-height:600px;overflow-y:auto"><table>
+        <thead><tr><th>Released</th><th>Order # / Type</th><th>Customer</th><th>Picker group</th><th>Carrier</th><th class="r">Cartons</th><th>Picker</th><th>Ship / appt</th><th>Plan</th></tr></thead>
+        <tbody>${shown.map(o => `<tr class="${o.status2}">
+          <td class="mono">${o.releaseDate === planDay ? '' : shortDay(o.releaseDate) + ' '}${esc(windowOf(o.relMin)?.label || o.releaseTime || '—')}</td>
+          <td><b class="mono">${esc(o.orderNumber)}</b><small><span class="tdot" style="background:${clsColor(o.cls)}"></span>${esc(o.orderType || CLASS_LABEL[o.cls])}</small></td>
+          <td>${esc(o.customer)}<small>${esc(o.destination)}</small></td><td><span class="gchip ${o.group}">${esc(groupOf(o.group).name)}</span>${o.unmatched ? ' <span class="muted" title="Customer not matched to a group in Rules">?</span>' : ''}<small>${(([c, l]) => `<span class="lanechip ${c}">${esc(l)}</span>`)(laneLabel(o))}</small></td><td>${esc(o.carrier || '—')}${o.vrid ? `<small class="mono">VRID ${esc(o.vrid)}</small>` : ''}</td>
+          <td class="r">${o.cartons}</td><td>${esc(o.picker || '')}</td>
+          <td>${o.shipDate ? shortDay(o.shipDate) : '—'}${o.urgency === 'past' ? ' <span class="pill bad">Past</span>' : o.urgency === 'today' ? ' <span class="pill warn">Today</span>' : ''}</td>
+          <td>${o.status2 === 'new' ? '<span class="pill info">Not planned</span>' : '<span class="pill ok">Planned</span>'}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">No orders match this filter.</td></tr>'}</tbody>
+      </table></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><h2>Arrangement runs</h2></div>
+      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>Run ${r.n}</b>: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.</div></li>`).join('')}</ul>`
+        : `<p class="muted" style="margin:0">No runs yet. ${plural(os.length, 'order')} are released${data.source === 'sample' ? ": yesterday's leftovers plus the 8:30am-10:00am window" : ''}. Click <b>Run picking arrangement</b> to sequence them by release time and ship deadline and hand out pick tickets.</p>`}
+    </div>
+  </div>`;
+}
+
+function runArrangement() {
+  const os = allOrders();
+  const fresh = os.filter(o => o.status2 === 'new');
+  if (!fresh.length) return;
+  data.arranged = os.map(o => o.orderNumber);
+  plan = makePlan();
+  const lastRel = Math.max(...os.filter(o => o.releaseDate === planDay).map(o => o.relMin || 0), toMin(settings.shiftStart));
+  data.runs = data.runs || [];
+  data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), pulled: fresh.length, total: os.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
+    miss: plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length, carry: plan.orders.filter(o => o.state === 'carry').length });
+  saveData(); saveAll(); renderAll(); show('dash');
+  toast(`Planned ${os.length} orders as ${plan.tasks.length} pick tickets`);
+  pushPlan();
+}
+function vcdfArrives() {
+  const r = rng(Date.now() % 100000);
+  const last = Math.max(toMin(settings.shiftStart), ...data.orders.filter(o => o.releaseDate === planDay).map(o => o.relMin || 0));
+  const o = genOrder(r, planDay, data.nextN = (data.nextN || 900) + 1, planDay, Math.min(last + 5, toMin(settings.shiftEnd) - 30), '', { group: 'etek', kind: 'VCDF' });
+  o.releaseTime = fmt(o.relMin); o.picker = ''; o.shipDate = planDay;
+  data.orders.push(o);
+  data.arranged = [...(data.arranged || []), o.orderNumber];
+  saveData(); renderAll();
+  toast(`VCDF order ${o.orderNumber} came in at ${fmt12(o.relMin)} and cuts in first for Etek`);
+}
+function releaseNextWindow() {
+  if (!data.pending?.length) return;
+  const wi = data.released;
+  const batch = data.pending.filter(o => o._win === wi);
+  data.pending = data.pending.filter(o => o._win !== wi);
+  data.orders.push(...batch);
+  data.released = wi + 1;
+  saveData(); renderIntake();
+  toast(`${batch.length} orders released in the ${RELEASE_WINDOWS[wi].label} window`);
+}
+
+function renderDash() {
+  const p = plan;
+  if (!p.orders.length) { $('#v-dash').innerHTML = noPlanHtml('The picking plan'); return; }
+  const prog = aggDone(p.tasks);
+  const miss = p.orders.filter(o => o.state === 'miss' || o.state === 'past');
+  const carry = p.orders.filter(o => o.state === 'carry');
+  const today = p.orders.filter(o => o.urgency === 'today' || o.urgency === 'past');
+  const todayOk = today.filter(o => o.state === 'ok').length;
+  const util = p.work / p.capacity;
+  const span0 = p.shift0, span1 = Math.max(p.finish, p.shift1) + 15;
+  const pct = m => ((Math.min(m, span1) - span0) / (span1 - span0) * 100).toFixed(2) + '%';
+  const ticks = []; for (let m = Math.ceil(span0 / 60) * 60; m <= span1; m += 60) ticks.push(m);
+  const split = p.orders.filter(o => o.tasks.length > 1);
+  const locked = p.tasks.filter(t => t.lock).length;
+  const cuts = [[toMin(settings.freightReadyBy), 'Freight pickup'], [toMin(settings.parcelReadyBy), 'Parcel pickup', 'lft'], [p.shift1, 'Shift end', 'end']];
+  $('#v-dash').innerHTML = `
+  <div class="kpis">
+    <div class="kpi"><span class="lbl">Orders in plan</span><span class="val">${p.orders.length}</span><span class="sub">${p.cartons.toLocaleString()} cartons · ${packedPallets(p.tasks)} pallets packed so far</span></div>
+    <div class="kpi hl"><span class="lbl">Ship today, ready in time</span><span class="val">${todayOk}<small>of ${today.length}</small></span><span class="sub">${miss.length ? `<b class="down">${miss.length === 1 ? '1 order misses pickup or is past due' : miss.length + ' orders miss pickup or are past due'}</b>` : 'Every order shipping today is ready before its pickup'}</span></div>
+    <div class="kpi hl"><span class="lbl">Picking done by</span><span class="val">${fmt12(p.finish)}</span><span class="sub">${carry.length ? `<b class="warnc">${plural(carry.length, 'order')}</b> ${carry.length === 1 ? 'rolls' : 'roll'} to tomorrow (not due today)` : 'Everything fits in today’s shift'}</span></div>
+    <div class="kpi"><span class="lbl">Labor needed</span><span class="val">${fmtDur(p.work)}</span><span class="sub">${(util * 100).toFixed(0)}% of ${fmtDur(p.capacity)} available (${plural(p.pickers.length, 'picker')})</span></div>
+    <div class="kpi"><span class="lbl">Progress</span><span class="val">${(prog.pct * 100).toFixed(0)}<small>%</small></span><span class="sub">${prog.n} of ${prog.total} tickets packed</span></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-h"><h2>Picker timeline</h2><span class="hint">Each block is a pick ticket, colored by order type; red outline = finishes after its pickup. Shaded bands are CS release windows. Click a block to open the picker's tickets.</span></div>
+    <div class="gantt"><div class="gantt-inner">
+      <div class="g-axis"><div></div><div class="g-ticks">${ticks.map(m => `<span style="left:${pct(m)}">${fmt12(m).replace(':00', '')}</span>`).join('')}</div></div>
+      ${p.pickers.map(pk => {
+        const ts = p.tasks.filter(t => t.picker === pk.id);
+        const busy = ts.reduce((s, t) => s + t.dur, 0);
+        return `<div class="g-row"><div class="g-name">${esc(pk.name)}<small>${pk.group ? esc(groupOf(pk.group).name) + (pk.team ? ' LTL ' + PR.TEAM_MARK[pk.team] : '') + ' · ' : ''}${fmtDur(busy)} · ${plural(ts.length, 'ticket')}</small></div><div class="g-track">
+          ${RELEASE_WINDOWS.map(w => `<div class="g-band" style="left:${pct(toMin(w.start))};width:calc(${pct(toMin(w.end))} - ${pct(toMin(w.start))})"></div>`).join('')}
+          ${cuts.map(c => `<div class="g-cut ${c[2] || ''}" style="left:${pct(c[0])}"></div>`).join('')}
+          ${ts.map(t => `<button class="g-block ${t.end > t.order.needBy && t.order.urgency !== 'none' ? 'late' : ''}" type="button" data-picker="${pk.id}" data-ticket="${esc(t.id)}" title="${esc(t.id)} · ${esc(t.order.customer)} · ${t.pl} · ${t.cartons} ctn · ${fmt12(t.start)}–${fmt12(t.end)} · ${needLabel(t.order)}" style="left:${pct(t.start)};width:calc(${pct(t.end)} - ${pct(t.start)} - 2px);background:${clsColor(t.order.cls)}"><i class="fill" style="width:${taskDone(t) ? 100 : 0}%"></i><span>${esc(t.order.orderNumber.slice(-4))}${t.parts > 1 ? '·' + t.part : ''}</span></button>`).join('')}
+        </div></div>`; }).join('')}
+      <div class="g-row" style="min-height:26px"><div></div><div class="g-track" style="height:26px">${RELEASE_WINDOWS.map(w => `<div class="g-band" style="left:${pct(toMin(w.start))};width:calc(${pct(toMin(w.end))} - ${pct(toMin(w.start))})"><b>${w.label}</b></div>`).join('')}</div></div>
+      <div class="g-row" style="min-height:24px"><div></div><div class="g-track" style="height:24px">${cuts.map(c => `<div class="g-cut ${c[2] || ''}" style="left:${pct(c[0])};border:0"><b>${c[1]}</b></div>`).join('')}</div></div>
+    </div></div>
+    <div class="g-legend">${['ltl', 'parcel', 'amz', 'tl'].map(c => `<span><i style="background:${clsColor(c)}"></i>${CLASS_LABEL[c]}</span>`).join('')}<span>Red dashed: freight pickup ${fmt12(toMin(settings.freightReadyBy))}, parcel pickup ${fmt12(toMin(settings.parcelReadyBy))}</span></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-h"><h2>Order plan</h2><span class="hint">In the order picking starts. Group and lane come from the Picker Group Board rules.</span></div>
+      <div class="tbl-wrap" style="max-height:560px;overflow-y:auto"><table>
+        <thead><tr><th>Order #</th><th>Carrier</th><th class="r">Cartons</th><th class="r">Pallets</th><th>Released</th><th>Group · lane</th><th>Picked by</th><th>Start → ready</th><th>Needed</th><th>Status</th></tr></thead>
+        <tbody>${p.orders.map(o => `<tr>
+          <td><b class="mono">${esc(o.orderNumber)}</b><small><span class="tdot" style="background:${clsColor(o.cls)}"></span>${esc(o.customer)}</small></td>
+          <td>${esc(o.carrier || '—')}</td><td class="r">${o.cartons}</td><td class="r">${o.tasks.every(taskDone) ? packedPallets(o.tasks) : '<span class="muted" title="Entered when packing is finished">—</span>'}</td>
+          <td class="mono">${o.releaseDate === planDay ? fmt12(o.rel) : shortDay(o.releaseDate)}</td>
+          <td>${o.tasks.map(t => `<span class="gchip ${o.group}">${esc(groupOf(o.group).name)}</span> ${(([c, l]) => `<span class="lanechip ${c}">${esc(l)}</span>`)(laneLabel(o, t))}`).join('<br>')}</td>
+          <td>${o.tasks.map(t => esc(pickerById(t.picker)?.name || '—') + (t.lock ? ' <span class="muted" title="Assigned in Order Intake">(CS)</span>' : '')).join('<br>')}</td>
+          <td class="mono">${isFinite(o.start) ? fmt12(o.start) + ' → ' + fmt12(o.finish) : '—'}</td>
+          <td>${needLabel(o)}</td><td>${pillFor(o)}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><h2>How it was arranged</h2></div>
+      <ol class="notes">
+        <li><b class="n">1</b><div><em>Nothing starts before it's released.</em> Each order waits for its CS release window; yesterday's leftovers are available at ${fmt12(p.shift0)}.</div></li>
+        <li><b class="n">2</b><div><em>Picker group priorities.</em> Each group picks only its own lists, in the Picker Group Board order: VCDF cut-ins (Etek), previous-day lists, then the whiteboard lanes. Etek LTL is split between sub-teams ① and ②. Ship dates no longer reorder lists; the Status column shows what that costs.</div></li>
+        <li><b class="n">3</b><div><em>Big orders shared.</em> ${split.length ? `${plural(split.length, 'order')} over ${settings.maxTaskMin} min of work ${split.length === 1 ? 'was' : 'were'} split by cartons across pickers.` : `No order needed more than ${settings.maxTaskMin} min, so none were split.`}</div></li>
+        <li><b class="n">4</b><div><em>CS assignments kept.</em> ${settings.keepCsPicker ? `${plural(locked, 'order')} stay with the picker named in Order Intake.` : 'Turned off: every order goes to whoever is free.'}</div></li>
+        <li><b class="n">5</b><div><em>Load balanced inside each group.</em> The next list goes to whoever in that group (or LTL sub-team) frees up first. <a href="pick-board.html">Open the Picker Group Board</a> to see each group's queue.</div></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-h"><h2>Workload per picker</h2><span class="hint">Picking time adjusted by each person's speed; bar shows share of the shift</span></div>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Picker</th><th class="r">Speed</th><th class="r">Tickets</th><th class="r">Cartons</th><th class="r">Pallets packed</th><th class="r">Busy</th><th>Shift load</th><th>Done at</th><th>Progress</th></tr></thead>
+      <tbody>${p.pickers.map(pk => { const ts = p.tasks.filter(t => t.picker === pk.id); const busy = ts.reduce((s, t) => s + t.dur, 0); const load = busy / (p.shift1 - p.shift0); const end = ts.length ? Math.max(...ts.map(t => t.end)) : 0; const d = aggDone(ts); return `<tr>
+        <td><b>${esc(pk.name)}</b> ${pk.group ? `<span class="gchip ${pk.group}">${esc(groupOf(pk.group).name)}${pk.team ? ' ' + PR.TEAM_MARK[pk.team] : ''}</span>` : '<span class="muted">no group</span>'}${pk.note ? ` <span class="muted">${esc(pk.note)}</span>` : ''}</td><td class="r">${pk.speed.toFixed(2)}</td><td class="r">${ts.length}</td><td class="r">${ts.reduce((s, t) => s + t.cartons, 0)}</td><td class="r">${packedPallets(ts)}</td>
+        <td class="r">${fmtDur(busy)}</td><td><div class="bar load ${load > 1 ? 'over' : ''}"><i style="width:${Math.min(100, load * 100)}%"></i></div></td><td class="mono">${ts.length ? fmt12(end) : '—'}</td><td><div class="bar"><i style="width:${d.pct * 100}%"></i></div></td></tr>`; }).join('')}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function renderTickets() {
+  const p = plan;
+  if (!p.orders.length) { $('#v-tickets').innerHTML = noPlanHtml('Each picker’s tickets'); return; }
+  const pk = pickerById(selPicker);
+  const ts = pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
+  $('#v-tickets').innerHTML = `
+  <div class="panel"><div class="panel-h"><h2>Picker tickets</h2><span class="hint">Pick a person to see their tickets in order. Picking / Picked comes live from the Picker Group Board. When an order is packed, tap Finish packing and enter the pallet qty.</span></div>
+    <div class="picker-tabs">${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${x.group ? esc(groupOf(x.group).name) + (x.team ? ' ' + PR.TEAM_MARK[x.team] : '') + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
+  </div>
+  ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
+    <div class="seq">${i + 1}<small>${fmt12(t.start)}</small></div>
+    <div class="main tk-fields">
+      <div><span>Picklist #</span><b class="mono">${t.pl}</b></div>
+      <div><span>Order #</span><b class="mono">${esc(o.orderNumber)}</b>${t.parts > 1 ? `<small>Part ${t.part} of ${t.parts}</small>` : ''}</div>
+      <div><span>Cartons</span><b class="big">${t.cartons}</b></div>
+      <div><span>Pallets</span>${dn ? `<b class="big">${packed[t.id]}</b>` : '<small class="muted">after packing</small>'}</div>
+    </div>
+    <div class="side">${editing
+      ? `<form class="pack-form" data-pack="${esc(t.id)}"><label for="pq-${esc(t.id)}">Pallet qty</label><input type="number" id="pq-${esc(t.id)}" min="0" max="99" step="1" inputmode="numeric" required value="${dn ? packed[t.id] : ''}"><button class="btn primary small" type="submit">Save</button><button class="btn small" type="button" data-cancelpack="1">Cancel</button></form>`
+      : dn ? `<span class="pill ok">Packed · ${plural(packed[t.id], 'pallet')}</span><button class="btn small" type="button" data-startpack="${esc(t.id)}">Edit</button>`
+      : `${boardSt(t) === 'picking' ? '<span class="pill info">Picking</span>' : boardSt(t) === 'picked' ? '<span class="pill ok">Picked</span>' : ''}<button class="btn primary" type="button" data-startpack="${esc(t.id)}">Finish packing</button>`}</div>
+  </div>`; }).join('') : '<div class="panel muted">No tickets for this person.</div>'}`;
+}
+
+function renderRules() {
+  const s = settings;
+  const nf = (k, label, help, min, max, step = 1) => `<div class="field"><label for="s-${k}">${label}</label><input type="number" id="s-${k}" data-s="${k}" value="${s[k]}" min="${min}" max="${max}" step="${step}"><span class="help">${help}</span></div>`;
+  const tf = (k, label, help) => `<div class="field"><label for="s-${k}">${label}</label><input type="time" id="s-${k}" data-s="${k}" value="${s[k]}"><span class="help">${help}</span></div>`;
+  $('#v-rules').innerHTML = `
+  <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
+    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, only that person picks it. Turn off to let the planner hand everything out.</div></label></div>
+    <div class="form-grid">
+      ${tf('shiftStart', 'Shift start', 'First release window opens 8:30am')}
+      ${tf('shiftEnd', 'Shift end', 'Work after this rolls to tomorrow')}
+      ${tf('freightReadyBy', 'Freight ready by', 'LTL, Amazon and truckload shipping today')}
+      ${tf('parcelReadyBy', 'Small parcel ready by', 'UPS / FedEx / USPS / DHL pickup')}
+      ${nf('secPerCarton', 'Seconds per carton', 'Pick, label and place on the pallet', 1, 120)}
+      ${nf('cartonsPerPallet', 'Cartons per pallet (estimate)', 'Only for the time estimate; real pallet qty is entered at packing', 5, 500)}
+      ${nf('minPerPallet', 'Minutes per pallet', 'Build, wrap and label', 0, 60, 0.5)}
+      ${nf('minPerOrder', 'Minutes per order', 'Paperwork, travel, staging', 0, 60, 0.5)}
+      ${nf('maxTaskMin', 'Split orders longer than (min)', 'Big orders are split by pallets across pickers', 15, 480, 5)}
+    </div>
+  </div>
+  <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word in Order type, Reference or Notes.</span></div>
+    <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><input type="text" id="gk-${g.id}" data-gk="${g.id}" value="${esc(s.groupKeys[g.id] || '')}"><span class="help">Words in the Customer field, comma-separated</span></div>`).join('')}</div>
+    <div class="prio-grid">
+      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date (Order ready date), carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
+      <div><h3 style="color:var(--g-mfyc)">MFYC (Drop)</h3><ol><li>Previous-day lists</li><li>Pena</li><li>SS scan</li><li>All others</li></ol></div>
+      <div><h3 style="color:var(--g-ss)">SS (SUB)</h3><ol><li>Previous-day lists</li><li>VC / B2C / THD</li><li>AVC</li><li>Repack</li><li>All others</li><li>Vira</li></ol></div>
+    </div>
+    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date is read from Order ready date (Ship / appt date if blank).</p>
+  </div>
+  <div class="panel"><div class="panel-h"><h2>Pickers on shift</h2><span class="hint">Speed 1.0 is standard; experienced pickers 1.1–1.3, new hires 0.8–0.9. Names should match the Picker field in Order Intake.</span><div class="right"><button class="btn small" type="button" id="addPicker">Add picker</button></div></div>
+    <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Name</th><th>Group</th><th>LTL sub-team</th><th>Speed</th><th>Note</th><th></th></tr></thead>
+    <tbody>${pickers.map((pk, i) => `<tr>
+      <td><input type="text" id="pn-${pk.id}" data-p="${i}" data-f="name" value="${esc(pk.name)}"></td>
+      <td><select id="pg-${pk.id}" data-p="${i}" data-f="group">${PR.GROUPS.map(g => `<option value="${g.id}" ${pk.group === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></td>
+      <td><select id="pt-${pk.id}" data-p="${i}" data-f="team" ${pk.group === 'etek' ? '' : 'disabled'}><option value="">${pk.group === 'etek' ? 'Any' : '—'}</option><option value="1" ${pk.team === '1' ? 'selected' : ''}>LTL ①</option><option value="2" ${pk.team === '2' ? 'selected' : ''}>LTL ②</option></select></td>
+      <td><input type="number" id="ps-${pk.id}" data-p="${i}" data-f="speed" value="${pk.speed}" min="0.3" max="2" step="0.05" style="width:70px"></td>
+      <td><input type="text" id="pnote-${pk.id}" data-p="${i}" data-f="note" value="${esc(pk.note || '')}"></td>
+      <td><button class="btn small" type="button" data-del="${i}" ${pickers.length <= 1 ? 'disabled' : ''}>Remove</button></td></tr>`).join('')}</tbody></table></div>
+  </div>`;
+}
+
+// ---------- CSV in Order Intake format ----------
+function parseCSV(text) {
+  text = text.replace(/^﻿/, '');
+  const first = text.split('\n')[0];
+  const delim = first.includes('\t') ? '\t' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === delim) { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim()));
+}
+const headerKey = v => String(v ?? '').toLowerCase().replace(/#/g, 'number').replace(/[^a-z0-9]/g, '');
+// Same field keys and synonyms as Order Intake
+const FIELDS = {
+  orderNumber: ['ordernumber', 'order', 'orderno', 'dn', 'dnnumber', 'deliverynumber', 'delivery', 'sonumber', 'salesorder', 'shipmentnumber', 'pickticket'],
+  customer: ['customer', 'customername', 'client', 'account', 'shipto', 'shiptoname', 'consignee'],
+  releaseDate: ['releasedate', 'released', 'releasedat', 'releasedtowarehouse', 'releasedon', 'orderdate'],
+  releaseTime: ['releasetime', 'releasewindow', 'releasedtime', 'cstime', 'timewindow'],
+  cartons: ['cartons', 'carton', 'ctns', 'ctn', 'cartonqty', 'boxes', 'cases'],
+  pallets: ['pallets', 'pallet', 'plts', 'plt', 'palletqty', 'skids'],
+  picker: ['picker', 'pickername', 'pickedby', 'assignedpicker', 'assignedto'],
+  refType: ['referencetype', 'reftype'], reference: ['reference', 'ref', 'po', 'ponumber', 'arn', 'arnnumber'],
+  orderType: ['ordertype', 'type', 'shipmenttype', 'service', 'mode'],
+  carrier: ['carrier', 'carriername', 'shipvia'], scac: ['scac'], proBol: ['probol', 'pro', 'bol', 'pronumber', 'bolnumber'], vrid: ['vrid', 'loadid'],
+  readyDate: ['orderreadydate', 'readydate', 'orderready'], shipDate: ['shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
+  destination: ['destination', 'dest', 'shiptocity', 'city'], notes: ['notes', 'note', 'comments', 'remarks'],
+  status: ['status', 'statusreleasedcancelled', 'orderstatus'], floorStatus: ['floorstatus'],
+};
+function importText(text, fileName) {
+  const rows = parseCSV(text);
+  if (rows.length < 2) throw new Error('The file is empty or only has a header row.');
+  // find the header row (title rows above it are skipped)
+  let hi = rows.slice(0, 10).findIndex(r => r.some(c => ['ordernumber', 'order', 'dn', 'deliverynumber'].includes(headerKey(c))));
+  if (hi < 0) hi = 0;
+  const head = rows[hi].map(headerKey);
+  const idx = {};
+  for (const [k, syn] of Object.entries(FIELDS)) { let i = -1; for (const s of syn) { i = head.indexOf(s); if (i >= 0) break; } idx[k] = i; }
+  if (idx.orderNumber < 0) throw new Error('No "Order #" column found. Use the CSV from Order Intake → Export CSV.');
+  const out = []; let skipped = { cancelled: 0, done: 0, bad: 0 };
+  const yr = new Date().getFullYear();
+  for (const r of rows.slice(hi + 1)) {
+    const g = k => idx[k] >= 0 ? String(r[idx[k]] ?? '').trim() : '';
+    const num = g('orderNumber'); if (!num) { skipped.bad++; continue; }
+    if (/cancel/i.test(g('status'))) { skipped.cancelled++; continue; }
+    if (/shipped|at dock|^staged/i.test(g('floorStatus'))) { skipped.done++; continue; }
+    const relRaw = g('releaseDate');
+    let relDate = parseDate(relRaw, yr);
+    let relMin = parseReleaseTime(g('releaseTime'));
+    if (isNaN(relMin)) { const m = /(\d{1,2}:\d{2}\s*(am|pm)?)/i.exec(relRaw); if (m) relMin = parseReleaseTime(m[1]); }
+    const int = v => { const n = parseInt(String(v).replace(/,/g, ''), 10); return isNaN(n) ? 0 : n; };
+    out.push({ orderNumber: num, customer: g('customer'), releaseDate: relDate, releaseTime: g('releaseTime'), relMin, cartons: int(g('cartons')), pallets: int(g('pallets')), picker: g('picker'),
+      refType: g('refType'), reference: g('reference'), orderType: g('orderType'), carrier: g('carrier'), scac: g('scac'), proBol: g('proBol'), vrid: g('vrid'),
+      readyDate: parseDate(g('readyDate'), yr), shipDate: parseDate(g('shipDate'), yr), destination: g('destination'), notes: g('notes'), status: g('status') || 'Released', floorStatus: g('floorStatus') || 'Waiting', source: 'Intake export' });
+  }
+  if (!out.length) throw new Error('No open orders found in the file (all rows were cancelled, already staged/shipped, or had no Order #).');
+  // plan day: the latest release date in the file
+  const days = out.map(o => o.releaseDate).filter(Boolean).sort();
+  const day = days.length ? days[days.length - 1] : today;
+  data = { day, orders: out, pending: [], source: 'import', fileName: fileName || '', arranged: [], runs: [], released: 0 };
+  planDay = day; packed = {};
+  saveData(); saveAll();
+  return { n: out.length, skipped, day };
+}
+function toCSV() {
+  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'Order ready date'], ['shipDate', 'Ship / appt date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
+  const q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return [cols.map(c => c[1]).join(',')].concat(data.orders.map(o => cols.map(([k]) => q(o[k])).join(','))).join('\n');
+}
+
+// ---------- events ----------
+function show(v) {
+  document.querySelectorAll('nav.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.view === v));
+  document.querySelectorAll('section.view').forEach(s => s.hidden = s.id !== 'v-' + v);
+  window.scrollTo(0, 0);
+}
+document.querySelector('nav.tabs').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
+const rerenderKeepScroll = () => { const y = window.scrollY; renderDash(); renderTickets(); window.scrollTo(0, y); };
+document.addEventListener('click', e => {
+  const go = e.target.closest('[data-goto]'); if (go) { show(go.dataset.goto); return; }
+  const tk = e.target.closest('[data-ticket]');
+  if (tk) { selPicker = tk.dataset.picker; renderTickets(); show('tickets'); const el = document.getElementById('tk-' + tk.dataset.ticket); if (el) { el.scrollIntoView({ block: 'start' }); window.scrollBy(0, -120); } return; }
+  const st = e.target.closest('[data-startpack]'); if (st) { packing = st.dataset.startpack; renderTickets(); const inp = document.getElementById('pq-' + packing); if (inp) inp.focus(); return; }
+  if (e.target.closest('[data-cancelpack]')) { packing = null; renderTickets(); return; }
+  const sp = e.target.closest('[data-sel]'); if (sp) { selPicker = sp.dataset.sel; renderTickets(); return; }
+  const f = e.target.closest('[data-filter]'); if (f) { intakeFilter = f.dataset.filter; renderIntake(); return; }
+  const id = e.target.closest('button')?.id;
+  if (id === 'runBtn') return runArrangement();
+  if (id === 'liveBtn') return live ? loadLive(false).then(ok => ok && toast('Orders refreshed')) : goLive();
+  if (id === 'goLiveBtn') return goLive();
+  if (id === 'receiveBtn') return releaseNextWindow();
+  if (id === 'vcdfBtn') return vcdfArrives();
+  if (id === 'resetRules') { settings = { ...DEFAULT_SETTINGS, groupKeys: { ...PR.DEFAULT_KEYS } }; pickers = structuredClone(DEFAULT_PICKERS); saveRules(); renderAll(); toast('Default rules restored'); return; }
+  if (id === 'addPicker') { pickers.push({ id: 'p' + Date.now(), name: 'New picker', speed: 1, note: '', group: 'etek', team: '' }); saveRules(); renderAll(); return; }
+  const del = e.target.closest('[data-del]'); if (del) { pickers.splice(+del.dataset.del, 1); saveRules(); renderAll(); return; }
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.id === 'planDate') { if (el.value) { planDay = el.value; data.day = planDay; saveData(); renderAll(); toast('Re-planned for ' + shortDay(planDay)); } return; }
+  if (el.dataset.s) {
+    const k = el.dataset.s;
+    if (el.type === 'checkbox') settings[k] = el.checked;
+    else if (el.type === 'time') settings[k] = el.value || DEFAULT_SETTINGS[k];
+    else { const v = parseFloat(el.value); if (isNaN(v)) return; settings[k] = Math.max(+el.min || 0, Math.min(+el.max || 999, v)); }
+    saveRules(); renderAll(); toast('Re-planned with the new rules'); return;
+  }
+  if (el.dataset.gk) { settings.groupKeys[el.dataset.gk] = el.value; saveRules(); renderAll(); toast('Groups re-matched and re-planned'); return; }
+  if (el.dataset.p != null) {
+    const pk = pickers[+el.dataset.p];
+    if (el.dataset.f === 'speed') { const v = parseFloat(el.value); if (v > 0) pk.speed = v; } else pk[el.dataset.f] = el.value;
+    if (el.dataset.f === 'group' && el.value !== 'etek') pk.team = '';
+    saveRules(); renderAll(); toast('Assignments updated');
+  }
+});
+document.addEventListener('submit', e => {
+  const f = e.target.closest('[data-pack]'); if (!f) return;
+  e.preventDefault();
+  const v = parseInt(f.querySelector('input').value, 10);
+  if (isNaN(v) || v < 0) return;
+  packed[f.dataset.pack] = v; packing = null; saveAll(); rerenderKeepScroll(); toast(`Packed: ${plural(v, 'pallet')}`);
+  pushStatus(f.dataset.pack, 'packed', v);
+});
+$('#simBtn').addEventListener('click', () => {
+  if (!plan.tasks.length) { toast('Run the picking arrangement first'); show('intake'); return; }
+  const prog = aggDone(plan.tasks);
+  const tl = plan.shift0 + (plan.finish - plan.shift0) * Math.min(1, prog.pct + 0.2);
+  for (const t of plan.tasks) if (t.end <= tl && packed[t.id] == null) packed[t.id] = Math.max(t.cartons > 12 ? 1 : 0, Math.round(t.cartons / settings.cartonsPerPallet));
+  saveAll(); renderAll(); toast(`Simulated up to ${fmt12(tl)}`);
+});
+$('#resetBtn').addEventListener('click', () => { packed = {}; boardStatus = {}; store.set(PR.STATUS_KEY, {}); saveAll(); renderAll(); toast('Progress cleared on both pages'); });
+const msg = (t, ok) => { $('#importMsg').innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${esc(t)}</div>`; };
+function doImport(text, name) {
+  try {
+    goOffline();
+    const r = importText(text, name); renderAll();
+    const sk = [r.skipped.cancelled && `${r.skipped.cancelled} cancelled`, r.skipped.done && `${r.skipped.done} already staged or shipped`, r.skipped.bad && `${r.skipped.bad} without Order #`].filter(Boolean).join(', ');
+    msg(`Loaded ${plural(r.n, 'open order')} into Order Intake, planning ${shortDay(r.day)}.${sk ? ' Left out: ' + sk + '.' : ''} Open Order Intake and run the arrangement.`, true);
+  } catch (err) { msg(err.message, false); }
+}
+$('#importBtn').addEventListener('click', () => { const t = $('#pasteIn').value; if (!t.trim()) { msg('Paste rows or choose a file first.', false); return; } doImport(t, 'pasted rows'); });
+$('#fillTplBtn').addEventListener('click', () => { $('#pasteIn').value = toCSV(); });
+$('#copyBtn').addEventListener('click', async () => { const ta = $('#pasteIn'); if (!ta.value) ta.value = toCSV(); try { await navigator.clipboard.writeText(ta.value); toast('Copied'); } catch { ta.select(); toast('Selected. Press Ctrl+C to copy.'); } });
+$('#sampleBtn').addEventListener('click', () => { goOffline(); data = genSample(today); planDay = today; packed = {}; store.del('opp.data'); saveAll(); renderAll(); msg('Sample orders restored. Open Order Intake and run the arrangement.', true); });
+function readFile(f) { const r = new FileReader(); r.onload = () => doImport(r.result, f.name); r.readAsText(f, 'utf-8'); }
+$('#fileIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) readFile(f); e.target.value = ''; });
+const drop = $('#drop');
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) readFile(f); });
+
+setInterval(() => { if (live && document.visibilityState === 'visible') loadLive(true); }, LIVE_REFRESH_MS);
+document.addEventListener('visibilitychange', () => { if (live && document.visibilityState === 'visible') loadLive(true); });
+window.addEventListener('storage', e => {
+  if (e.key === PR.STATUS_KEY) { boardStatus = store.get(PR.STATUS_KEY, {}) || {}; rerenderKeepScroll(); }
+  else if (e.key === 'opp.packed') { packed = store.get('opp.packed', {}) || {}; rerenderKeepScroll(); }
+});
+renderAll();
+if (live) loadLive(false);
+else if (store.get('opp.mode', '') !== 'offline') goLive();
+})();
+</script>
+</body>
+</html>

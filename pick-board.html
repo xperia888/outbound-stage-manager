@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Picker Group Board</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&display=swap">
+<style>
+/* VOICE work: the floor lead's board for today's pick lists
+   IDEA the whiteboard turned into a dispatch board: three picker-group columns, numbered priority lanes
+   PICTURE the board itself, each lane listing pick lists in the order they should be picked
+   COLOUR same console palette as the Pick Planner; safety yellow marks "next up", one hue per group
+   TYPE Barlow Condensed + IBM Plex Sans, JetBrains Mono for list/order numbers
+   LAYOUT laptop: three columns side by side; under 1000px: group switcher, one column at a time */
+:root {
+  --bg: #EEF1F4; --surface: #FFFFFF; --sunk: #E3E8ED; --ink: #15202B; --muted: #5A6774; --line: #D4DBE2;
+  --accent: #F2B705; --accent-ink: #6E5100; --accent-soft: #FFF4CC;
+  --ok: #23845A; --ok-soft: #DDF2E7; --warn: #B86E00; --warn-soft: #FCEBD0; --bad: #C2372C; --bad-soft: #FBE1DE; --info: #2F6FB3; --info-soft: #DDEAF8;
+  --g-etek: #2F6FB3; --g-mfyc: #8456C2; --g-ss: #2C9483;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-display: "Barlow Condensed", "Arial Narrow", "IBM Plex Sans", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --r: 8px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0E141A; --surface: #17202A; --sunk: #111920; --ink: #E5EAF0; --muted: #98A6B3; --line: #2A3743;
+  --accent: #F5C022; --accent-ink: #F5C022; --accent-soft: #3A3010;
+  --ok: #47C08A; --ok-soft: #143628; --warn: #F0A23A; --warn-soft: #3A2A12; --bad: #F06A5E; --bad-soft: #3D1A17; --info: #6AA6E8; --info-soft: #16283C;
+  --g-etek: #5B9BE0; --g-mfyc: #A983E6; --g-ss: #45BFAA; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0E141A; --surface: #17202A; --sunk: #111920; --ink: #E5EAF0; --muted: #98A6B3; --line: #2A3743;
+  --accent: #F5C022; --accent-ink: #F5C022; --accent-soft: #3A3010;
+  --ok: #47C08A; --ok-soft: #143628; --warn: #F0A23A; --warn-soft: #3A2A12; --bad: #F06A5E; --bad-soft: #3D1A17; --info: #6AA6E8; --info-soft: #16283C;
+  --g-etek: #5B9BE0; --g-mfyc: #A983E6; --g-ss: #45BFAA; color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 14px; line-height: 1.45; overflow-x: clip; margin: 0; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 30; background: var(--surface); }
+.wrap { max-width: 1360px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.mono { font-family: var(--f-mono); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); }
+.top-row { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; padding-block: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark { width: 30px; height: 30px; border-radius: 6px; background: repeating-linear-gradient(135deg, var(--accent) 0 6px, var(--ink) 6px 12px); flex: none; }
+.brand h1 { margin: 0; font-family: var(--f-display); font-size: 26px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; line-height: 1.05; }
+.brand small { display: block; color: var(--muted); font-size: 12px; font-family: var(--f-body); text-transform: none; letter-spacing: 0; font-weight: 400; }
+.controls { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.tag.sample { background: var(--accent-soft); color: var(--accent-ink); }
+.sw { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface); padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.sw[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.sw .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.sw[aria-pressed="true"] .dot { background: var(--accent); }
+.gtabs { display: none; gap: 6px; padding-bottom: 10px; }
+.gtabs button { flex: 1; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 8px 6px; cursor: pointer; font-weight: 700; font-family: var(--f-display); font-size: 17px; letter-spacing: .02em; border-top: 4px solid var(--gc); }
+.gtabs button[aria-selected="true"] { background: var(--sunk); }
+.gtabs small { display: block; font-family: var(--f-body); font-weight: 400; font-size: 11px; color: var(--muted); letter-spacing: 0; }
+main { padding-block: 16px 60px; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; }
+.kpi b { display: block; font-family: var(--f-display); font-size: 30px; line-height: 1.05; font-weight: 700; }
+.kpi span { color: var(--muted); font-size: 12px; }
+.emptybig { text-align: center; padding: 48px 16px; display: grid; gap: 12px; justify-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); margin-top: 16px; }
+.emptybig h2 { margin: 0; font-family: var(--f-display); font-size: 28px; }
+.emptybig p { margin: 0; color: var(--muted); max-width: 56ch; }
+a.sw.back { text-decoration: none; color: var(--info); font-weight: 700; border-color: var(--info); }
+.tag.synced { background: var(--ok-soft); color: var(--ok); }
+.chip.pk { background: transparent; border: 1px solid var(--line); }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 50; }
+[hidden] { display: none !important; }
+.kpi.warn b { color: var(--warn); } .kpi.bad b { color: var(--bad); }
+.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.col { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); border-top: 5px solid var(--gc); overflow: hidden; }
+.col-h { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+.col-h .row1 { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.col-h h2 { margin: 0; font-family: var(--f-display); font-size: 28px; font-weight: 800; letter-spacing: .02em; line-height: 1; color: var(--gc); }
+.col-h .kind { font-size: 12px; color: var(--muted); }
+.col-h .crew { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.stats { display: flex; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.stats b { color: var(--ink); font-size: 15px; font-family: var(--f-mono); font-weight: 700; }
+.prog { height: 6px; background: var(--sunk); border-radius: 3px; margin-top: 8px; overflow: hidden; display: flex; }
+.prog i { display: block; height: 100%; }
+.prog .d { background: var(--ok); } .prog .p { background: var(--accent); }
+.lane { border-bottom: 1px solid var(--line); }
+.lane:last-child { border-bottom: 0; }
+.lane-h { display: flex; align-items: center; gap: 10px; padding: 9px 14px; background: var(--sunk); }
+.num { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--gc); color: var(--gc); display: grid; place-items: center; font-family: var(--f-display); font-weight: 800; font-size: 16px; line-height: 1; }
+.lane.prev .num { border-color: var(--warn); color: var(--warn); font-size: 15px; }
+.lane-h .t { font-weight: 700; font-size: 14px; }
+.lane-h .rule { display: block; font-size: 11.5px; color: var(--muted); font-weight: 400; }
+.lane-h .cnt { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; text-align: right; }
+.lane-h .cnt b { color: var(--ink); font-family: var(--f-mono); }
+.lane.prev .lane-h { background: var(--warn-soft); }
+.sub { padding: 6px 14px 2px 50px; font-size: 11.5px; font-weight: 700; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.sub .mini { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--muted); display: grid; place-items: center; font-size: 10.5px; }
+ol.lists { list-style: none; margin: 0; padding: 4px 8px 8px; }
+li.pl { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 7px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
+li.pl:hover { background: var(--sunk); }
+li.pl .seq { font-family: var(--f-mono); font-size: 11px; color: var(--muted); text-align: right; }
+li.pl .ids { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+li.pl .ids .plno { font-family: var(--f-mono); font-weight: 700; font-size: 13.5px; }
+li.pl .ids .ord { font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+li.pl .ctn { text-align: right; font-family: var(--f-mono); font-weight: 700; font-size: 14px; white-space: nowrap; }
+li.pl .ctn small { font-family: var(--f-body); font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 2px; }
+li.pl .meta { grid-column: 2 / 4; display: flex; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+.chip { display: inline-block; padding: 0 6px; border-radius: 4px; background: var(--sunk); color: var(--ink); font-size: 11px; line-height: 18px; white-space: nowrap; }
+.chip.key { background: color-mix(in srgb, var(--gc) 16%, transparent); color: var(--ink); }
+.chip.old { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+li.pl.next { background: var(--accent-soft); border-color: var(--accent); }
+li.pl.next .seq { color: var(--accent-ink); font-weight: 700; }
+li.pl .st { font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; line-height: 18px; white-space: nowrap; }
+li.pl .st.next { background: var(--accent); color: #1B1400; }
+li.pl .st.picking { background: var(--info-soft); color: var(--info); }
+li.pl.done { opacity: .5; }
+li.pl.done .plno { text-decoration: line-through; }
+li.pl .st.done { background: var(--ok-soft); color: var(--ok); }
+.empty { padding: 10px 14px 12px 50px; color: var(--muted); font-size: 12.5px; font-style: italic; }
+.notes { margin-top: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; }
+.notes h3 { margin: 0 0 6px; font-family: var(--f-display); font-size: 20px; font-weight: 700; }
+.notes ul { margin: 0; padding-left: 18px; color: var(--muted); }
+.notes li { margin: 3px 0; }
+.notes b { color: var(--ink); }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 0 0 12px; align-items: center; }
+@media (max-width: 1000px) {
+  .gtabs { display: flex; }
+  .board { grid-template-columns: minmax(0, 1fr); }
+  .col:not(.on) { display: none; }
+}
+@media (max-width: 520px) {
+  #q { width: 100%; order: -1; }
+  .controls { margin-left: 0; }
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sub { padding-left: 14px; }
+  .empty { padding-left: 14px; }
+}
+.lane.cut .lane-h { background: var(--bad-soft); }
+.lane.cut .num { border-color: var(--bad); color: var(--bad); }
+.lane.prev .num { font-size: 14px; }
+.chip.cut { background: var(--bad-soft); color: var(--bad); font-weight: 700; }
+.sw.add { border-color: var(--bad); color: var(--bad); font-weight: 700; }
+.teams { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.team { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; padding: 3px 8px; border-radius: 6px; background: var(--sunk); white-space: nowrap; }
+.team b { font-family: var(--f-mono); }
+.team .lbl { color: var(--muted); }
+.sub.team-h { padding-top: 10px; color: var(--ink); }
+.sub.team-h .mini { border-color: var(--gc); color: var(--gc); }
+.sub.team-h span.c { color: var(--muted); font-weight: 400; margin-left: auto; }
+.flash { animation: flash 1.6s ease-out; }
+li.pl.g { border-left: 3px solid var(--gc); border-radius: 0 6px 6px 0; margin-left: 4px; }
+li.pl.g.next { border-left-color: var(--accent); }
+li.grp-h { margin: 6px 0 0 4px; padding: 3px 8px 1px 11px; border-left: 3px solid var(--gc); font-size: 11.5px; font-weight: 700; color: var(--gc); }
+li.grp-h b { font-family: var(--f-mono); }
+#q { width: 300px; max-width: 100%; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 6px 10px; font-size: 16px; color: var(--ink); }
+.qinfo { font-size: 13px; font-weight: 700; margin: -4px 0 10px; }
+.qinfo:empty { display: none; }
+.board.h { grid-template-columns: minmax(0, 1fr); }
+.col.h .lanes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(280px, 1fr); overflow-x: auto; align-items: start; scroll-snap-type: x proximity; }
+.col.h .lane { border-bottom: 0; border-right: 1px solid var(--line); scroll-snap-align: start; min-height: 100%; }
+.col.h .lane:last-child { border-right: 0; }
+.col.h .lane-h { flex-wrap: wrap; align-items: flex-start; }
+.col.h .lane-h .cnt { flex-basis: 100%; margin-left: 0; padding-left: 36px; text-align: left; }
+.col.h .lane-h .cnt br { display: none; }
+.lane-h .sep { display: none; } .col.h .lane-h .sep { display: inline; }
+.col.h .lane-h .cnt b + * { margin-left: 4px; }
+.col.h .col-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+.col.h .col-h .stats, .col.h .col-h .teams { margin-top: 0; }
+.col.h .col-h .prog { flex: 1 1 160px; margin-top: 0; }
+@keyframes flash { from { background: color-mix(in srgb, var(--bad) 30%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
+</style>
+<link rel="stylesheet" href="pick-theme.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div class="top-row">
+      <div class="brand"><div class="brand-mark"></div><h1>Picker Group Board<small id="dayLbl">Pick lists from the Pick Planner, arranged by the whiteboard priorities</small></h1></div>
+      <div class="controls">
+        <a class="sw back" href="pick-planner.html">← Pick Planner</a>
+        <span class="tag synced" id="syncTag">Synced</span>
+        <button class="sw" id="tLive" type="button">Sign in</button>
+        <input id="q" type="search" placeholder="Search pick list, order, channel, carrier, picker" aria-label="Search pick lists" autocomplete="off">
+        <button class="sw" id="tLayout" aria-pressed="false"><span class="dot"></span>Lanes side by side</button>
+        <button class="sw" id="tGroup" aria-pressed="false" title="Needs item data per pick list"><span class="dot"></span>Group same item</button>
+        <button class="sw" id="tDone" aria-pressed="false"><span class="dot"></span>Hide picked</button>
+        <button class="sw" id="tReset">Clear statuses</button>
+      </div>
+    </div>
+    <div class="gtabs" role="tablist" id="gtabs"></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="emptyState" hidden class="emptybig">
+    <h2>No pick lists yet</h2>
+    <p>This board shows the pick lists the Pick Planner makes. Open the planner, run the picking arrangement, and the lists appear here right away.</p>
+    <a class="sw back" href="pick-planner.html">Open the Pick Planner</a>
+  </div>
+  <div id="boardWrap">
+  <div class="summary" id="summary"></div>
+  <div class="legend"><span><span class="chip" style="background:var(--accent);color:#1B1400;font-weight:700">NEXT</span> the list each group or sub-team picks next</span><span id="lgGroup" hidden><span class="chip" style="border-left:3px solid var(--info)">bar</span> lists with the same item, picked back to back</span><span>Tap a list: waiting → picking → picked. The planner's tickets show it live.</span></div>
+  <div class="qinfo" id="qInfo" aria-live="polite"></div>
+  <div class="board" id="board"></div>
+  <div class="notes">
+    <h3>How this board and the Pick Planner share data</h3>
+    <ul>
+      <li><b>One set of pick lists.</b> The planner turns Order Intake orders into pick lists (PL numbers) and assigns pickers by group. This board shows those same lists, in the same priority order, from the same rules file.</li>
+      <li><b>Status goes both ways.</b> Picking / Picked set here shows on the planner's Picker Tickets; a ticket packed in the planner shows as Picked here. Signed in, both pages read and write the Pick Plan tab in the Google Sheet, so every device sees the same lists and statuses (the board refreshes every 20 seconds).</li>
+      <li><b>Every group:</b> previous-day lists first, oldest first. <b>Etek:</b> every VCDF order cuts in ahead of everything, then LTL (FRD date, carrier, SKU count) split across sub-teams ① and ②, then Drop: TikTok, all others. <b>MFYC:</b> Pena, SS scan, all others. <b>SS:</b> VC / B2C / THD, AVC, Repack, all others, Vira last.</li>
+      <li><b>Not in Order Intake yet:</b> SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with for now.</li>
+    </ul>
+  </div>
+  </div>
+</main>
+<div class="toast" id="toast" hidden></div>
+
+<script src="pick-rules.js"></script>
+<script src="pick-cloud.js"></script>
+<script>
+{
+const PR = window.PickRules;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const shortDay = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }); };
+let toastT; const toast = t => { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 2400); };
+const COLORS = { etek: 'var(--g-etek)', mfyc: 'var(--g-mfyc)', ss: 'var(--g-ss)' };
+
+let feed = null, status = {}, packed = {};
+const ui = Object.assign({ hideDone: false, groupItems: false, horiz: false, tab: 'etek' }, store.get(PR.UI_KEY, {}) || {});
+const saveUi = () => store.set(PR.UI_KEY, ui);
+// Live: the plan and statuses come from the Google Sheet (Pick Plan tab) and are mirrored into this browser's storage
+const PC = window.PickCloud;
+const POLL_MS = 20000;
+let live = PC.signedIn(), liveErr = '', pulling = false;
+function mirror(map) { const sp = PC.splitStatus(map); store.set(PR.STATUS_KEY, sp.status); store.set(PR.PACKED_KEY, sp.packed); }
+async function pull() {
+  if (!live || pulling) return;
+  pulling = true;
+  const r = await PC.call('loadPickPlan');
+  pulling = false;
+  if (!r.ok) {
+    liveErr = r.error || 'Could not load the plan';
+    if (r.unauthorized) { live = false; if (await PC.askSignIn('That code no longer works. Please sign in again.', { offline: 'Not now' })) { live = true; return pull(); } }
+    render(); return;
+  }
+  liveErr = '';
+  const f = PC.planToFeed(r.plan, r.planUpdatedAt);
+  if (f) store.set(PR.FEED_KEY, f); else store.set(PR.FEED_KEY, null);
+  mirror(r.status);
+  render();
+}
+async function pushStatus(id, s) {
+  if (!live) return;
+  const r = await PC.call('setPickStatus', [id, s, PC.userName()]);
+  if (!r.ok) { toast('Not saved: ' + (r.error || 'error')); return pull(); }
+  mirror(r.status); render();
+}
+function liveTag() {
+  const b = $('#tLive');
+  b.textContent = live ? `Live · ${PC.warehouseName()}` : 'Sign in';
+  b.setAttribute('aria-pressed', live);
+  b.title = live ? 'Plan and statuses come from the Google Sheet. Click to refresh now.' : 'Sign in to see the live plan on every device';
+}
+function load() { feed = store.get(PR.FEED_KEY, null); status = store.get(PR.STATUS_KEY, {}) || {}; packed = store.get(PR.PACKED_KEY, {}) || {}; }
+const st = o => packed[o.id] != null ? 'picked' : (status[o.id] || 'waiting');
+let query = '';
+
+function chips(o, lane, g) {
+  const c = [];
+  if (o.channel === 'VCDF' && o.at) c.push(`<span class="chip cut">Released ${esc(o.at)}</span>`);
+  if (o.prev) c.push(`<span class="chip old">${o.prev === 1 ? '1 day old' : o.prev + ' days old'}</span>`);
+  if (o.lane === 'ltl') c.push(`<span class="chip key">FRD ${esc(shortDay(o.frd).replace(/^\w+, /, '') || '—')}</span>`, `<span class="chip">${esc(o.carrier || 'No carrier')}</span>`);
+  else c.push(`<span class="chip key">${esc(o.channel)}</span>`);
+  if (lane.prev) { const l = g.lanes.find(x => x.id === o.lane); if (l) c.push(`<span class="chip">from lane ${l.n} ${esc(l.t)}</span>`); }
+  if (o.unmatched) c.push('<span class="chip" title="Customer not matched to a group in the planner Rules">group?</span>');
+  if (o.picker) c.push(`<span class="chip pk">${esc(o.picker)}${o.start ? ' · ' + esc(o.start) : ''}</span>`);
+  if (ui.groupItems && o.item) c.push(`<span class="chip">${esc(o.item)}</span>`);
+  return c.join('');
+}
+
+function render() {
+  load();
+  liveTag();
+  $('#emptyState').hidden = !!(feed && feed.lists);
+  $('#boardWrap').hidden = !(feed && feed.lists);
+  if (!feed || !feed.lists) return;
+  const lists = feed.lists;
+  const hasItems = lists.some(o => o.item);
+  $('#tGroup').hidden = !hasItems;
+  if (!hasItems) ui.groupItems = false;
+  $('#dayLbl').textContent = `${shortDay(feed.day)} · ${feed.source} · pick lists from the Pick Planner`;
+  $('#syncTag').textContent = liveErr ? 'Offline: ' + liveErr : `${live ? 'Planned' : 'Synced'} ${new Date(feed.updated).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+  $('#syncTag').classList.toggle('synced', !liveErr);
+  $('#tDone').setAttribute('aria-pressed', ui.hideDone);
+  $('#tGroup').setAttribute('aria-pressed', !!ui.groupItems);
+  $('#tLayout').setAttribute('aria-pressed', !!ui.horiz);
+  $('#lgGroup').hidden = !ui.groupItems;
+  $('#board').classList.toggle('h', !!ui.horiz);
+  const q = query.trim().toLowerCase(), groupHits = {};
+  const hit = o => !q || [o.pl, o.order, o.channel, o.carrier, o.frd, o.picker, ui.groupItems ? o.item : ''].join(' ').toLowerCase().includes(q);
+  let totL = 0, totC = 0, prevL = 0, cutL = 0, picking = 0;
+  const cols = PR.GROUPS.map(g => {
+    const lanes = PR.arrange(g, lists.filter(o => o.group === g.id), { groupItems: ui.groupItems });
+    const all = lanes.flatMap(l => l.items), next = PR.nextMap(g, lanes, st);
+    const d = all.filter(o => st(o) === 'picked').length, p = all.filter(o => st(o) === 'picking').length;
+    const ctn = all.reduce((s, o) => s + o.cartons, 0), ctnLeft = all.filter(o => st(o) !== 'picked').reduce((s, o) => s + o.cartons, 0);
+    totL += all.length - d; totC += ctnLeft; picking += p;
+    prevL += all.filter(o => o.prev && st(o) !== 'picked').length; cutL += all.filter(o => o.channel === 'VCDF' && g.id === 'etek' && st(o) !== 'picked').length;
+    let lastG = null, matches = 0;
+    const pos = new Map(all.map((o, i) => [o.id, i + 1]));
+    const row = (o, l) => {
+      let gh = '';
+      if (o.gsize > 1 && lastG !== o.gid) gh = `<li class="grp-h">Same item <b>${esc(o.item)}</b> · ${o.gsize} lists, pick together</li>`;
+      lastG = o.gsize > 1 ? o.gid : null;
+      const s = st(o), isNext = o.id in next;
+      const badge = isNext ? `<span class="st next">NEXT${next[o.id] ? ' · ' + PR.TEAM_MARK[next[o.id]] : ''}</span>` : s === 'picking' ? '<span class="st picking">Picking</span>' : s === 'picked' ? `<span class="st done">${packed[o.id] != null ? 'Packed' : 'Picked'}</span>` : '';
+      return `${gh}<li class="pl ${o.gsize > 1 ? 'g' : ''} ${isNext ? 'next' : ''} ${s === 'picked' ? 'done' : ''}" data-id="${esc(o.id)}" tabindex="0" role="button" aria-label="${esc(o.pl)}, ${s}">
+        <span class="seq">${s === 'picked' ? '✓' : pos.get(o.id)}</span>
+        <span class="ids"><span class="plno">${esc(o.pl || o.id)}</span><span class="ord">${esc(o.order)}${o.parts > 1 ? ` · part ${o.part}/${o.parts}` : ''}</span>${badge}</span>
+        <span class="ctn">${o.cartons}<small>ctn</small></span>
+        <span class="meta">${chips(o, l, g)}</span></li>`;
+    };
+    const view = ui.horiz ? lanes.flatMap(l => {
+      if (l.ltl && g.teams) return g.teams.map(t => ({ ...l, ltl: false, team: t, t: `LTL ${PR.TEAM_MARK[t]} sub-team`, rule: 'FRD date · Carrier · SKU count', items: l.items.filter(o => o.team === t) }));
+      if (l.subs) { const subs = [...new Set(l.items.map(o => o.sub))].sort(); if (subs.length) return subs.map(sb => ({ ...l, subs: null, t: `${l.t} · ${l.subs[sb]}`, rule: `Sub-step ${sb + 1}`, items: l.items.filter(o => o.sub === sb) })); }
+      return [l];
+    }) : lanes;
+    const lanesHtml = view.map(l => {
+      lastG = null;
+      if (l.prev && !l.items.length) return '';
+      const left = l.items.filter(o => st(o) !== 'picked');
+      const shown = (ui.hideDone ? left : l.items).filter(hit);
+      if (q && !shown.length) return '';
+      matches += shown.length;
+      let body = '';
+      if (l.ltl && g.teams) {
+        body = g.teams.map(t => { lastG = null; const mine = shown.filter(o => o.team === t), tAll = l.items.filter(o => o.team === t);
+          if (q && !mine.length) return '';
+          return `<li class="sub team-h"><span class="mini">${t}</span>LTL ${PR.TEAM_MARK[t]} sub-team<span class="c">${tAll.filter(o => st(o) !== 'picked').reduce((s, o) => s + o.cartons, 0)} ctn left</span></li>` + mine.map(o => row(o, l)).join(''); }).join('');
+      } else {
+        let lastSub = -1;
+        body = shown.map(o => { let h = ''; if (l.subs && o.sub !== lastSub) { lastSub = o.sub; h = `<li class="sub"><span class="mini">${o.sub + 1}</span>${esc(l.subs[o.sub])}</li>`; } return h + row(o, l); }).join('');
+      }
+      const emptyTxt = l.cut ? 'No VCDF orders right now' : l.items.length ? 'All picked' : 'No lists in the plan';
+      return `<section class="lane ${l.prev ? 'prev' : ''} ${l.cut ? 'cut' : ''}">
+        <div class="lane-h"><span class="num">${esc(l.team ? PR.TEAM_MARK[l.team] : l.n)}</span><span class="t">${esc(l.t)}${l.rule ? `<span class="rule">${esc(l.rule)}</span>` : ''}</span>
+        <span class="cnt"><b>${left.length}</b> of ${l.items.length} left<br><span class="sep"> · </span>${left.reduce((s, o) => s + o.cartons, 0)} ctn</span></div>
+        ${shown.length ? `<ol class="lists">${body}</ol>` : `<div class="empty">${emptyTxt}</div>`}</section>`;
+    }).join('');
+    groupHits[g.id] = matches;
+    const crew = (feed.pickers || []).filter(x => x.group === g.id);
+    const teams = g.teams ? `<div class="teams">${g.teams.map(t => { const id = Object.keys(next).find(k => next[k] === t); const o = all.find(x => x.id === id); const who = crew.filter(x => x.team === t).map(x => x.name).join(', ');
+      return `<span class="team" title="${esc(who)}"><span class="lbl">LTL ${PR.TEAM_MARK[t]} next</span><b>${esc(o ? o.pl : 'done')}</b></span>`; }).join('')}</div>` : '';
+    return `<article class="col ${g.id === ui.tab ? 'on' : ''} ${ui.horiz ? 'h' : ''}" style="--gc:${COLORS[g.id]}">
+      <div class="col-h"><div class="row1"><h2>${esc(g.name)}</h2><span class="kind">${esc(g.kind)}</span><span class="crew" title="${esc(crew.map(x => x.name).join(', '))}">${crew.length} picker${crew.length === 1 ? '' : 's'}${g.teams ? ' · 2 sub-teams' : ''}</span></div>
+      <div class="stats"><span><b>${all.length - d}</b> lists left</span><span><b>${ctnLeft}</b> of ${ctn} ctn left</span><span><b>${p}</b> picking</span></div>
+      <div class="prog"><i class="d" style="width:${all.length ? d / all.length * 100 : 0}%"></i><i class="p" style="width:${all.length ? p / all.length * 100 : 0}%"></i></div>${teams}</div>
+      <div class="lanes">${lanesHtml || `<div class="empty">${q ? 'No match in ' + esc(g.name) : 'No lists for this group'}</div>`}</div></article>`;
+  });
+  if (q && !groupHits[ui.tab]) { const g = PR.GROUPS.find(x => groupHits[x.id]); if (g) { ui.tab = g.id; return render(); } }
+  $('#board').innerHTML = cols.join('');
+  const total = Object.values(groupHits).reduce((a, b) => a + b, 0);
+  $('#qInfo').textContent = q ? (total ? `${total} match${total === 1 ? '' : 'es'}: ` + PR.GROUPS.filter(g => groupHits[g.id]).map(g => `${g.name} ${groupHits[g.id]}`).join(' · ') : 'No pick list matches') : '';
+  $('#gtabs').innerHTML = PR.GROUPS.map(g => { const n = lists.filter(o => o.group === g.id && st(o) !== 'picked').length;
+    return `<button role="tab" style="--gc:${COLORS[g.id]}" aria-selected="${g.id === ui.tab}" data-g="${g.id}">${esc(g.name)}<small>${n} lists left</small></button>`; }).join('');
+  $('#summary').innerHTML = [
+    [totL, 'pick lists left'], [totC, 'cartons left to pick'], [picking, 'lists being picked now'],
+    [cutL, 'VCDF lists open (ship now)', cutL ? 'bad' : ''], [prevL, 'previous-day lists open', prevL ? 'warn' : '']
+  ].map(([v, l, c]) => `<div class="kpi ${c || ''}"><b>${v}</b><span>${l}</span></div>`).join('');
+}
+
+const cycle = id => {
+  if (packed[id] != null) { toast('Already packed in the Pick Planner'); return; }
+  const s = status[id] || 'waiting';
+  const n = s === 'waiting' ? 'picking' : s === 'picking' ? 'picked' : 'waiting';
+  status = store.get(PR.STATUS_KEY, {}) || {};
+  if (n === 'waiting') delete status[id]; else status[id] = n;
+  store.set(PR.STATUS_KEY, status); render();
+  pushStatus(id, n);
+};
+$('#board').addEventListener('click', e => { const li = e.target.closest('li.pl'); if (li) cycle(li.dataset.id); });
+$('#board').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('li.pl')) { e.preventDefault(); const id = e.target.dataset.id; cycle(id); document.querySelector(`li.pl[data-id="${CSS.escape(id)}"]`)?.focus(); } });
+$('#gtabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { ui.tab = b.dataset.g; saveUi(); render(); } });
+$('#q').addEventListener('input', e => { query = e.target.value; render(); });
+$('#tLayout').onclick = () => { ui.horiz = !ui.horiz; saveUi(); render(); };
+$('#tGroup').onclick = () => { ui.groupItems = !ui.groupItems; saveUi(); render(); };
+$('#tDone').onclick = () => { ui.hideDone = !ui.hideDone; saveUi(); render(); };
+$('#tReset').onclick = async () => {
+  if (live && !confirm('Clear Picking / Picked on every device? Packed tickets stay packed.')) return;
+  store.set(PR.STATUS_KEY, {}); render();
+  if (live) { const r = await PC.call('clearPickStatus', [true]); if (!r.ok) { toast('Not cleared: ' + (r.error || 'error')); return pull(); } mirror(r.status); render(); }
+  toast('Picking statuses cleared (packed tickets stay packed)');
+};
+$('#tLive').onclick = async () => {
+  if (live) { await pull(); toast('Refreshed'); return; }
+  if (await PC.askSignIn('', { offline: 'Not now' })) { live = true; pull(); }
+};
+setInterval(() => { if (live && document.visibilityState === 'visible') pull(); }, POLL_MS);
+document.addEventListener('visibilitychange', () => { if (live && document.visibilityState === 'visible') pull(); });
+window.addEventListener('storage', e => { if ([PR.FEED_KEY, PR.STATUS_KEY, PR.PACKED_KEY].includes(e.key)) render(); });
+render();
+pull();
+}
+</script>
+</body>
+</html>
