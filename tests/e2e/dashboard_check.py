@@ -9,7 +9,8 @@ random.seed(7)
 # Same shape as the real ONT board: zones W05/W06/N09 first, then S lanes in the order they were added
 zone_cols=[{'id':f'col-w05-{n}','name':f'W05.{n}','capacity':4} for n in range(89,113)]+\
           [{'id':f'col-w06-{n}','name':f'W06.{n}','capacity':4} for n in range(61,81)]+\
-          [{'id':f'col-n09-{n}','name':f'N09.{n}','capacity':4 if n<12 else 12} for n in range(5,24)]
+          [{'id':f'col-n09-{n}','name':f'N09.{n}','capacity':4 if n<12 else 12} for n in range(5,24)]+\
+          [{'id':f'col-n08-{n}','name':f'N08.{n:02d}','capacity':6} for n in range(1,9)]
 cols=zone_cols+[{'id':f'col-s{n}','name':f'S{n}','capacity':8} for n in list(range(51,63))+list(range(30,51))+list(range(63,81))]
 for c in cols:
     if c['name'] in ('S60','S61'): c['smallParcel']=True   # small parcel lanes
@@ -23,8 +24,8 @@ plan={'S51':[('SO-40140',4,False,2*H)],'S52':[('SO-40140',2,True,2*H),('SO-40163
       'S79':[('SO-40160',4,True,2*H)],'S80':[('SO-40160',6,False,2*H)]}
 info={o:(c,d) for o,c,d in orders}
 zone_plan={'col-usps':[('SO-40195',3,False,2*H)],'col-w05-90':[('SO-40177',4,False,3*H)],'col-w05-91':[('SO-40177',2,False,3*H)],'col-w06-70':[('SO-40181',3,False,26*H)],
-           'col-n09-14':[('SO-40185',12,False,5*H)],'col-n09-15':[('SO-40185',5,True,5*H)],'col-n09-6':[('SO-40190',2,False,60*H)]}
-for o,c,d in [('SO-40195','USPS',''),('SO-40177','Saia',''),('SO-40181','Estes Express','DOCK-05'),('SO-40185','Old Dominion',''),('SO-40190','XPO Logistics','')]: info[o]=(c,d)
+           'col-n09-14':[('SO-40185',12,False,5*H)],'col-n09-15':[('SO-40185',5,True,5*H)],'col-n09-6':[('SO-40190',2,False,60*H)],'col-n08-3':[('SO-40199',3,False,4*H)]}
+for o,c,d in [('SO-40195','USPS',''),('SO-40177','Saia',''),('SO-40181','Estes Express','DOCK-05'),('SO-40185','Old Dominion',''),('SO-40190','XPO Logistics',''),('SO-40199','Saia','')]: info[o]=(c,d)
 pallets=[]; n=884100
 for lane,groups in plan.items():
     for o,count,dbl,ageMs in groups:
@@ -88,7 +89,11 @@ async def main():
             print('   ',info)
             chk=await pg.evaluate("""() => {
                 const zones=[...document.querySelectorAll('#zones-row .zone .zname')].map(e=>e.textContent);
-                const first=document.querySelector('#zones-row .zone');
+                const first=document.querySelector('#s-side .zone');
+                const sR=document.querySelector('.sec-s').getBoundingClientRect(), pR=first.getBoundingClientRect();
+                const parcelRightOfS = Math.abs(pR.top - sR.top) < 4 && pR.left > sR.right;
+                const n08=document.querySelector('#zones-row .zone').getBoundingClientRect(), n09=[...document.querySelectorAll('#zones-row .zone')][1].getBoundingClientRect();
+                const n08LeftOfN09 = n08.right <= n09.left && Math.abs(n08.top - n09.top) < 4;
                 const firstLanes=[...first.querySelectorAll('.lane .lname')].map(e=>e.textContent);
                 const pcl=[...document.querySelectorAll('.lane.parcel .lname')].map(e=>e.textContent);
                 const staged=getComputedStyle(document.querySelector('.tile:not(.docked):not(.late-order):not([class*=lvl-w]):not([class*=lvl-o])')).backgroundColor;
@@ -108,18 +113,18 @@ async def main():
                     lateTileOrders: [...new Set([...document.querySelectorAll('.tile.late-order')].map(t => t.title.split(' · ')[1]))],
                     lateSpan: [...document.querySelectorAll('.order-span.late')].map(e => e.title),
                     shipStandsOut: ship ? ship.classList.contains('todo') && getComputedStyle(ship).backgroundColor !== getComputedStyle(document.querySelector('.kpi:not(#kpi-ship)')).backgroundColor : false, stackNames, zoneWidths: zr,
-                    zones, firstLanes, sHasParcel: sRow.includes('S60') || sRow.includes('S61'), aside: !!document.querySelector('aside'),
+                    zones, firstLanes, parcelRightOfS, n08LeftOfN09, sHasParcel: sRow.includes('S60') || sRow.includes('S61'), aside: !!document.querySelector('aside'),
                     kpis:[...document.querySelectorAll('.kpi .label')].map(e=>e.textContent), ver: document.getElementById('app-ver').textContent,
                     floorToBottom: Math.round((st.bottom - fl.bottom) / (st.height / 1080)), dhlDim: first.querySelectorAll('.lane')[1]?.style.opacity, pcl, staged, halvesSame: halves.every(h=>Math.abs(h[0]-h[1])<=1), twoXHeights:[...new Set(halves.flat())], lone,
                     bad: [...document.querySelectorAll('#lanes-row .spot.filled')].filter(s=>s.querySelectorAll('.tile').length===2).map(s=>[s.closest('.lane').querySelector('.lname').textContent, ...[...s.querySelectorAll('.tile')].map(t=>t.className+':'+t.getBoundingClientRect().height.toFixed(1))]).filter(x=>Math.abs(parseFloat(x[1].split(':')[1])-parseFloat(x[2].split(':')[1]))>1).slice(0,4)};
             }""")
-            ok = (chk['docksTitle']=='Loading docks' and chk['docksDistinct'] and chk['zones'][:4]==['Parcel','N09','W05','W06'] and chk['stackNames']==['W05','W06']
+            ok = (chk['docksTitle']=='Loading docks' and chk['docksDistinct'] and chk['zones'][:4]==['N08','N09','W05','W06'] and (chk['parcelRightOfS'] or w < 900) and (chk['n08LeftOfN09'] or w < 900) and chk['stackNames']==['W05','W06']
                   and chk['ship']=='Ship today | 4+1 late | of 5 due · 29 plts on floor · 24 late plts' and chk['shipStandsOut']
                   and chk['lateTiles']==24 and chk['lateTileOrders']==['SO-40122'] and 'SO-40122' in chk['lateSpan'] and chk['firstLanes']==['USPS','DHL','S60','S61'] and chk['dhlDim']=='0.45'
                   and not chk['sHasParcel'] and not chk['aside'] and chk['ver'].startswith('v1.')
                   and any('Dwell' in k for k in chk['kpis']) and 'Staged today' in chk['kpis'] and (w < 900 or chk['floorToBottom'] <= 20)
                   and {'S60','S61','USPS'} <= set(chk['pcl']) and chk['staged'] in ('rgb(21, 128, 61)',) and chk['halvesSame'] and chk['lone']>=1)
-            print(f"    {'PASS' if ok else 'FAIL'} Parcel block (USPS, DHL, S60, S61) left of N09, no bottom cards, dwell + staged today on top, version, floor fills the screen, dark-green staged, equal 2x halves:", chk)
+            print(f"    {'PASS' if ok else 'FAIL'} Parcel block (USPS, DHL, S60, S61) on the right of the S lanes, N08 left of N09, no bottom cards, dwell + staged today on top, version, floor fills the screen, dark-green staged, equal 2x halves:", chk)
             await pg.screenshot(path=f'{E2E}/out/dashboard_{w}x{h}.png', full_page=(w < 900))
             # Theme button switches to dark and back
             await pg.click('#theme-btn'); await pg.wait_for_timeout(300)

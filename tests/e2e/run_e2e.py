@@ -772,6 +772,24 @@ async def run_round(browser, wh, rnd, devices):
     record(wh, rnd, 'Backup: JSON export has the board', f'{border}-01' in bpath.read_text(), d.suggested_filename)
     await close_open_modals(A)
 
+    # --- N8.xx locations are renamed to N08.xx once (an existing N08 name is left alone) ----------------
+    await A.evaluate(f"""(() => {{
+        appState.columns.push({{ id: 'col-n8-01-{tag}', name: 'N8.01', capacity: 6 }}, {{ id: 'col-n8-02-{tag}', name: 'N8.02', capacity: 6 }},
+                              {{ id: 'col-n08-02-{tag}', name: 'N08.02', capacity: 6 }});
+        appState.pallets.push({{ id: 'p-n8-{tag}', slp: 'SLP-N8-{tag}', orderNumber: 'SO-{tag}-N8', columnId: 'col-n8-01-{tag}', carrier: 'Saia',
+            destination: '', dockNumber: '', notes: '', doubleStacked: false, createdAt: Date.now(), history: [] }});
+        saveState(true);
+    }})()""")
+    names_js = f"appState.columns.filter(c => /-{tag}$/.test(c.id)).map(c => c.name).sort().join(',')"
+    want_names = 'N08.01,N08.02,N8.02'
+    ok_a = await wait_for(A, f"{names_js} === '{want_names}'", 30000)
+    ok_b = await wait_for(B, f"{names_js} === '{want_names}'", 30000)
+    in_place = await state(B, f"(appState.pallets.find(p => p.id === 'p-n8-{tag}') || {{}}).columnId === 'col-n8-01-{tag}'")
+    record(wh, rnd, 'Locations N8.xx renamed to N08.xx on both devices (N8.02 kept: N08.02 exists), pallet still in its location',
+           ok_a and ok_b and in_place, [await state(A, names_js), await state(B, names_js)])
+    await A.evaluate(f"appState.pallets = appState.pallets.filter(p => p.id !== 'p-n8-{tag}'); appState.columns = appState.columns.filter(c => !/-{tag}$/.test(c.id)); saveState(true)")
+    await wait_for(B, f"!appState.columns.some(c => /-{tag}$/.test(c.id))", 30000)
+
     # --- Both devices scan at the same moment → both kept --------------------------------------------
     await A.fill('#quick-order-input', f'SO-{tag}-SIM')
     await B.fill('#quick-order-input', f'SO-{tag}-SIM')
