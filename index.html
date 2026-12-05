@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.68</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.69</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1789,7 +1789,7 @@
                 </button>
             </div>
             <div class="p-4 space-y-4">
-                <p id="confirm-modal-message" class="text-xs sm:text-sm text-slate-700 leading-relaxed"></p>
+                <p id="confirm-modal-message" class="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line"></p>
                 <div class="flex items-center justify-end gap-2">
                     <button type="button" onclick="closeConfirmModal()" class="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer">
                         Cancel
@@ -1987,7 +1987,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.68';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.69';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4136,6 +4136,35 @@
         /** Is this lane allowed as a suggestion for this order? Parcel lanes only take small parcel orders. */
         const laneSuitsOrder = (col, smallParcel) => !col.smallParcel || smallParcel;
 
+        // ---- Small parcel by carrier: parcel lanes usually hold one carrier; when they're full, parcel
+        //      pallets overflow into S / N09 lanes (kept together by carrier) ----
+        /** 'UPS' / 'FedEx' / 'USPS' / 'DHL' from a carrier text; '' for freight / LTL or anything else. */
+        function parcelCarrierKey(text) {
+            const c = String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+            if (!c.trim() || /freight|\bltl\b/.test(c)) return '';
+            return /\bups\b/.test(c) ? 'UPS' : /fed ?ex/.test(c) ? 'FedEx' : /\busps\b|postal/.test(c) ? 'USPS' : /\bdhl\b/.test(c) ? 'DHL' : '';
+        }
+        /** A parcel lane: marked "small parcel", or the USPS / DHL locations. */
+        const isParcelLaneCol = col => Boolean(col && (col.smallParcel || /^(USPS|DHL)$/i.test(String(col.name || '').trim())));
+        /** Small parcel shipment: a parcel carrier, a pick list number (SPK… / P + digits) or a drop ship order in Order Intake. */
+        function isParcelShipment(ord, carrier = '') {
+            if (isSmallParcelCarrier(carrierForOrder(ord, carrier))) return true;
+            if (/^SPK|^P\d/i.test(ord || '')) return true;
+            const intake = ord && ord !== 'UNASSIGNED' && typeof findIntakeOrder === 'function' ? findIntakeOrder(ord) : null;
+            return Boolean(intake && isSmallParcelOrder(intake, ord));
+        }
+        /** Parcel carrier of a pallet on the floor ('' = not parcel or carrier unknown). */
+        const palletParcelCarrier = p => parcelCarrierKey(carrierForOrder(normalizeOrderNumber(p.orderNumber), p.carrier));
+        const isParcelPallet = (p, col) => Boolean(palletParcelCarrier(p) || /^SPK|^P\d/i.test(normalizeOrderNumber(p.orderNumber)) || (isParcelLaneCol(col) && !String(p.carrier || '').trim()));
+        /** Parcel carriers staged in a lane. */
+        function laneParcelCarriers(col) {
+            return [...new Set(appState.pallets.filter(p => p.columnId === col.id && isParcelPallet(p, col)).map(p => palletParcelCarrier(p) || 'Parcel'))];
+        }
+        /** A parcel lane already holding another carrier's pallets (putting this carrier there would mix them). */
+        const parcelLaneHasOtherCarrier = (col, carrier) => Boolean(carrier) && isParcelLaneCol(col) && laneParcelCarriers(col).some(c => c !== carrier && c !== 'Parcel');
+        /** S lanes and N09 sit next to the parcel lanes: overflow goes there first. */
+        const nearParcelLanes = col => /^S\d/i.test(String(col.name || '')) || /^N0?9[.\-]/i.test(String(col.name || ''));
+
         /**
          * Smart lane pick for a whole shipment (count pallets, single or 2x):
          *   1. a lane already holding this order that fits all of it
@@ -4148,12 +4177,14 @@
         function getBestAvailableLocationForOrder(orderNumberRaw = '', isDoubleStacked = false, carrierHint = '', countRaw = 1) {
             if (!Array.isArray(appState.columns) || appState.columns.length === 0) return null;
             const normOrd = normalizeOrderNumber(orderNumberRaw);
-            const sp = isSmallParcelCarrier(carrierForOrder(normOrd, carrierHint));
+            const sp = isParcelShipment(normOrd, carrierHint);
+            const myCarrier = sp ? parcelCarrierKey(carrierForOrder(normOrd, carrierHint)) : '';
             const count = Math.max(1, Math.min(200, parseInt(countRaw, 10) || 1));
             const is2x = Boolean(isDoubleStacked);
             const lanesByNumber = lanesFrom(appState.columns[0].id);
 
-            const laneStats = appState.columns.filter(col => laneSuitsOrder(col, sp)).map(col => {
+            // Small parcel never goes into a parcel lane holding another carrier
+            const laneStats = appState.columns.filter(col => laneSuitsOrder(col, sp) && !(sp && parcelLaneHasOtherCarrier(col, myCarrier))).map(col => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 const cap = Number(col.capacity) || 8;
                 const usedSpots = computeFloorSpotsUsed(colPallets);
@@ -4176,7 +4207,9 @@
                     isEmpty: colPallets.length === 0,
                     canFitOneMore: room >= 1,
                     sameOrderPeers,
-                    isParcelLane: Boolean(col.smallParcel)
+                    isParcelLane: isParcelLaneCol(col),
+                    sameCarrier: sp && myCarrier ? laneParcelCarriers(col).includes(myCarrier) : false,
+                    near: nearParcelLanes(col)
                 };
             });
             if (laneStats.length === 0) return null;
@@ -4193,8 +4226,15 @@
             }
             // 2. Small parcel: a parcel lane that takes it all (tightest first, keeps parcels together)
             if (sp) {
-                const parcel = laneStats.filter(s => s.isParcelLane && s.fitsAll).sort((a, b) => a.leftover - b.leftover || a.idx - b.idx);
-                if (parcel.length) return pick(parcel[0], 'Small parcel lane');
+                // Same carrier first, then an empty parcel lane (carriers are rarely mixed in one lane)
+                const parcel = laneStats.filter(s => s.isParcelLane && s.fitsAll)
+                    .sort((a, b) => (b.sameCarrier ? 1 : 0) - (a.sameCarrier ? 1 : 0) || (b.isEmpty ? 1 : 0) - (a.isEmpty ? 1 : 0) || a.leftover - b.leftover || a.idx - b.idx);
+                if (parcel.length) return pick(parcel[0], `Small parcel lane${myCarrier ? ' (' + myCarrier + ')' : ''}`);
+                // 2b. Parcel lanes are full: overflow, next to this carrier's overflow if there is any (S / N09 first)
+                const withMine = laneStats.filter(s => !s.isParcelLane && s.sameCarrier && s.fitsAll).sort((a, b) => (b.near ? 1 : 0) - (a.near ? 1 : 0) || a.leftover - b.leftover || a.idx - b.idx);
+                if (withMine.length) return { ...pick(withMine[0], `Parcel overflow · with ${myCarrier} overflow`), overflow: true };
+                const emptyNear = laneStats.filter(s => !s.isParcelLane && s.isEmpty && s.fitsAll).sort((a, b) => (b.near ? 1 : 0) - (a.near ? 1 : 0) || tight(a, b));
+                if (emptyNear.length) return { ...pick(emptyNear[0], 'Parcel overflow · parcel lanes full'), overflow: true };
             }
             // 3. Shortest empty lane that takes it all
             const empty = laneStats.filter(s => s.isEmpty && s.fitsAll).sort(tight);
@@ -4415,10 +4455,13 @@
         function planShipmentLanes(startColId, count, is2x, ord, carrier = '') {
             // The chosen lane is always used; overflow never goes into a parcel lane unless this is a
             // small parcel order (which tries parcel lanes first)
-            const sp = isSmallParcelCarrier(carrierForOrder(ord, carrier));
+            const sp = isParcelShipment(ord, carrier);
+            const mine = sp ? parcelCarrierKey(carrierForOrder(ord, carrier)) : '';
             const all = lanesFrom(startColId);
-            const rest = all.slice(1).filter(c => laneSuitsOrder(c, sp));
-            const lanes = [all[0], ...(sp ? [...rest.filter(c => c.smallParcel), ...rest.filter(c => !c.smallParcel)] : rest)].filter(Boolean);
+            const rest = all.slice(1).filter(c => laneSuitsOrder(c, sp) && !(sp && parcelLaneHasOtherCarrier(c, mine)));
+            // Small parcel: parcel lanes, then lanes with this carrier's overflow, then S / N09, then the rest
+            const rank = c => (isParcelLaneCol(c) ? 0 : mine && laneParcelCarriers(c).includes(mine) ? 1 : nearParcelLanes(c) ? 2 : 3);
+            const lanes = [all[0], ...(sp ? rest.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i).map(x => x.c) : rest)].filter(Boolean);
             const plan = [];
             let left = count;
             const take = col => {
@@ -4514,6 +4557,7 @@
                 if (onDone) onDone();
             };
             const { plan, left } = planShipmentLanes(col.id, n, is2x, ord, extras.carrier);
+            const proceed = () => {
             if (left === 0 && plan.length === 1 && plan[0].col.id === col.id) {
                 run(plan);
                 return true;
@@ -4532,6 +4576,46 @@
             }
             confirmIfOverCapacity(col.id, Array.from({ length: n }, () => ({ doubleStacked: is2x })), () => run([{ col, n }]), onCancel);
             return true;
+            };
+            const warn = parcelPlacementWarning(ord, extras.carrier, left === 0 ? plan.map(x => x.col) : [col], n);
+            if (warn) {
+                openConfirmModal(warn.title, warn.message, proceed, warn.ok, 'violet', onCancel);
+                return true;
+            }
+            return proceed();
+        }
+
+        /**
+         * A small parcel shipment going outside the parcel lanes (overflow) or into a parcel lane holding
+         * another carrier: { title, message, ok } to confirm first, else null.
+         */
+        function parcelPlacementWarning(ord, carrier, lanes, n) {
+            if (!isParcelShipment(ord, carrier)) return null;
+            const mine = parcelCarrierKey(carrierForOrder(ord, carrier));
+            const outside = lanes.filter(c => !isParcelLaneCol(c));
+            const mixed = lanes.filter(c => parcelLaneHasOtherCarrier(c, mine));
+            if (!outside.length && !mixed.length) return null;
+            const parcelCols = appState.columns.filter(isParcelLaneCol);
+            const cap = parcelCols.reduce((t, c) => t + (Number(c.capacity) || 0), 0);
+            const used = parcelCols.reduce((t, c) => t + computeFloorSpotsUsed(appState.pallets.filter(p => p.columnId === c.id)), 0);
+            const who = `${ord}${mine ? ' · ' + mine : ''} · ${n} pallet${n === 1 ? '' : 's'}`;
+            // Where this carrier's parcel pallets already are, outside the parcel lanes
+            const overflowLanes = mine ? appState.columns.filter(c => !isParcelLaneCol(c) && laneParcelCarriers(c).includes(mine)) : [];
+            const roomFor = parcelCols.filter(c => !parcelLaneHasOtherCarrier(c, mine) && palletRoomInLane(c, false) > 0);
+            if (mixed.length && !outside.length) {
+                return { title: `${mixed.map(c => c.name).join(', ')} holds ${laneParcelCarriers(mixed[0]).filter(c => c !== mine).join(' / ')}`,
+                    message: `${who}\nMix ${mine || 'it'} into ${mixed.map(c => c.name).join(', ')}?${roomFor.length ? `\nRoom for ${mine || 'it'} without mixing: ${roomFor.map(c => c.name).join(', ')}` : ''}`,
+                    ok: 'Mix carriers here' };
+            }
+            const full = cap > 0 && used >= cap;
+            return {
+                title: full ? `Parcel lanes are full (${used}/${cap})` : 'Outside the parcel lanes',
+                message: `${who}\nStage it in ${outside.map(c => c.name).join(', ')} as parcel overflow?`
+                    + (overflowLanes.length ? `\n${mine} overflow already in: ${overflowLanes.map(c => c.name).join(', ')} — keep it together.` : '')
+                    + (!full && roomFor.length ? `\nParcel lanes with room: ${roomFor.map(c => c.name).join(', ')}` : '')
+                    + '\nThe dashboard outlines overflow lanes in purple until they are loaded.',
+                ok: 'Stage as overflow'
+            };
         }
 
         function focusPalletCount(inputId) {
@@ -7353,7 +7437,9 @@
                 okBtn.textContent = okLabel;
                 okBtn.className = okColor === 'emerald'
                     ? 'px-4 py-1.5 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer'
-                    : 'px-4 py-1.5 text-xs font-extrabold bg-red-600 hover:bg-red-500 text-white rounded-lg cursor-pointer';
+                    : okColor === 'violet'
+                        ? 'px-4 py-1.5 text-xs font-extrabold bg-violet-600 hover:bg-violet-500 text-white rounded-lg cursor-pointer'
+                        : 'px-4 py-1.5 text-xs font-extrabold bg-red-600 hover:bg-red-500 text-white rounded-lg cursor-pointer';
                 okBtn.onclick = () => {
                     const fn = confirmModalAction;
                     confirmModalCancel = null; // confirmed, not cancelled

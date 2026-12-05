@@ -18,14 +18,14 @@ cols.append({'id':'col-usps','name':'USPS','capacity':6,'smallParcel':True})   #
 orders=[('SO-40118','FedEx Freight','DOCK-03'),('SO-40122','Old Dominion Freight Line',''),('SO-40131','Estes Express','DOCK-07'),
         ('SO-40140','XPO Logistics','DOCK-01'),('SO-40152','Saia',''),('SO-40160','R+L Carriers','RAMP'),('SO-40163','ABF Freight',''),('SO-40170','FedEx Freight','DOCK-11')]
 plan={'S51':[('SO-40140',4,False,2*H)],'S52':[('SO-40140',2,True,2*H),('SO-40163',3,False,5*H)],'S53':[('SO-40118',6,True,30*H)],
-      'S54':[('SO-40122',5,False,52*H),('SO-40152',4,False,3*H)],'S55':[],'S56':[('SO-40131',7,False,20*H)],'S57':[('SO-40131',3,True,20*H)],
+      'S54':[('SO-40122',5,False,52*H),('SO-40152',4,False,3*H)],'S55':[('SPK202612050044',3,False,2*H)],'S56':[('SO-40131',7,False,20*H)],'S57':[('SO-40131',3,True,20*H)],
       'S58':[('SO-40160',8,False,9*D)],'S59':[],'S60':[('SO-40170',2,False,40*60_000)],'S61':[('SO-40152',3,True,3*H)],'S62':[],
       'S30':[('SO-40122',2,False,4*H)],'S31':[('SO-40122',8,False,4*H)],'S32':[('SO-40122',9,False,4*H)],'S45':[('SO-40131',1,False,1*H)],
       'S79':[('SO-40160',4,True,2*H)],'S80':[('SO-40160',6,False,2*H)]}
 info={o:(c,d) for o,c,d in orders}
 zone_plan={'col-usps':[('SO-40195',3,False,2*H)],'col-w05-90':[('SO-40177',4,False,3*H)],'col-w05-91':[('SO-40177',2,False,3*H)],'col-w06-70':[('SO-40181',3,False,26*H)],
-           'col-n09-14':[('SO-40185',12,False,5*H)],'col-n09-15':[('SO-40185',5,True,5*H)],'col-n09-6':[('SO-40190',2,False,60*H)],'col-n08-3':[('SO-40199',3,False,4*H)]}
-for o,c,d in [('SO-40195','USPS',''),('SO-40177','Saia',''),('SO-40181','Estes Express','DOCK-05'),('SO-40185','Old Dominion',''),('SO-40190','XPO Logistics',''),('SO-40199','Saia','')]: info[o]=(c,d)
+           'col-n09-14':[('SO-40185',12,False,5*H)],'col-n09-15':[('SO-40185',5,True,5*H)],'col-n09-6':[('SO-40190',2,False,60*H)],'col-n08-3':[('SO-40199',3,False,4*H)],'col-n09-16':[('SPK202612040007',1,False,30*H)]}
+for o,c,d in [('SO-40195','USPS',''),('SO-40177','Saia',''),('SO-40181','Estes Express','DOCK-05'),('SO-40185','Old Dominion',''),('SO-40190','XPO Logistics',''),('SO-40199','Saia',''),('SPK202612050044','UPS Ground',''),('SPK202612040007','USPS','')]: info[o]=(c,d)
 pallets=[]; n=884100
 for lane,groups in plan.items():
     for o,count,dbl,ageMs in groups:
@@ -129,6 +129,31 @@ async def main():
                   and any('Dwell' in k for k in chk['kpis']) and 'Staged today' in chk['kpis'] and (w < 900 or chk['floorToBottom'] <= 20)
                   and {'S60','S61','USPS'} <= set(chk['pcl']) and chk['staged'] in ('rgb(21, 128, 61)',) and chk['halvesSame'] and chk['lone']>=1)
             print(f"    {'PASS' if ok else 'FAIL'} Parcel block (USPS, DHL, S60, S61) on the right of the S lanes (lanes as narrow as S lanes), N08 (incl. not-yet-renamed N8.xx) left of N09, no bottom cards, dwell + staged today on top, version, floor fills the screen, dark-green staged, equal 2x halves:", chk)
+            pc=await pg.evaluate("""() => ({
+                tiles: [...document.querySelectorAll('.tile.pcl')].map(t => t.dataset.carrier + ':' + t.textContent + (t.classList.contains('pcl-old') ? ':old' : '')).sort(),
+                ovf: [...document.querySelectorAll('.lane.ovf')].map(l => l.querySelector('.lname').textContent + '|' + (l.querySelector('.ovf-tag') || {}).textContent),
+                card: (document.getElementById('kpi-pcl') || {}).textContent?.replace(/\\s+/g, ' ').trim(), cardClass: (document.getElementById('kpi-pcl') || {}).className,
+                alert: document.getElementById('pcl-alert').classList.contains('hidden') ? null : document.getElementById('pcl-alert').textContent,
+                legendHidden: document.getElementById('legend').classList.contains('hidden'),
+                block: document.querySelector('#s-side .zinfo').textContent, blockRed: document.querySelector('#s-side .zone').classList.contains('pcl-full'),
+                laneTags: [...document.querySelectorAll('#s-side .lane-head .pcl')].map(e => e.textContent),
+                carriers: [...document.querySelectorAll('#kpi-pcl .note .c')].map(e => e.textContent),
+                kpiOverlap: (() => { const k = document.getElementById('kpis').getBoundingClientRect(), b = document.querySelector('.brand').getBoundingClientRect(), c = document.querySelector('.clock').getBoundingClientRect();
+                    const first = document.querySelector('#kpis .kpi').getBoundingClientRect(), last = [...document.querySelectorAll('#kpis .kpi')].pop().getBoundingClientRect();
+                    return first.left < b.right - 1 || last.right > c.left + 1; })(),
+                upsBg: getComputedStyle(document.querySelector('.tile.pcl-ups')).backgroundColor, uspsBg: getComputedStyle(document.querySelector('.tile.pcl-usps')).backgroundColor })""")
+            pok=(pc['tiles'].count('UPS:U')==3 and 'USPS:P:old' in pc['tiles'] and pc['tiles'].count('USPS:P')==3 and len(pc['tiles'])==7
+                 and sorted(pc['ovf'])==['16|PCL 1','S55|PCL 3'] and pc['cardClass']=='kpi ovf'
+                 and pc['card'].startswith('Parcel to load 7') and '4 overflow' in pc['card'] and '1 old' in pc['card'] and pc['carriers']==['U3','P4'] and 'Other' not in pc['card'] and ' at ' not in pc['card']
+                 and pc['tiles'].count('Parcel:•')==0 and (w < 900 or not pc['kpiOverlap'])
+                 and pc['alert'] and 'S55 ×3' in pc['alert'] and 'N09.16 ×1' in pc['alert'] and 'full' not in pc['alert'] and pc['legendHidden']
+                 and '+4 overflow' in pc['block'] and pc['blockRed'] and pc['laneTags'][:1]==['USPS'] and pc['upsBg']!=pc['uspsBg'])
+            if w == 1920:
+                nocard=await pg.evaluate("""() => { const keep = board.pallets; board.pallets = keep.filter(p => p.columnId !== 'col-s55' && p.columnId !== 'col-n09-16'); render();
+                    const r = [!!document.getElementById('kpi-pcl'), document.getElementById('pcl-alert').classList.contains('hidden'), !document.getElementById('legend').classList.contains('hidden'),
+                               !document.querySelector('.lane.ovf')]; board.pallets = keep; render(); return r; }""")
+                print(f"    {'PASS' if nocard==[False,True,True,True] else 'FAIL'} no overflow: no Parcel to load card, no notice (legend back), no outlined lanes:", nocard)
+            print(f"    {'PASS' if pok else 'FAIL'} small parcel: carrier color + letter, overflow lanes outlined with PCL n, Parcel to load card (overflow, since yesterday, by carrier), notice in place of the legend, Parcel block +overflow:", pc)
             await pg.screenshot(path=f'{E2E}/out/dashboard_{w}x{h}.png', full_page=(w < 900))
             # Theme button switches to dark and back
             await pg.click('#theme-btn'); await pg.wait_for_timeout(300)
