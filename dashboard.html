@@ -763,7 +763,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.68';
+    const APP_VERSION = '1.69';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1210,7 +1210,7 @@
         const weight = z => (z.stack ? Math.max(...z.stack.map(weight)) : z.singles ? Math.max(4, z.cols.length * 1.6) : Math.max(1, z.cols.length));
         zonesRow.style.gridTemplateColumns = zones.map(z => `minmax(0, ${weight(z)}fr)`).join(' ');
         const sRow = document.getElementById('s-row');
-        sRow.style.gridTemplateColumns = side.length ? `minmax(0, ${Math.max(1, laneCols.length)}fr) minmax(0, ${weight(side[0]) * 1.15}fr)` : 'minmax(0, 1fr)';
+        sRow.style.gridTemplateColumns = side.length ? `minmax(0, ${Math.max(1, laneCols.length)}fr) minmax(0, ${Math.max(5, side[0].cols.length * 1.25)}fr)` : 'minmax(0, 1fr)';   // Parcel lanes about as narrow as an S lane (room for "USPS")
         let zoneTint = 0;
         const inCol = c => (c.missing ? [] : palletsIn(c.id));
         const zoneHtml = z => {
@@ -1275,7 +1275,11 @@
     const layoutBlocks = () => [].concat(FLOOR_LAYOUT.besideLanes || [], Array.isArray(FLOOR_LAYOUT.zones) ? FLOOR_LAYOUT.zones.flat() : []);
 
     /** Zone of a location: the part before the dot (W05.89 → W05). */
-    const zoneOf = name => { const m = /^([A-Za-z]+\d*)[.\-]/.exec(String(name || '').trim()); return m ? m[1].toUpperCase() : ''; };
+    // N8.11 and N08.11 are the same zone (N08): a one-digit zone number gets a leading zero
+    const zoneOf = name => {
+        const m = /^([A-Za-z]+)(\d*)[.\-]/.exec(String(name || '').trim());
+        return m ? m[1].toUpperCase() + (m[2].length === 1 ? '0' + m[2] : m[2]) : '';
+    };
     const zoneSuffix = name => String(name || '').trim().replace(/^[A-Za-z]+\d*[.\-]/, '');
 
     /** [{ name, cols }] for the zones under the S lanes, each sorted by location number. */
