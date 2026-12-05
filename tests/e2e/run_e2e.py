@@ -588,6 +588,36 @@ async def run_round(browser, wh, rnd, devices):
         })()""")
         record(wh, rnd, 'Consolidate: no small parcel pallets moved, parcel lane never a target', len(reorg) > 0
                and all(m[0] != 'ORD-U' and 'P1' not in (m[1], m[2]) for m in reorg), reorg)
+        # Small parcel by carrier: same carrier's parcel lane, overflow next to that carrier's overflow, else S / N09 first;
+        # staging outside the parcel lanes or mixing carriers asks first (simulated on a copy of the board)
+        pcl = await A.evaluate("""(() => {
+            const saved = appState;
+            const col = (id, cap, sp) => ({ id, name: id, capacity: cap, ...(sp ? { smallParcel: true } : {}) });
+            const plt = (id, ord, colId, carrier) => ({ id, slp: id, orderNumber: ord, columnId: colId, carrier, createdAt: Date.now() });
+            appState = Object.assign({}, saved, {
+                columns: [col('W05.90', 4), col('P1', 2, true), col('P2', 2, true), col('P3', 1, true), col('S55', 8), col('S56', 8), col('L9', 8)],
+                pallets: [plt('u1', 'SPK-U1', 'P1', 'UPS Ground'), plt('f1', 'SPK-F1', 'P2', 'FedEx Home'), plt('f2', 'SPK-F2', 'S55', 'FedEx Ground'), plt('s1', 'ORD-S', 'L9', 'Saia')]
+            });
+            const best = (o, c, n) => { const r = getBestAvailableLocationForOrder(o, false, c, n); return r ? r.col.id + (r.overflow ? '*' : '') : null; };
+            try {
+                const picks = [best('SPK-U9', 'UPS', 1), best('SPK-F9', 'FedEx', 1), best('SPK-P9', 'USPS', 1), best('SPK-F8', 'FedEx', 2), best('SPK-D9', 'DHL', 2)];
+                const wOver = parcelPlacementWarning('SPK-F8', 'FedEx', [appState.columns[4]], 2);
+                const wMix = parcelPlacementWarning('SPK-U8', 'UPS', [appState.columns[2]], 1);
+                const wNone = parcelPlacementWarning('ORD-SAIA', 'Saia', [appState.columns[5]], 1);
+                const wOk = parcelPlacementWarning('SPK-U7', 'UPS', [appState.columns[1]], 1);
+                const before = appState.pallets.length;
+                requestAddShipment({ orderNumber: 'SPK-U6', count: 1, columnId: 'S56', carrier: 'UPS' });
+                const modal = [document.getElementById('confirm-modal-title').textContent, document.getElementById('confirm-modal-message').textContent,
+                               document.getElementById('confirm-modal-ok-btn').textContent, !document.getElementById('confirm-modal').classList.contains('hidden')];
+                closeConfirmModal();
+                return { picks, wOver, wMix, wNone, wOk, modal, added: appState.pallets.length - before };
+            } finally { appState = saved; }
+        })()""")
+        record(wh, rnd, 'Small parcel: same-carrier parcel lane, overflow kept with its carrier, else S lanes before W05; asks before overflow / mixing carriers',
+               pcl['picks'] == ['P1', 'P2', 'P3', 'S55*', 'S56*'] and pcl['wOver'] and pcl['wOver']['ok'] == 'Stage as overflow'
+               and 'FedEx overflow already in: S55' in pcl['wOver']['message'] and pcl['wMix'] and 'P2 holds FedEx' in pcl['wMix']['title']
+               and pcl['wNone'] is None and pcl['wOk'] is None and pcl['modal'][2] == 'Stage as overflow' and pcl['modal'][3] and 'S56' in pcl['modal'][1]
+               and pcl['added'] == 0, pcl)
         await A.evaluate(f"(c => {{ delete c.smallParcel; saveState(); renderBoard(); }})(appState.columns.find(c => c.id === {json.dumps(sp_col)}))")
         # --- Smart fit: whole shipment, single or 2x, shortest lane first -----------------------
         fit = await A.evaluate("""(() => {

@@ -369,6 +369,46 @@
         background: var(--parcel); color: #fff; vertical-align: 1px; }
     #kpi-ship.done .note b.late-note, #kpi-ship.none .note b.late-note { color: #fca5a5; }
 
+    /* Small parcel pallets: a color + letter per carrier, wherever they are */
+    .tile.pcl { color: #fff; font-family: var(--mono); font-weight: 900; font-size: 12px; animation: none; }
+    .tile.pcl-ups { background: #7c4a1e; }
+    .tile.pcl-fedex { background: #7c3aed; }
+    .tile.pcl-usps { background: #334155; }
+    .tile.pcl-dhl { background: #facc15; color: #b91c1c; }
+    .tile.pcl-other { background: #c026d3; }
+    .tile.pcl.pcl-old { box-shadow: inset 0 0 0 3px #dc2626; }   /* staged before today: waiting too long */
+    .legend i.pcl-ups { background: #7c4a1e; } .legend i.pcl-fedex { background: #7c3aed; } .legend i.pcl-usps { background: #334155; } .legend i.pcl-dhl { background: #facc15; }
+    .legend b.pk { font-family: var(--mono); font-weight: 900; margin-right: 2px; }
+    /* A lane outside the Parcel block holding parcel pallets (overflow) */
+    .lane.ovf { outline: 3px dashed #7c3aed; outline-offset: -3px; }
+    .lane.ovf .lane-foot.ovf-tag { color: #fff; background: #7c3aed; font-size: 9px; letter-spacing: -0.04em; line-height: 18px; overflow: visible; }
+    #s-side .zone { grid-template-rows: auto minmax(0, 1fr); }
+    #s-side .zone-head { flex-wrap: wrap; row-gap: 0; } #s-side .zone-head .zinfo { white-space: normal; overflow: visible; }
+    .lane-head .pcl.mix { background: #dc2626; }
+    /* Parcel block: filling up / full */
+    .zone.pcl-fill { box-shadow: inset 0 0 0 3px var(--brand); }
+    .zone.pcl-full { box-shadow: inset 0 0 0 3px var(--critical); }
+    .zone .zinfo b.pfull { color: var(--critical-text); } .zone .zinfo b.pfill { color: var(--warning-text); }
+    /* Overflow notice in the title row (replaces the legend while there is overflow) */
+    .pcl-alert { display: inline-flex; align-items: center; gap: 10px; padding: 4px 12px; border-radius: 999px; background: #6d28d9; color: #fff;
+        font-size: 15px; font-weight: 700; text-transform: none; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78%; }
+    .pcl-alert.hidden, .legend.hidden { display: none; }
+    .pcl-alert .tag { background: #fff; color: #6d28d9; border-radius: 6px; padding: 0 8px; font-weight: 900; font-size: 12px; letter-spacing: 0.04em; }
+    .pcl-alert .where { font-family: var(--mono); }
+    /* Parcel to load card */
+    #kpi-pcl { min-width: 128px; }
+    #kpi-pcl .value .chip { display: inline-block; vertical-align: middle; margin-left: 6px; font-size: 13px; font-weight: 800; background: #dc2626; color: #fff;
+        padding: 2px 7px; border-radius: 999px; line-height: 1.3; }
+    #kpi-pcl .note .c { margin-right: 7px; white-space: nowrap; } #kpi-pcl .note .c b { color: var(--text-primary); font-size: 13px; }
+    #kpi-pcl .note .sw { display: inline-block; width: 15px; height: 15px; border-radius: 3px; margin-right: 3px; font-style: normal; font-family: var(--mono);
+        font-weight: 900; font-size: 11px; line-height: 15px; text-align: center; color: #fff; vertical-align: -2px; }
+    #kpi-pcl .note .sw.pcl-ups { background: #7c4a1e; } #kpi-pcl .note .sw.pcl-fedex { background: #7c3aed; box-shadow: 0 0 0 1px #c4b5fd; }
+    #kpi-pcl .note .sw.pcl-usps { background: #334155; box-shadow: 0 0 0 1px #94a3b8; } #kpi-pcl .note .sw.pcl-dhl { background: #facc15; color: #b91c1c; } #kpi-pcl .note .sw.pcl-other { background: #c026d3; }
+    body.phone #kpi-pcl .value { white-space: normal; line-height: 1.15; } body.phone #kpi-pcl .value .chip { margin: 2px 4px 0 0; font-size: 11px; }
+    body.phone #kpi-pcl .note { white-space: normal; }
+    #kpi-pcl.ovf { background: #5b21b6; border-color: #c4b5fd; color: #fff; box-shadow: 0 0 18px rgba(124, 58, 237, 0.55); }
+    #kpi-pcl.ovf .label, #kpi-pcl.ovf .note { color: #ede9fe; } #kpi-pcl.ovf .note .c b { color: #fff; }
+
     /* S lanes with the Parcel block on their right */
     .s-row { display: grid; gap: 10px; min-width: 0; min-height: 0; }
     .s-row > .section, .s-row > .s-side { min-height: 0; }
@@ -714,11 +754,13 @@
             </div>
             <div class="floor-title">
                 <span class="sec-tag" style="--sec-accent: var(--sec-docks-accent)">Loading docks</span>
-                <span class="legend">
+                <span class="pcl-alert hidden" id="pcl-alert" role="status"></span>
+                <span class="legend" id="legend">
                     <span><i style="background:var(--staged)"></i>Staged</span>
                     <span><i style="background:var(--accent)"></i>Dock assigned</span>
                     <span><i class="split"></i>2x stacked (2 per spot)</span>
                     <span><i class="parcel"></i>PCL Small parcel lane</span>
+                    <span title="Small parcel pallets by carrier"><i class="pcl-ups"></i><b class="pk">U</b>UPS <i class="pcl-fedex"></i><b class="pk">F</b>FedEx <i class="pcl-usps"></i><b class="pk">P</b>USPS <i class="pcl-dhl"></i><b class="pk">D</b>DHL</span>
                     <span><i style="background:var(--warning)"></i>⚠ Aging</span>
                     <span><i style="background:var(--serious)"></i>⏱ Overdue</span>
                     <span><i style="background:var(--critical)"></i>⛔ Over a week</span>
@@ -763,7 +805,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.69';
+    const APP_VERSION = '1.70';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -959,6 +1001,7 @@
     let lateOrders = new Set();
     // Order Intake orders (ship / appointment dates). null = not loaded (older server or no access)
     let intakeOrders = null;
+    let parcelSummary = null;
     let intakeLoadedAt = 0;
     const ORDERS_REFRESH_MS = 60000;
 
@@ -989,6 +1032,36 @@
         const c = String(o.carrier || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
         if (!c.trim() || /freight|\bltl\b/.test(c)) return false;
         return /\bups\b|fed ?ex|\busps\b|postal|\bdhl\b/.test(c);
+    }
+
+    /** UPS / FedEx / USPS / DHL from a carrier text ("UPS_GROUND", "FedEx 2Day"); '' for freight / LTL or anything else. */
+    const PARCEL_CARRIERS = [['UPS', /\bups\b/], ['FedEx', /fed ?ex/], ['USPS', /\busps\b|postal/], ['DHL', /\bdhl\b/]];
+    function parcelCarrierName(text) {
+        const c = String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+        if (!c.trim() || /freight|\bltl\b/.test(c)) return '';
+        const hit = PARCEL_CARRIERS.find(([, re]) => re.test(c));
+        return hit ? hit[0] : '';
+    }
+    const PARCEL_LETTER = { UPS: 'U', FedEx: 'F', USPS: 'P', DHL: 'D' };
+
+    /** Parcel pallets this render: pallet id → { carrier } (carrier '' = small parcel, carrier unknown). Set in render(). */
+    let parcelOf = new Map();
+    let parcelColIds = new Set();
+    function findParcelPallets(pallets, colById) {
+        const byNo = new Map((intakeOrders || []).map(o => [norm(o.orderNumber), o]));
+        const out = new Map();
+        pallets.forEach(p => {
+            const ono = norm(p.orderNumber);
+            const o = byNo.get(ono);
+            const col = colById.get(p.columnId);
+            const carrier = parcelCarrierName(p.carrier) || parcelCarrierName(o && o.carrier)
+                || (col && /^(USPS|DHL)$/i.test(String(col.name).trim()) ? (norm(col.name) === 'USPS' ? 'USPS' : 'DHL') : '');
+            // In a parcel lane with no carrier known, it's parcel; a known freight carrier (Saia, FedEx Freight) isn't
+            const knownCarrier = String(p.carrier || (o && o.carrier) || '').trim();
+            const sp = carrier || /^SPK|^P\d/i.test(ono) || (o && isSmallParcelOrder(o, ono)) || (col && parcelColIds.has(col.id) && !knownCarrier);
+            if (sp) out.set(p.id, { carrier });
+        });
+        return out;
     }
 
     /**
@@ -1088,6 +1161,7 @@
         return spots;
     }
 
+    const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const LEVEL_ICON = { warning: '⚠', overdue: '⏱', overweek: '⛔' };
 
@@ -1123,6 +1197,24 @@
         const pct = totalSpots ? Math.round((usedSpots / totalSpots) * 100) : 0;
         const alertsTotal = levels.overdue.length + levels.overweek.length;
 
+        // ---- Small parcel: parcel lanes, overflow, pending to load ----
+        const sideBlock = FLOOR_LAYOUT.besideLanes && FLOOR_LAYOUT.besideLanes.smallParcelLanes ? FLOOR_LAYOUT.besideLanes : null;
+        const sideNames = new Set(((sideBlock && sideBlock.locations) || []).map(norm));
+        parcelColIds = new Set(cols.filter(c => c.smallParcel || sideNames.has(norm(c.name))).map(c => c.id));
+        parcelOf = findParcelPallets(pallets, colById);
+        const parcelPallets = pallets.filter(p => parcelOf.has(p.id));
+        const overflow = parcelPallets.filter(p => !parcelColIds.has(p.columnId));
+        const parcelCap = cols.filter(c => parcelColIds.has(c.id)).reduce((t, c) => t + (Number(c.capacity) || 0), 0);
+        const parcelUsed = cols.filter(c => parcelColIds.has(c.id)).reduce((t, c) => t + floorSpotsUsed(palletsIn(c.id)), 0);
+        const parcelState = overflow.length || (parcelCap && parcelUsed >= parcelCap) ? 'full' : parcelCap && parcelUsed / parcelCap >= 0.8 ? 'fill' : '';
+        const tooLong = parcelPallets.filter(p => (Number(p.createdAt) || Date.now()) < startOfDay.getTime());
+        const byCarrier = {};
+        parcelPallets.forEach(p => { const c = parcelOf.get(p.id).carrier || 'Other'; byCarrier[c] = (byCarrier[c] || 0) + 1; });
+        const trucks = [...new Set(parcelPallets.filter(p => p.dockNumber).map(p => `${parcelOf.get(p.id).carrier || 'Parcel'} at ${dockLabel(norm(p.dockNumber))}`))];
+        const ovfLanes = new Map();
+        overflow.forEach(p => { const c = colById.get(p.columnId); const n = c ? c.name : 'no lane'; ovfLanes.set(n, (ovfLanes.get(n) || 0) + 1); });
+        parcelSummary = { total: parcelPallets.length, overflow: overflow.length, tooLong: tooLong.length, state: parcelState, used: parcelUsed, cap: parcelCap };
+
         const ship = shipToday(pallets, board.shippedPallets);
         lateOrders = new Set(ship ? ship.late : []);   // their pallets show red on the floor
         const oldest = pallets.reduce((o, p) => (!o || (Number(p.createdAt) || Infinity) < (Number(o.createdAt) || Infinity) ? p : o), null);
@@ -1141,8 +1233,14 @@
             ${ship ? `<div class="kpi ship-card ${ship.left.length || ship.late.length ? 'todo' : ship.due ? 'done' : 'none'}" id="kpi-ship" title="Regular orders (no small parcel) with today's ship / appt date in Order Intake${ship.left.length ? ' — still to ship: ' + esc(ship.left.join(', ')) : ''}${ship.late.length ? ' — late (past their date): ' + esc(ship.late.join(', ')) : ''}">
                 <div class="label">Ship today${ship.parcelLate ? '<span class="pcl-tag" title="Late small parcel orders are included (ticked on the staging page)">+PCL</span>' : ''}</div><div class="value">${ship.left.length ? ship.left.length : ship.due ? '✓' : '0'}${ship.late.length ? `<span class="late-chip" title="Past their ship date, not shipped${ship.lateParcel ? ` (incl. ${ship.lateParcel} small parcel)` : ''}: ${esc(ship.late.join(', '))}">+${ship.late.length} late</span>` : ''}</div>
                 <div class="note">${ship.due ? `of ${ship.due} due · ${ship.floorPallets} plts on floor` : 'no regular orders due'}${ship.late.length ? ` · <b class="late-note">${ship.latePallets} late plts</b>` : ''}</div></div>` : ''}
+            ${overflow.length ? `<div class="kpi ovf" id="kpi-pcl" title="Small parcel pallets on the floor waiting to be loaded${tooLong.length ? ' — ' + tooLong.length + ' staged before today' : ''}">
+                <div class="label">Parcel to load</div>
+                <div class="value">${parcelPallets.length}${overflow.length ? `<span class="chip">${overflow.length} overflow</span>` : ''}${tooLong.length ? `<span class="chip" title="Staged before today: waiting too long">${tooLong.length} old</span>` : ''}</div>
+                <div class="note">${['UPS', 'FedEx', 'USPS', 'DHL', 'Other'].filter(c => byCarrier[c]).map(c => `<span class="c" title="${c}: ${byCarrier[c]} pallet${byCarrier[c] === 1 ? '' : 's'}"><i class="sw pcl-${c.toLowerCase()}">${PARCEL_LETTER[c] || '•'}</i><b>${byCarrier[c]}</b></span>`).join('') || `${parcelUsed}/${parcelCap} parcel spots`}${trucks.length ? ` · <b>${esc(trucks.join(', '))}</b>` : ''}</div>
+            </div>` : ''}
             <div class="kpi"><div class="label">Staged today</div><div class="value">${stagedToday}</div></div>
             <div class="kpi"><div class="label">Shipped today</div><div class="value">${shippedToday.length}</div></div>`;
+        fitKpis();
         // 3D: a card whose number changed flips once
         document.querySelectorAll('#kpis .kpi').forEach(card => {
             const label = (card.querySelector('.label') || {}).textContent || '';
@@ -1150,6 +1248,14 @@
             if (label in kpiValues && kpiValues[label] !== value) card.classList.add('bump');
             kpiValues[label] = value;
         });
+
+        const pclAlert = document.getElementById('pcl-alert');
+        pclAlert.classList.toggle('hidden', !overflow.length);
+        document.getElementById('legend').classList.toggle('hidden', overflow.length > 0);
+        if (overflow.length) {
+            pclAlert.innerHTML = `<span class="tag">PARCEL OVERFLOW</span>${parcelCap && parcelUsed >= parcelCap ? `Parcel lanes full (${parcelUsed}/${parcelCap}) — ` : ''}${overflow.length} parcel pallet${overflow.length === 1 ? '' : 's'} outside: <span class="where">${[...ovfLanes].map(([n, k]) => `${esc(n)} ×${k}`).join(' · ')}</span>`;
+            pclAlert.title = pclAlert.textContent;
+        }
 
         // ---- Loading doors, left → right ----
         const L = FLOOR_LAYOUT;
@@ -1219,9 +1325,12 @@
             const spots = z.cols.reduce((t, c) => t + floorSpotsUsed(inCol(c)), 0);
             const cap = z.cols.reduce((t, c) => t + (Number(c.capacity) || 0), 0);
             const first = z.cols[0] ? zoneSuffix(z.cols[0].name) : '', last = z.cols.length ? zoneSuffix(z.cols[z.cols.length - 1].name) : '';
-            const info = z.singles ? `${spots}/${cap} spots`
+            const pcl = z.singles && parcelSummary && cols.some(c => parcelColIds.has(c.id));
+            const pclNote = !pcl ? '' : parcelSummary.overflow ? ` · <b class="pfull">${spots >= cap ? 'FULL · ' : ''}+${parcelSummary.overflow} overflow</b>`
+                : parcelSummary.state === 'full' ? ' · <b class="pfull">FULL</b>' : parcelSummary.state === 'fill' ? ` · <b class="pfill">${Math.max(0, cap - spots)} left</b>` : '';
+            const info = z.singles ? `${spots}/${cap} spots${pclNote}`
                 : `.${esc(first)} → .${esc(last)} · ${z.cols.length} locations · ${used} in use · ${spots}/${cap} spots`;
-            return `<div class="zone section ${tint}">
+            return `<div class="zone section ${tint}${pcl && parcelSummary.state ? ' pcl-' + parcelSummary.state : ''}">
                 <div class="zone-head"><span class="zname sec-tag">${esc(z.name)}</span>
                     <span class="zinfo">${info}</span></div>
                 <div class="lane-scroll-x"><div class="lane-line" style="--n: ${Math.max(1, z.cols.length)}; grid-template-columns: repeat(${Math.max(1, z.cols.length)}, minmax(0, 1fr))">
@@ -1376,15 +1485,30 @@
                 const late = lateOrders.has(norm(p.orderNumber));
                 const fresh = tilesSeenBefore && p.id && !tilesSeen.has(p.id);
                 tilesNow.add(p.id);
+                const pc = parcelOf.get(p.id);
+                if (pc && !p.dockNumber && !late) {
+                    // Small parcel: carrier color + letter; staged before today = waiting too long (red ring)
+                    const old = (Number(p.createdAt) || Date.now()) < startOfToday();
+                    const key = pc.carrier ? pc.carrier.toLowerCase() : 'other';
+                    return `<div class="tile pcl pcl-${key}${old ? ' pcl-old' : ''}${fresh ? ' enter' : ''}" data-pid="${esc(p.id || '')}" data-carrier="${esc(pc.carrier || 'Parcel')}" title="${esc(tip)} · ${esc(pc.carrier || 'small parcel')}${old ? ' · staged before today' : ''}">${PARCEL_LETTER[pc.carrier] || '•'}</div>`;
+                }
                 return `<div class="tile lvl-${lvl}${p.dockNumber ? ' docked' : ''}${late ? ' late-order' : ''}${fresh ? ' enter' : ''}" data-pid="${esc(p.id || '')}" title="${esc(tip)}${late ? ' · LATE: past its ship date' : ''}">${late ? '!' : lvl !== 'normal' ? LEVEL_ICON[lvl] : ''}</div>`;
             }).join('')}</div>`;
         }
         const docks = [...new Set(inLane.map(p => norm(p.dockNumber)).filter(Boolean))];
-        const parcel = Boolean(col.smallParcel);
-        return `<div class="lane${used ? ' used' : ''}${over ? ' over' : ''}${tens}${parcel ? ' parcel' : ''}${laneFlashing(col.name) ? ' flash' : ''}">
-            <div class="lane-head" title="${esc(col.name)}${parcel ? ' · small parcel lane (UPS / FedEx / USPS / DHL)' : ''}"><span class="lname">${esc(shortName || col.name)}</span>${parcel ? '<span class="pcl">PCL</span>' : `<span class="count">${used}/${capacity}</span>`}</div>
+        const parcel = Boolean(col.smallParcel) || parcelColIds.has(col.id);
+        // Carriers of the parcel pallets here: a parcel lane shows its carrier (MIX if more than one);
+        // any other lane holding parcel pallets is overflow
+        const pcls = inLane.filter(p => parcelOf.has(p.id));
+        const carriers = [...new Set(pcls.map(p => parcelOf.get(p.id).carrier || 'Parcel'))];
+        const ovf = !parcel && pcls.length > 0;
+        const tag = carriers.length > 1 ? 'MIX' : carriers[0] === 'FedEx' ? 'FDX' : carriers[0] && carriers[0] !== 'Parcel' ? carriers[0] : 'PCL';
+        const foot = docks.length ? dockLabel(docks[0]) + (docks.length > 1 ? '+' : '') : '';
+        return `<div class="lane${used ? ' used' : ''}${over ? ' over' : ''}${tens}${parcel ? ' parcel' : ''}${ovf ? ' ovf' : ''}${laneFlashing(col.name) ? ' flash' : ''}">
+            <div class="lane-head" title="${esc(col.name)}${parcel ? ' · small parcel lane (UPS / FedEx / USPS / DHL)' + (carriers.length ? ' · ' + esc(carriers.join(', ')) : '') : ''}${ovf ? ' · parcel overflow: ' + pcls.length + ' (' + esc(carriers.join(', ')) + ')' : ''}"><span class="lname">${esc(shortName || col.name)}</span>${parcel ? `<span class="pcl${carriers.length > 1 ? ' mix' : ''}">${tag}</span>` : `<span class="count">${used}/${capacity}</span>`}</div>
             <div class="spots${rows > 8 ? ' two' : ''}">${spotsHtml}</div>
-            <div class="lane-foot" title="${esc(docks.join(', '))}">${esc(docks.length ? dockLabel(docks[0]) + (docks.length > 1 ? '+' : '') : '')}</div>
+            ${ovf && !foot ? `<div class="lane-foot ovf-tag" title="${pcls.length} small parcel pallet${pcls.length === 1 ? '' : 's'} (${esc(carriers.join(', '))}) staged outside the parcel lanes">PCL ${pcls.length}</div>`
+                : `<div class="lane-foot" title="${esc(docks.join(', '))}">${esc(foot)}</div>`}
         </div>`;
     }
 
@@ -1460,6 +1584,17 @@
     // ===================================================================================
     /** TVs and computers: the 1920×1080 stage scaled to fit. Phones (< 900px wide): a normal scrolling page. */
     const PHONE_MAX_WIDTH = 900;
+    /** The KPI cards shrink a little (never below 70%) when they don't fit between the title and the clock. */
+    function fitKpis() {
+        const k = document.getElementById('kpis');
+        k.style.zoom = '';
+        if (document.body.classList.contains('phone') || !k.children.length) return;
+        const cards = [...k.children], first = cards[0].getBoundingClientRect(), last = cards[cards.length - 1].getBoundingClientRect();
+        const box = k.getBoundingClientRect();
+        const need = last.right - first.left + 16, have = box.width;
+        if (need > have) k.style.zoom = Math.max(0.7, have / need).toFixed(3);
+    }
+
     function fit() {
         const phone = window.innerWidth < PHONE_MAX_WIDTH;
         document.body.classList.toggle('phone', phone);
