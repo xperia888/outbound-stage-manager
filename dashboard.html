@@ -369,7 +369,12 @@
         background: var(--parcel); color: #fff; vertical-align: 1px; }
     #kpi-ship.done .note b.late-note, #kpi-ship.none .note b.late-note { color: #fca5a5; }
 
-    /* Other staging zones (N09, W05, W06 …) in a row under the S lanes */
+    /* S lanes with the Parcel block on their right */
+    .s-row { display: grid; gap: 10px; min-width: 0; min-height: 0; }
+    .s-row > .section, .s-row > .s-side { min-height: 0; }
+    .s-side:empty { display: none; }
+
+    /* Other staging zones (N08, N09, W05, W06 …) in a row under the S lanes */
     .zones { display: grid; gap: 10px; min-height: 0; }
     .zone-stack { display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; min-width: 0; min-height: 0; }
     .zone-stack .zone { grid-template-rows: 22px minmax(0, 1fr); padding-top: 2px; padding-bottom: 4px; }
@@ -510,6 +515,8 @@
     body.phone .door .count b { font-size: 24px; }
 
     body.phone .sec-s { display: block; }
+    body.phone .s-row { display: block; }
+    body.phone .s-side { margin-top: 10px; }
     body.phone .row-label { flex-wrap: wrap; font-size: 12px; padding-bottom: 6px; }
     body.phone .lane-scroll, body.phone .lane-scroll-x { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
     body.phone .lane-line, body.phone .order-line {
@@ -719,12 +726,15 @@
                 </span>
             </div>
             <div class="section sec-docks"><div class="doors" id="docks-row"></div></div>
-            <div class="section sec-s">
-                <div class="row-label staging" id="lanes-label"></div>
-                <div class="lane-scroll">
-                    <div class="lane-line" id="lanes-row"></div>
-                    <div class="order-line" id="order-line"></div>
+            <div class="s-row" id="s-row">
+                <div class="section sec-s">
+                    <div class="row-label staging" id="lanes-label"></div>
+                    <div class="lane-scroll">
+                        <div class="lane-line" id="lanes-row"></div>
+                        <div class="order-line" id="order-line"></div>
+                    </div>
                 </div>
+                <div class="zones s-side" id="s-side"></div>
             </div>
             <div class="zones" id="zones-row"></div>
             <div class="floor-foot">
@@ -753,7 +763,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.66';
+    const APP_VERSION = '1.68';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -764,6 +774,7 @@
      * stagingLanes: null = every lane on the board named S + number, in one line, sorted by number;
      *               or list the lane names in floor order yourself, e.g. ['S80', 'S79', …].
      * laneDirection: 'ascending' puts the lowest lane number on the left, 'descending' on the right.
+     * besideLanes: a block drawn on the right of the S lanes, in the same row (same format as a zone).
      * zones: the other locations, in a row under the S lanes (see below).
      */
     const FLOOR_LAYOUT = {
@@ -776,7 +787,8 @@
         // (shown even before they are added on the board, dimmed).
         // smallParcelLanes: true also puts every lane marked "small parcel" on the board (e.g. S60, S61) in this block.
         // A list inside the list stacks those zones on top of each other (W05 over W06: they hold fewer pallets).
-        zones: [{ name: 'Parcel', locations: ['USPS', 'DHL'], smallParcelLanes: true }, 'N09', ['W05', 'W06']]
+        besideLanes: { name: 'Parcel', locations: ['USPS', 'DHL'], smallParcelLanes: true },
+        zones: ['N08', 'N09', ['W05', 'W06']]
     };
 
     // Shared with the staging app (same site → same saved code and warehouse on this device)
@@ -1187,7 +1199,9 @@
             return `<div class="order-span${sp.docked ? ' at-dock' : ''}${sp.late ? ' late' : ''}" style="grid-column: span ${sp.n}" title="${esc(sp.label)}">${esc(text)}</div>`;
         }).join('');
 
-        // ---- Other zones (N09, W05, W06 …) under the S lanes ----
+        // ---- The Parcel block on the right of the S lanes, then the other zones (N08, N09, W05, W06 …) under them ----
+        const side = FLOOR_LAYOUT.besideLanes ? zoneColumns(cols, mappedColIds, [FLOOR_LAYOUT.besideLanes]) : [];
+        side.forEach(z => z.cols.forEach(c => c.id && mappedColIds.add(c.id)));
         const zones = zoneColumns(cols, mappedColIds);
         zones.forEach(z => z.cols.forEach(c => mappedColIds.add(c.id)));
         const zonesRow = document.getElementById('zones-row');
@@ -1195,6 +1209,8 @@
         // Single named locations (USPS, DHL) get wider lanes; a stack is as wide as its widest zone
         const weight = z => (z.stack ? Math.max(...z.stack.map(weight)) : z.singles ? Math.max(4, z.cols.length * 1.6) : Math.max(1, z.cols.length));
         zonesRow.style.gridTemplateColumns = zones.map(z => `minmax(0, ${weight(z)}fr)`).join(' ');
+        const sRow = document.getElementById('s-row');
+        sRow.style.gridTemplateColumns = side.length ? `minmax(0, ${Math.max(1, laneCols.length)}fr) minmax(0, ${weight(side[0]) * 1.15}fr)` : 'minmax(0, 1fr)';
         let zoneTint = 0;
         const inCol = c => (c.missing ? [] : palletsIn(c.id));
         const zoneHtml = z => {
@@ -1213,6 +1229,7 @@
                 </div></div>
             </div>`;
         };
+        document.getElementById('s-side').innerHTML = side.map(zoneHtml).join('');
         zonesRow.innerHTML = zones.map(z => (z.stack ? `<div class="zone-stack">${z.stack.map(zoneHtml).join('')}</div>` : zoneHtml(z))).join('');
 
         // Locations not on the plan and other docks in use: in the footer
@@ -1244,7 +1261,7 @@
             return laneNames.map(n => byName.get(norm(n)) || null);
         }
         const dir = FLOOR_LAYOUT.laneDirection === 'descending' ? -1 : 1;
-        const parcelBlock = (Array.isArray(FLOOR_LAYOUT.zones) ? FLOOR_LAYOUT.zones.flat() : []).some(z => z && z.smallParcelLanes);
+        const parcelBlock = layoutBlocks().some(z => z && z.smallParcelLanes);
         const lanes = cols
             .map(c => ({ c, m: /^S\s*-?\s*(\d+)$/i.exec(String(c.name || '').trim()) }))
             .filter(x => x.m && !(parcelBlock && x.c.smallParcel))   // small parcel lanes go in the Parcel block
@@ -1254,13 +1271,16 @@
         return lanes;
     }
 
+    /** Every block of the layout (zones + the one beside the lanes), flat. */
+    const layoutBlocks = () => [].concat(FLOOR_LAYOUT.besideLanes || [], Array.isArray(FLOOR_LAYOUT.zones) ? FLOOR_LAYOUT.zones.flat() : []);
+
     /** Zone of a location: the part before the dot (W05.89 → W05). */
     const zoneOf = name => { const m = /^([A-Za-z]+\d*)[.\-]/.exec(String(name || '').trim()); return m ? m[1].toUpperCase() : ''; };
     const zoneSuffix = name => String(name || '').trim().replace(/^[A-Za-z]+\d*[.\-]/, '');
 
     /** [{ name, cols }] for the zones under the S lanes, each sorted by location number. */
-    function zoneColumns(cols, alreadyMapped) {
-        const parcelBlock = (Array.isArray(FLOOR_LAYOUT.zones) ? FLOOR_LAYOUT.zones.flat() : []).some(z => z && z.smallParcelLanes);
+    function zoneColumns(cols, alreadyMapped, list = FLOOR_LAYOUT.zones) {
+        const parcelBlock = layoutBlocks().some(z => z && z.smallParcelLanes);
         const byZone = new Map();
         cols.forEach(c => {
             if (alreadyMapped.has(c.id)) return;
@@ -1270,7 +1290,7 @@
             if (!byZone.has(z)) byZone.set(z, []);
             byZone.get(z).push(c);
         });
-        if (!Array.isArray(FLOOR_LAYOUT.zones)) {
+        if (!Array.isArray(list)) {
             return [...byZone.keys()].sort().map(name => ({ name, cols: sortZone(byZone.get(name)) }));
         }
         const byName = new Map(cols.filter(c => !alreadyMapped.has(c.id)).map(c => [String(c.name).trim().toUpperCase(), c]));
@@ -1294,7 +1314,7 @@
             const name = String(z).toUpperCase();
             return byZone.has(name) ? { name, cols: sortZone(byZone.get(name)) } : null;
         };
-        return FLOOR_LAYOUT.zones.map(resolve).filter(Boolean);
+        return list.map(resolve).filter(Boolean);
     }
     function sortZone(list) {
         return list.sort((a, b) => String(zoneSuffix(a.name)).localeCompare(String(zoneSuffix(b.name)), undefined, { numeric: true }));

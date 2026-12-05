@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.65</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.68</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1987,7 +1987,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.65';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.68';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -2630,6 +2630,31 @@
          * device added, changed or removed since `base`. A record this device changed but
          * another device removed (e.g. shipped) stays removed.
          */
+        /**
+         * Location names to change once on every board: [old name pattern, new prefix].
+         * N8.01 → N08.01 (two-digit zone, like N09 / W05). Pallets keep their place (they point to the
+         * location id); a name that already exists is left alone.
+         */
+        const LOCATION_RENAMES = [[/^N8(?=[.\-]|$)/i, 'N08']];
+        function renameLegacyLocations() {
+            const done = [];
+            const taken = new Set(appState.columns.map(c => String(c.name).toUpperCase()));
+            appState.columns.forEach(col => {
+                const name = String(col.name || '');
+                for (const [re, to] of LOCATION_RENAMES) {
+                    if (!re.test(name)) continue;
+                    const next = name.replace(re, to).toUpperCase();
+                    if (taken.has(next)) { console.warn(`[Rename] ${name} → ${next} skipped: ${next} already exists`); break; }
+                    taken.delete(name.toUpperCase());
+                    taken.add(next);
+                    col.name = next;
+                    done.push(`${name} → ${next}`);
+                    break;
+                }
+            });
+            return done;
+        }
+
         function mergeRecordsById(baseList, localList, remoteList, keyFn) {
             const toMap = (list) => new Map((list || []).map(r => [keyFn(r), r]));
             const baseMap = toMap(baseList);
@@ -2837,6 +2862,14 @@
                             } catch (parseErr) {
                                 console.error('[Cloud Parse Error]', parseErr);
                             }
+                        }
+
+                        // One-time location renames (N8.xx → N08.xx): saved like any edit, so every device gets them
+                        const renamed = renameLegacyLocations();
+                        if (renamed.length) {
+                            saveState();
+                            renderBoard();
+                            if (typeof showToast === 'function') showToast(`Renamed ${renamed.length} location(s): ${renamed[0]}${renamed.length > 1 ? ' …' : ''}`, 'info');
                         }
 
                         setCloudSyncStatus('synced');
