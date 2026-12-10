@@ -6,7 +6,7 @@
   'use strict';
 
   // Version of the Pick Planner + Picker Group Board, shown in both headers; raised with every change
-  const VERSION = '1.16';
+  const VERSION = '1.17';
   const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
   const TIMEOUT_MS = 30000;
   const WAREHOUSES = {
@@ -184,6 +184,32 @@
       pickers: plan.pickers || [], lists: plan.lists };
   }
 
+  // Light / dark mode switch, remembered on this device (shared by the planner and the board).
+  // Until someone picks, the page follows the device setting. The <head> of each page applies the saved choice early.
+  const THEME_KEY = 'pick.theme';
+  const darkNow = () => {
+    const t = document.documentElement.getAttribute('data-theme');
+    return t ? t === 'dark' : !!(root.matchMedia && root.matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  function paintThemeBtn(btn) {
+    const dark = darkNow();
+    btn.textContent = dark ? '☀ Light mode' : '☾ Dark mode';
+    btn.title = dark ? 'Switch to light mode (saved on this device)' : 'Switch to dark mode (saved on this device)';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  function setTheme(t) {
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme');
+    try { if (t) localStorage.setItem(THEME_KEY, t); else localStorage.removeItem(THEME_KEY); } catch (e) { /* private window: just this visit */ }
+  }
+  function themeButton(btn) {
+    if (!btn) return;
+    paintThemeBtn(btn);
+    btn.addEventListener('click', () => { setTheme(darkNow() ? 'light' : 'dark'); paintThemeBtn(btn); });
+    if (root.matchMedia) { const m = root.matchMedia('(prefers-color-scheme: dark)'); if (m.addEventListener) m.addEventListener('change', () => paintThemeBtn(btn)); }
+    // the other page (planner / board) open in another tab changed it
+    root.addEventListener('storage', e => { if (e.key === THEME_KEY) { const v = e.newValue; if (v === 'light' || v === 'dark') document.documentElement.setAttribute('data-theme', v); else document.documentElement.removeAttribute('data-theme'); paintThemeBtn(btn); } });
+  }
+
   root.PickCloud = { VERSION, CLOUD_API_URL, WAREHOUSES, warehouse, warehouseName, key, signedIn, userName, call, signIn, signOut, askSignIn,
-    isOpen, toPlannerOrder, splitStatus, planToFeed, windowStart, dayOf };
+    isOpen, toPlannerOrder, splitStatus, planToFeed, windowStart, dayOf, setTheme, themeButton };
 })(typeof window !== 'undefined' ? window : globalThis);

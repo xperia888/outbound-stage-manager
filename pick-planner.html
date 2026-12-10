@@ -275,6 +275,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .gpick { display: flex; gap: 10px; flex-wrap: wrap; } .gpick label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; cursor: pointer; } .gpick input { width: 16px; height: 16px; }
 </style>
 <link rel="stylesheet" href="pick-theme.css">
+<script>try { const t = localStorage.getItem('pick.theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}</script>
 </head>
 <body>
 
@@ -285,6 +286,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
       <div class="top-meta">
         <span class="tag" id="dataTag">Sample data</span>
         <button class="btn small" id="liveBtn" type="button">Sign in</button>
+        <button class="btn small" id="themeBtn" type="button">Dark mode</button>
         <label class="tag" for="planDate">Plan day <input type="date" id="planDate"></label>
         <button class="btn small" id="simBtn" type="button">Simulate picking progress</button>
         <button class="btn small" id="resetBtn" type="button">Clear progress</button>
@@ -526,6 +528,7 @@ let ticketSort = 'time';   // Picker tickets: 'time' (each picker's order) or 'p
 // ---------- live data (Apps Script backend, shared with Order Intake) ----------
 const PC = window.PickCloud;
 $('#appVer').textContent = 'v' + PC.VERSION;
+PC.themeButton($('#themeBtn'));
 const LIVE_DAYS = 14, LIVE_REFRESH_MS = 60000;
 let live = store.get('opp.mode', 'live') === 'live' && PC.signedIn();
 let liveBusy = false, liveErr = '';
