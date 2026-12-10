@@ -323,6 +323,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.click('nav.tabs button[data-view="dash"]');
     ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');
     await planner.screenshot({ path: path.join(OUT, 'planner-picklists.png') });
+    ok(await planner.evaluate(() => { const r = document.querySelector('header.top').getBoundingClientRect(); return r.left === 0 && r.top === 0 && r.width === innerWidth - (innerWidth - document.documentElement.clientWidth); }), 'planner header runs edge to edge (no gap at the top or side)');
     // light / dark switch: saved on this device, shared by the planner and the board
     const themeWas = await planner.evaluate(() => document.documentElement.dataset.theme || '');
     await planner.click('#themeBtn'); await sleep(300);
