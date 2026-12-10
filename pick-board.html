@@ -62,6 +62,10 @@ main { padding-block: 16px 60px; }
 .kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; }
 .kpi b { display: block; font-family: var(--f-display); font-size: 30px; line-height: 1.05; font-weight: 700; }
 .kpi span { color: var(--muted); font-size: 12px; }
+button.kpi { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+button.kpi:hover { border-color: var(--line-strong); }
+button.kpi[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: -1px; }
+.col-h h2 small { font-family: var(--f-body); font-size: 14px; font-weight: 700; letter-spacing: 0; margin-left: 4px; }
 .emptybig { text-align: center; padding: 48px 16px; display: grid; gap: 12px; justify-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); margin-top: 16px; }
 .emptybig h2 { margin: 0; font-family: var(--f-display); font-size: 28px; }
 .emptybig p { margin: 0; color: var(--muted); max-width: 56ch; }
@@ -234,7 +238,7 @@ let toastT; const toast = t => { const el = $('#toast'); el.textContent = t; el.
 const COLORS = { etek: 'var(--g-etek)', mfyc: 'var(--g-mfyc)', ss: 'var(--g-ss)' };
 
 let feed = null, status = {}, packed = {};
-const ui = Object.assign({ hideDone: false, groupItems: false, horiz: false, tab: 'etek' }, store.get(PR.UI_KEY, {}) || {});
+const ui = Object.assign({ hideDone: false, groupItems: false, horiz: false, tab: 'etek', kf: '' }, store.get(PR.UI_KEY, {}) || {});
 const saveUi = () => store.set(PR.UI_KEY, ui);
 // Live: the plan and statuses come from the Google Sheet (Pick Plan tab) and are mirrored into this browser's storage
 const PC = window.PickCloud;
@@ -307,6 +311,8 @@ function render() {
   $('#lgGroup').hidden = !ui.groupItems;
   $('#board').classList.toggle('h', !!ui.horiz);
   const q = query.trim().toLowerCase(), groupHits = {};
+  // a top card clicked: show only those lists (click it again for all)
+  const kfHit = o => { const s = st(o); switch (ui.kf) { case 'left': return s !== 'picked'; case 'picking': return s === 'picking'; case 'cut': return o.channel === 'VCDF' && o.group === 'etek' && s !== 'picked'; case 'prev': return !!o.prev && s !== 'picked'; default: return true; } };
   const hit = o => !q || [o.pl, o.order, o.channel, o.carrier, o.frd, o.picker, ui.groupItems ? o.item : ''].join(' ').toLowerCase().includes(q);
   let totL = 0, totC = 0, prevL = 0, cutL = 0, picking = 0;
   const cols = PR.GROUPS.map(g => {
@@ -339,8 +345,8 @@ function render() {
       lastG = null;
       if (l.prev && !l.items.length) return '';
       const left = l.items.filter(o => st(o) !== 'picked');
-      const shown = (ui.hideDone ? left : l.items).filter(hit);
-      if (q && !shown.length) return '';
+      const shown = (ui.hideDone ? left : l.items).filter(hit).filter(kfHit);
+      if ((q || ui.kf) && !shown.length) return '';
       matches += shown.length;
       let body = '';
       if (l.ltl && g.teams) {
@@ -362,21 +368,21 @@ function render() {
     const teams = g.teams ? `<div class="teams">${g.teams.map(t => { const id = Object.keys(next).find(k => next[k] === t); const o = all.find(x => x.id === id); const who = crew.filter(x => x.team === t).map(x => x.name).join(', ');
       return `<span class="team" title="${esc(who)}"><span class="lbl">LTL ${PR.TEAM_MARK[t]} next</span><b>${esc(o ? o.pl : 'done')}</b></span>`; }).join('')}</div>` : '';
     return `<article class="col ${g.id === ui.tab ? 'on' : ''} ${ui.horiz ? 'h' : ''}" style="--gc:${COLORS[g.id]}">
-      <div class="col-h"><div class="row1"><h2>${esc(g.name)}</h2><span class="kind">${esc(g.kind)}</span><span class="crew" title="${esc(crew.map(x => x.name).join(', '))}">${crew.length} picker${crew.length === 1 ? '' : 's'}${g.teams ? ' · 2 sub-teams' : ''}</span></div>
+      <div class="col-h"><div class="row1"><h2>${esc(g.name)}<small>Picker Group</small></h2><span class="kind">${esc(g.kind)}</span><span class="crew" title="${esc(crew.map(x => x.name).join(', '))}">${crew.length} picker${crew.length === 1 ? '' : 's'}${g.teams ? ' · 2 sub-teams' : ''}</span></div>
       <div class="stats"><span><b>${all.length - d}</b> lists left</span><span><b>${ctnLeft}</b> of ${ctn} ctn left</span><span><b>${p}</b> picking</span></div>
       <div class="prog"><i class="d" style="width:${all.length ? d / all.length * 100 : 0}%"></i><i class="p" style="width:${all.length ? p / all.length * 100 : 0}%"></i></div>${teams}</div>
-      <div class="lanes">${lanesHtml || `<div class="empty">${q ? 'No match in ' + esc(g.name) : 'No lists for this group'}</div>`}</div></article>`;
+      <div class="lanes">${lanesHtml || `<div class="empty">${q ? 'No match in ' + esc(g.name) : ui.kf ? 'None here' : 'No lists for this group'}</div>`}</div></article>`;
   });
   if (q && !groupHits[ui.tab]) { const g = PR.GROUPS.find(x => groupHits[x.id]); if (g) { ui.tab = g.id; return render(); } }
   $('#board').innerHTML = cols.join('');
   const total = Object.values(groupHits).reduce((a, b) => a + b, 0);
   $('#qInfo').textContent = q ? (total ? `${total} match${total === 1 ? '' : 'es'}: ` + PR.GROUPS.filter(g => groupHits[g.id]).map(g => `${g.name} ${groupHits[g.id]}`).join(' · ') : 'No pick list matches') : '';
   $('#gtabs').innerHTML = PR.GROUPS.map(g => { const n = lists.filter(o => o.group === g.id && st(o) !== 'picked').length;
-    return `<button role="tab" style="--gc:${COLORS[g.id]}" aria-selected="${g.id === ui.tab}" data-g="${g.id}">${esc(g.name)}<small>${n} lists left</small></button>`; }).join('');
+    return `<button role="tab" style="--gc:${COLORS[g.id]}" aria-selected="${g.id === ui.tab}" data-g="${g.id}">${esc(g.name)} Picker Group<small>${n} lists left</small></button>`; }).join('');
   $('#summary').innerHTML = [
-    [totL, 'pick lists left'], [totC, 'cartons left to pick'], [picking, 'lists being picked now'],
-    [cutL, 'VCDF lists open (ship now)', cutL ? 'bad' : ''], [prevL, 'previous-day lists open', prevL ? 'warn' : '']
-  ].map(([v, l, c]) => `<div class="kpi ${c || ''}"><b>${v}</b><span>${l}</span></div>`).join('');
+    [totL, 'pick lists left', '', 'left'], [totC, 'cartons left to pick', '', 'left'], [picking, 'lists being picked now', '', 'picking'],
+    [cutL, 'VCDF lists open (ship now)', cutL ? 'bad' : '', 'cut'], [prevL, 'previous-day lists open', prevL ? 'warn' : '', 'prev']
+  ].map(([v, l, c, f]) => `<button type="button" class="kpi ${c || ''}" data-kf="${f}" aria-pressed="${ui.kf === f}" title="${ui.kf === f ? 'Show all lists' : 'Show only these lists'}"><b>${v}</b><span>${l}</span></button>`).join('');
 }
 
 const cycle = id => {
@@ -394,6 +400,7 @@ $('#gtabs').addEventListener('click', e => { const b = e.target.closest('button'
 $('#q').addEventListener('input', e => { query = e.target.value; render(); });
 $('#tLayout').onclick = () => { ui.horiz = !ui.horiz; saveUi(); render(); };
 $('#tGroup').onclick = () => { ui.groupItems = !ui.groupItems; saveUi(); render(); };
+$('#summary').onclick = e => { const b = e.target.closest('[data-kf]'); if (!b) return; ui.kf = ui.kf === b.dataset.kf ? '' : b.dataset.kf; saveUi(); render(); };
 $('#tDone').onclick = () => { ui.hideDone = !ui.hideDone; saveUi(); render(); };
 $('#tReset').onclick = async () => {
   if (live && !confirm('Clear Picking / Picked on every device? Packed tickets stay packed.')) return;
