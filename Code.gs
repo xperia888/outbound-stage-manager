@@ -61,11 +61,11 @@ WAREHOUSES_.TEST.pickSheet = 'Pick Plan TEST';
 const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain',
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain',
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus'],
   api: ['listOrders', 'upsertOrders']
 };
@@ -181,6 +181,7 @@ function runRequest_(req, role) {
     case 'wmsPullFetch': return wmsPullFetch_(args[0]);
     case 'wmsFillPickers': return wmsFillPickers_(args[0]);
     case 'wmsExplain': return wmsExplain_(args[0]);
+    case 'wmsSyncShipped': return wmsSyncShipped_();
     case 'wmsLogin': return wmsLogin_(args[0], args[1]);
     case 'wmsSignOut': return wmsSignOut_();
     case 'getPickerNames': return { ok: true, names: readPickerNames_() };
@@ -489,7 +490,10 @@ const ORDER_FIELDS_ = [
   // When the order is picked and ready to stage / ship (YYYY-MM-DD)
   { key: 'readyDate', header: 'Order Ready Date', type: 'text' },
   // CS hand-out window, e.g. "8:30am-10:00am" (Released to Warehouse holds the date + window start)
-  { key: 'releaseWindow', header: 'Release Window', type: 'text' }
+  { key: 'releaseWindow', header: 'Release Window', type: 'text' },
+  // Written by "Check WMS shipped": the order's outbound status in the WMS, and when it was first seen shipped
+  { key: 'wmsStatus', header: 'WMS Status', type: 'text' },
+  { key: 'wmsShippedAt', header: 'WMS Shipped', type: 'datetime' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
@@ -1510,6 +1514,87 @@ function wmsExplain_(query) {
     };
   });
   return { ok: true, query: q, found: true, read: read, rows: rows };
+}
+
+/** Outbound statuses that mean the order has left the warehouse. */
+const WMS_SHIPPED_STATUSES_ = ['SHIPPED', 'DELIVERED'];
+
+/**
+ * "Check WMS shipped": reads the outbound orders from the WMS (the same pages a pull reads, shipped ones
+ * included) and writes each Order Intake order's WMS status. An order the WMS shows shipped gets "WMS Shipped"
+ * (the first time) and leaves the open list. Matched by Order # = DN, or a pick list (SPK… / P…: shipped when
+ * all its DNs are), or a DN in Reference. Nothing else in the order changes and no row is deleted; orders the
+ * WMS doesn't list (older than the pages read) are left as they are.
+ */
+function wmsSyncShipped_() {
+  const cfg = readWmsPullConfig_();
+  if (!cfg.url) return { ok: false, error: 'Enter and save the WMS API address first' };
+  const p = wmsPullProps_();
+  const secret = p.props.getProperty(p.secret) || '';
+  if (!['none', 'login'].includes(cfg.auth || 'none') && !secret) return { ok: false, error: 'Enter and save the API key / password first' };
+  const statusField = String(cfg.skipField || 'outbound_status');
+  const dnField = cfg.orderKeyField || 'outbound_no';
+  const plField = cfg.groupField || 'pickinglist_no_byproduct';
+  const str = v => String(v == null ? '' : v).trim();
+  let got;
+  try {
+    got = wmsPullRecords_(cfg, secret, { noSkip: true });
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+  const wh = wmsByWarehouse_(cfg, got.records);
+  if (wh.hasField && !cfg.whNo) return { ok: false, needWarehouse: true, error: 'Choose the WMS warehouse (wh_no) first (API Connector)' };
+  const byDn = {}, byList = {};
+  wh.records.forEach(r => {
+    const st = str(r[statusField]).toUpperCase();
+    const dn = normalizeOrderNumber_(r[dnField]);
+    if (dn) byDn[dn] = st;
+    const ob = normalizeOrderNumber_(r.order_no);
+    if (ob && !byDn[ob]) byDn[ob] = st;
+    const pl = wmsPickList_(r, plField);
+    if (pl) (byList[normalizeOrderNumber_(pl)] = byList[normalizeOrderNumber_(pl)] || []).push(st);
+  });
+  const shippedSt = st => WMS_SHIPPED_STATUSES_.indexOf(st) !== -1;
+  const statusOf = (orderNumber, reference) => {
+    const k = normalizeOrderNumber_(orderNumber);
+    if (byDn[k] != null) return byDn[k];
+    if (byList[k]) return byList[k].every(shippedSt) ? 'SHIPPED' : (byList[k].find(st => !shippedSt(st)) || byList[k][0]);
+    const ref = normalizeOrderNumber_(reference);
+    if (ref && byDn[ref] != null) return byDn[ref];
+    return null;
+  };
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    const col = {};
+    ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+    const now = new Date();
+    let found = 0, shipped = 0, newlyShipped = 0, changed = false;
+    const out = rows.map(r => [r[col.wmsStatus], r[col.wmsShippedAt]]);
+    rows.forEach((r, i) => {
+      if (!normalizeOrderNumber_(r[col.orderNumber]) || str(r[col.status]) === 'Cancelled') return;
+      const st = statusOf(r[col.orderNumber], r[col.reference]);
+      if (st == null) return;
+      found++;
+      if (st !== str(out[i][0])) { out[i][0] = st; changed = true; }
+      if (shippedSt(st)) {
+        shipped++;
+        if (!out[i][1]) { out[i][1] = now; newlyShipped++; changed = true; }
+      }
+    });
+    if (changed && rows.length) {
+      sheet.getRange(2, col.wmsStatus + 1, rows.length, 2).setValues(out);
+      sheet.getRange(2, col.wmsStatus + 1, rows.length, 1).setNumberFormat('@');
+      sheet.getRange(2, col.wmsShippedAt + 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+    }
+    return { ok: true, read: wh.records.length, morePages: Boolean(got.morePages), checked: rows.length, found: found,
+      shipped: shipped, newlyShipped: newlyShipped, notFound: rows.filter(r => normalizeOrderNumber_(r[col.orderNumber]) && str(r[col.status]) !== 'Cancelled').length - found };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function wmsPullFetch_(options) {

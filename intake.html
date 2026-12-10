@@ -495,6 +495,7 @@
                 <div class="toolbar">
                     <span class="sub2" id="list-updated"></span>
                     <button type="button" class="btn" id="refresh-btn">↻ Refresh</button>
+                    <button type="button" class="btn" id="wms-shipped-btn" title="Read each order's status from the WMS; orders the WMS shows shipped move to Shipped (nothing is deleted)">Check WMS shipped</button>
                     <button type="button" class="btn" id="export-btn">Export CSV</button>
                     <button type="button" class="btn" id="select-btn" title="Select orders to delete (e.g. a batch imported by mistake)">☐ Select</button>
                     <button type="button" class="btn primary" id="new-btn">+ New Order</button>
@@ -964,7 +965,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.67';
+    const APP_VERSION = '1.68';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1240,6 +1241,8 @@
         const staged = p.staged || 0, shipped = p.shipped || 0, atDock = p.atDock || 0;
         const expected = Number(o.pallets) || 0;
         if (shipped > 0 && staged === 0) return { key: 'shipped', label: 'Shipped' };
+        // Shipped in the WMS ("Check WMS shipped") and nothing of it on the board: shipped
+        if (o.wmsShippedAt && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped (WMS)' };
         if (atDock > 0) return { key: 'dock', label: `At ${String((p.docks || [])[0] || 'dock').replace(/^DOCK-?0*/i, 'D')}` };
         if (staged > 0 && (!expected || staged + shipped >= expected)) return { key: 'staged', label: shipped ? 'Part shipped' : 'Staged' };
         if (staged > 0) return { key: 'partial', label: 'Partly staged' };
@@ -1616,6 +1619,20 @@
     $('search').addEventListener('input', renderOrders);
     $('status-filter').addEventListener('change', renderOrders);
     $('days-filter').addEventListener('change', loadOrders);
+
+    // ---- Check WMS shipped: orders the WMS shows shipped leave the open list (kept in the sheet, under Shipped)
+    $('wms-shipped-btn').addEventListener('click', async () => {
+        const btn = $('wms-shipped-btn');
+        btn.disabled = true;
+        const was = btn.textContent;
+        btn.textContent = 'Checking the WMS…';
+        const r = await cloud('wmsSyncShipped', [], { timeout: WMS_TIMEOUT_MS });
+        btn.disabled = false;
+        btn.textContent = was;
+        if (!r || !r.ok) { toast((r && r.error) || 'Could not check the WMS', true); return; }
+        toast(`WMS checked: ${r.newlyShipped} order(s) newly shipped (moved to Shipped) · ${r.shipped} shipped in all · ${r.notFound} not in the ${r.read} WMS orders read`);
+        await loadOrders();
+    });
     $('refresh-btn').addEventListener('click', loadOrders);
     $('new-btn').addEventListener('click', async () => { if (await ensureName()) openForm(null); });
 
