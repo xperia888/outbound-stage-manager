@@ -1832,6 +1832,8 @@ test('pick-cloud: Order Intake order → planner row; cancelled and staged order
     assert.equal(PC.isOpen({ orderNumber: 'A', status: 'Cancelled' }), false);
     assert.equal(PC.isOpen({ orderNumber: 'A', palletsOnFloor: 2 }), false);
     assert.equal(PC.isOpen({ orderNumber: 'A', palletsShipped: 1 }), false);
+    assert.equal(PC.isOpen({ orderNumber: 'A', shippedDate: '2026-12-08' }), false, 'shipped date in Order Intake');
+    assert.equal(PC.isOpen({ orderNumber: 'A', wmsShippedAt: '2026-12-08T10:00:00Z' }), false, 'shipped in the WMS');
     assert.equal(PC.isOpen({ orderNumber: '' }), false);
     const sp = JSON.parse(JSON.stringify(PC.splitStatus({ a: { s: 'picking', driver: 'Jose M.', assignedAt: 'T1' }, b: { s: 'packed', pallets: 3 }, c: { s: 'picked' } })));
     assert.deepEqual({ status: sp.status, packed: sp.packed }, { status: { a: 'picking', c: 'picked' }, packed: { b: 3 } });
