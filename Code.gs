@@ -62,11 +62,11 @@ const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -200,6 +200,7 @@ function runRequest_(req, role) {
     case 'savePickSettings': return savePickSettings_(args[0], args[1]);
     case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3], args[4]);
     case 'clearPickStatus': return clearPickStatus_(args[0]);
+    case 'setOrderPicker': return setOrderPicker_(args[0], args[1], args[2]);
     default: return { ok: false, error: 'Unknown request: ' + req.fn };
   }
 }
@@ -1974,6 +1975,53 @@ function wmsFillPickers_(options) {
  * Sets the Ship / Appt Date of existing orders (blank clears it). Only that field and Updated change —
  * not Entered By or anything else; orders not in Order Intake are reported, never created.
  */
+/**
+ * Pick planner: a picker / driver assigned there overwrites the Picker on those orders in Order Intake,
+ * so both pages show the same person. Only the Picker (and Updated) columns are written.
+ */
+function setOrderPicker_(orderNumbers, picker, by) {
+  by = String(by || '').trim();
+  if (!by) return { ok: false, error: 'Enter your name first' };
+  if (!Array.isArray(orderNumbers) || !orderNumbers.length) return { ok: false, error: 'No orders given' };
+  if (orderNumbers.length > DELETE_ORDERS_MAX_) return { ok: false, error: 'At most ' + DELETE_ORDERS_MAX_ + ' orders at a time' };
+  const col = {};
+  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+  const value = cleanOrderValue_(ORDER_FIELDS_[col.picker], picker == null ? '' : picker);
+  if (!value) return { ok: false, error: 'No picker name' };
+  const want = {};
+  orderNumbers.forEach(n => { const k = normalizeOrderNumber_(n); if (k) want[k] = true; });
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    const now = new Date();
+    const found = {};
+    let updated = 0;
+    const pk = rows.map(r => [r[col.picker]]);
+    const upd = rows.map(r => [r[col.updatedAt]]);
+    rows.forEach((r, i) => {
+      const k = normalizeOrderNumber_(r[0]);
+      if (!k || !want[k]) return;
+      found[k] = true;
+      if (String(pk[i][0] || '') === value) return;
+      pk[i][0] = value;
+      upd[i][0] = now;
+      updated++;
+    });
+    if (updated) {
+      sheet.getRange(2, col.picker + 1, rows.length, 1).setNumberFormat('@').setValues(pk);
+      sheet.getRange(2, col.updatedAt + 1, rows.length, 1).setValues(upd);
+    }
+    console.log('setOrderPicker: ' + by + ' set ' + updated + ' order(s) to "' + value + '" in ' + ACTIVE_WH_.ordersSheet);
+    return { ok: true, updated: updated, picker: value, notFound: Object.keys(want).filter(k => !found[k]) };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function setShipDates_(orderNumbers, shipDate, options) {
   const by = String((options && options.by) || '').trim();
   if (!by) return { ok: false, error: 'Enter your name first' };

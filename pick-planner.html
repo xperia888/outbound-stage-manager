@@ -572,6 +572,18 @@ async function goLive() {
   if (await loadLive(false)) toast(`Live: ${plural(data.orders.length, 'open order')} from Order Intake`);
 }
 function goOffline() { live = false; store.set('opp.mode', 'offline'); liveDot(); }
+// The driver assigned at the Scan Station overwrites the Picker on the order in Order Intake
+// (Adjust / bulk assign stay plan-only so Undo and Back to auto still work)
+async function pushIntakePicker(nums, name) {
+  name = String(name || '').trim(); nums = [...new Set(nums)].filter(Boolean);
+  if (!name || !nums.length) return;
+  const set = new Set(nums);
+  (data.orders || []).forEach(o => { if (set.has(o.orderNumber)) o.picker = name; });
+  saveData();
+  if (!live) return;
+  const r = await PC.call('setOrderPicker', [nums, name, PC.userName()]);
+  if (!r.ok) toast('Picker not saved to Order Intake: ' + (r.error || 'error'));
+}
 async function pushPlan() {
   if (!live) return;
   const f = buildFeed();
@@ -1498,7 +1510,7 @@ const rerenderKeepScroll = () => { const y = window.scrollY; renderDash(); rende
 document.addEventListener('click', e => {
   const sm = e.target.closest('[data-smode]'); if (sm) { scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); scanCur = null; scanMsg = null; renderScan(); return; }
   const dv = e.target.closest('[data-driver]');
-  if (dv && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picking', { driver: dv.dataset.driver }); scanDone(`${t.pl} assigned to ${dv.dataset.driver}`); } return; }
+  if (dv && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picking', { driver: dv.dataset.driver }); pushIntakePicker([t.order.orderNumber], dv.dataset.driver); scanDone(`${t.pl} assigned to ${dv.dataset.driver}`); } return; }
   if (e.target.closest('#confirmPickBtn') && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picked'); scanDone(`${t.pl} picking finished${(pickInfo[t.id] || {}).driver ? ' · ' + pickInfo[t.id].driver : ''}`); } return; }
   if (e.target.closest('#scanClear')) { scanCur = null; scanMsg = null; renderScan(); return; }
   const lf = e.target.closest('[data-lf]'); if (lf) { planFilter = planFilter === lf.dataset.lf ? 'all' : lf.dataset.lf; renderDash(); return; }

@@ -195,7 +195,7 @@ Sign in with the same code as Order Intake or the staging board (floor or CS cod
 - **Auto-scheduling is off by default** (Rules → Schedule pickers automatically). The planner only makes the pick lists, in priority order; nobody gets times or tickets until a lead assigns them. The Plan tab is then called **Picklists** and shows every list with its status (Not assigned, Picking, Picked · to pack, Packed), driver, scan times and pallets. Turn the rule on to get the old timeline and automatic tickets back.
 - **Scan Station** (use a barcode scanner, or type the pick list # and press Enter):
   - A pick list # that is released in Order Intake but was never arranged is added to the plan on its first scan (logged as "Scanned N" under Arrangement runs; Undo takes it back out). This works even if the order has no carrier yet.
-  - **Assign driver:** the lead scans a pick list and taps the driver. The list goes to picking and onto that driver's tickets. Scanning it again and tapping another driver reassigns it.
+  - **Assign driver:** the lead scans a pick list and taps the driver. The list goes to picking and onto that driver's tickets. Scanning it again and tapping another driver reassigns it. The driver is also written to the order's **Picker** in Order Intake, overwriting what was there (needs the Apps Script deployment from v1.15).
   - **Finish picking:** the driver scans the pick list and confirms picking is finished.
   - **Packing:** the packer scans the pick list, types the number of pallets and presses Enter.
   - Each step is saved to the Pick Plan tab with who did it and when (`driver`, `assignedAt/By`, `pickedAt/By`, `packedAt/By`), so earlier steps are kept. Scanning an order number works when the order has one pick list.
