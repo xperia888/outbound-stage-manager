@@ -231,7 +231,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .seg button { border: 0; background: var(--surface); color: var(--ink); padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 700; }
 /* Scan station */
-.scan-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.scan-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
 .scan-modes button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 10px 12px; text-align: left; cursor: pointer; display: grid; gap: 2px; font: inherit; }
 .scan-modes button b { font-size: 15px; }
 .scan-modes button small { color: var(--muted); font-size: 12px; }
@@ -250,6 +250,12 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .drivers button small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
 .drivers button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .drivers button[aria-pressed="true"] small { color: var(--surface); }
+.drv-groups { display: grid; gap: 10px; }
+.drv-letter { display: grid; grid-template-columns: 34px 1fr; gap: 10px; align-items: start; }
+.drv-letter > b { font-family: var(--f-mono); font-size: 20px; line-height: 1; padding-top: 10px; color: var(--accent-ink); text-align: center; }
+.drv-jump { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.drv-jump button { background: var(--surface); cursor: pointer; font-family: var(--f-mono); font-weight: 800; font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); text-decoration: none; }
+.drivers button.mine { border-color: var(--accent); }
 .pal-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .pal-form input { width: 120px; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--ink); font-family: var(--f-mono); font-size: 22px; }
 .scan-log { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
@@ -506,7 +512,8 @@ settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
 let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
 let packed = store.get('opp.packed', {}) || {};
 let pickInfo = store.get('opp.pickinfo', {}) || {};   // per pick list: driver, assignedAt/By, pickedAt/By, packedAt/By
-let scanMode = store.get('opp.scanmode', 'assign');   // Scan Station: 'assign' | 'finish' | 'pack'
+let scanMode = store.get('opp.scanmode', 'auto');   // Scan Station: 'auto' | 'assign' | 'finish' | 'pack'
+let scanStep = null;   // in auto mode: the step the last scan landed on
 let scanCur = null, scanMsg = null, scanLog = [];
 let packing = null; // ticket whose pallet qty is being entered
 let adjusting = null;
@@ -1225,6 +1232,7 @@ function renderListBoard() {
 
 // ---------- Scan Station: assign a driver, confirm picking finished, enter pallets after packing ----------
 const SCAN_MODES = {
+  auto: ['Auto', '1st scan: driver · 2nd: picking done · 3rd: pallets'],
   assign: ['Assign driver', 'Lead scans a picklist and picks the driver'],
   finish: ['Finish picking', 'Driver scans the picklist when picking is done'],
   pack: ['Packing', 'Packer scans the picklist and enters the pallet qty'],
@@ -1262,21 +1270,27 @@ function renderScan(keepFocus) {
   const i = t ? pickInfo[t.id] || {} : {};
   const st = t ? listStage(t) : null;
   const key = v => String(v || '').trim().toLowerCase();
+  const mode = scanMode === 'auto' ? (scanStep || 'assign') : scanMode;
   let body = '';
-  if (t && scanMode === 'assign') {
+  if (t && mode === 'assign') {
     const roster = p.pickers.filter(x => !x.auto || x.note === 'Driver');
-    const mine = roster.filter(x => PR.canPick(x, t.order.group, t.team)), other = roster.filter(x => !mine.includes(x));
-    const btn = x => `<button type="button" data-driver="${esc(x.name)}" aria-pressed="${st[0] !== 'waiting' && key(i.driver) === key(x.name)}">${esc(x.name)}<small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) : 'Any group'} · ${p.tasks.filter(y => y.picker === x.id && listStage(y)[0] === 'picking').length} picking</small></button>`;
+    const mine = roster.filter(x => PR.canPick(x, t.order.group, t.team));
+    // every driver A–Z, under the first letter of the first name; drivers of this list's group get an amber edge
+    const letterOf = x => (String(x.name || '').trim().charAt(0) || '#').toUpperCase();
+    const byLetter = new Map();
+    roster.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' })).forEach(x => { const l = letterOf(x); if (!byLetter.has(l)) byLetter.set(l, []); byLetter.get(l).push(x); });
+    const btn = x => `<button type="button" class="${mine.includes(x) ? 'mine' : ''}" data-driver="${esc(x.name)}" aria-pressed="${st[0] !== 'waiting' && key(i.driver) === key(x.name)}">${esc(x.name)}<small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) : 'Any group'} · ${p.tasks.filter(y => y.picker === x.id && listStage(y)[0] === 'picking').length} picking</small></button>`;
     body = `${st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg bad">This picklist is already ${st[1].toLowerCase()}. Picking a driver sends it back to picking.</div>` : ''}
-      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' + (t.order.picker ? ` (Order Intake says ${esc(t.order.picker)})` : '') : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && other.length ? ` · ${esc(groupOf(t.order.group).name)} drivers first` : ''}</div>
-      <div class="drivers">${mine.map(btn).join('')}${other.map(btn).join('')}</div></div>`;
-  } else if (t && scanMode === 'finish') {
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' + (t.order.picker ? ` (Order Intake says ${esc(t.order.picker)})` : '') : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && mine.length < roster.length ? ` · amber edge = ${esc(groupOf(t.order.group).name)} driver` : ''}</div>
+      ${byLetter.size > 4 ? `<nav class="drv-jump" aria-label="Jump to letter">${[...byLetter.keys()].map(l => `<button type="button" data-drvjump="${esc(l)}">${esc(l)}</button>`).join('')}</nav>` : ''}
+      <div class="drv-groups">${[...byLetter].map(([l, xs]) => `<div class="drv-letter" id="drv-${esc(l)}"><b>${esc(l)}</b><div class="drivers">${xs.map(btn).join('')}</div></div>`).join('')}</div></div>`;
+  } else if (t && mode === 'finish') {
     body = st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg ok">Picking was already confirmed${i.pickedAt ? ' at ' + clock(i.pickedAt) : ''}${i.driver ? ' by ' + esc(i.driver) : ''}.</div>`
       : `${st[0] === 'waiting' ? '<div class="msg bad">This picklist was never assigned to a driver. You can still confirm it.</div>' : ''}
         <div><button class="btn primary big" type="button" id="confirmPickBtn">Confirm picking finished${i.driver ? ' · ' + esc(i.driver) : ''}</button></div>`;
-  } else if (t && scanMode === 'pack') {
+  } else if (t && mode === 'pack') {
     body = `${st[0] === 'waiting' || st[0] === 'picking' ? `<div class="msg bad">Picking hasn't been confirmed for this picklist yet. You can still enter the pallets.</div>` : ''}
-      <form class="pal-form" id="palForm"><label for="palIn"><b>Number of pallets</b></label><input type="number" id="palIn" min="0" max="999" step="1" inputmode="numeric" required value="${taskDone(t) ? packed[t.id] : ''}"><button class="btn primary big" type="submit">${taskDone(t) ? 'Update pallets' : 'Save packed'}</button></form>`;
+      <form class="pal-form" id="palForm"><label for="palIn"><b>Number of pallets</b></label><input type="text" id="palIn" inputmode="numeric" autocomplete="off" required value="${taskDone(t) ? packed[t.id] : ''}"><button class="btn primary big" type="submit">${taskDone(t) ? 'Update pallets' : 'Save packed'}</button></form>`;
   }
   el.innerHTML = `
   <div class="panel"><div class="panel-h"><h2>Scan Station</h2><span class="hint">Use a barcode scanner or type the picklist number and press Enter.</span></div>
@@ -1287,6 +1301,7 @@ function renderScan(keepFocus) {
   ${t ? `<div class="panel scan-card">
     <div class="scan-fields"><div><span>Picklist #</span><b>${esc(t.pl)}</b></div><div><span>Order #</span><b>${esc(t.order.orderNumber)}</b></div><div><span>Cartons</span><b class="big">${t.cartons}</b></div>
       <div><span>Status</span><span class="pill ${st[2]}" style="font-size:13px;text-transform:none;letter-spacing:0">${st[1]}</span></div>${i.driver && st[0] !== 'waiting' ? `<div><span>Driver</span><b style="font-family:var(--f-body)">${esc(i.driver)}</b></div>` : ''}${taskDone(t) ? `<div><span>Pallets</span><b class="big">${packed[t.id]}</b></div>` : ''}</div>
+    ${scanMode === 'auto' ? (mode === 'assign' ? `<div class="msg bad">1st scan: tap the driver. This picklist stays on this step until a driver is chosen, so scanning it again won't mark picking done.</div>` : `<div class="muted" style="font-size:12px">3rd scan: enter the pallets after packing.</div>`) : ''}
     ${body}
     <div><button class="btn small" type="button" id="scanClear">Cancel</button></div>
   </div>` : ''}
@@ -1294,14 +1309,36 @@ function renderScan(keepFocus) {
     ${scanLog.length ? `<ul class="scan-log">${scanLog.map(l => `<li><time>${l.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time><span>${esc(l.text)}</span></li>`).join('')}</ul>` : '<p class="muted" style="margin:0">Nothing scanned yet.</p>'}
   </div>`;
   if (!keepFocus || !el.hidden) {
-    const f = t && scanMode === 'pack' ? $('#palIn') : t && scanMode === 'finish' ? $('#confirmPickBtn') : $('#scanIn');
-    if (f && !el.hidden) f.focus();
+    const f = t && mode === 'pack' ? $('#palIn') : t && mode === 'finish' ? $('#confirmPickBtn') : $('#scanIn');
+    if (f && !el.hidden) { f.focus(); if (f.id === 'palIn') f.select(); }   // a pallet count already there is replaced by what is typed or scanned
   }
 }
 function scanLookup(code) {
   const r = findList(code);
   if (r.err) { scanCur = null; scanMsg = { ok: false, text: r.err }; renderScan(); return; }
   scanCur = r.t.id;
+  if (scanMode === 'auto') {
+    // the list's status says which scan this is: not assigned → driver, picking → picking done, picked / packed → pallets
+    const stg = listStage(r.t)[0];
+    if (stg === 'picking') {
+      const d = (pickInfo[r.t.id] || {}).driver;
+      setListStatus(r.t.id, 'picked');
+      scanStep = null;
+      scanDone(`${r.t.pl} picking finished${d ? ' · ' + d : ''}. Scan it again after packing to enter the pallets.`);
+      return;
+    }
+    // 1st scan of a list that already has its picker (from Order Intake or Adjust): that picker is assigned by the scan.
+    // Without one, the list stays at the 1st step until a driver is tapped, so scanning it again can't skip ahead.
+    const pre = stg === 'waiting' ? String(r.t.order.picker || '').trim() : '';
+    if (pre) {
+      setListStatus(r.t.id, 'picking', { driver: pre });
+      pushIntakePicker([r.t.order.orderNumber], pre);
+      scanStep = null;
+      scanDone(`${r.t.pl} assigned to ${pre} (already set in Order Intake). Scan it again when picking is done.`);
+      return;
+    }
+    scanStep = stg === 'waiting' ? 'assign' : 'pack';
+  }
   if (r.added) { scanMsg = { ok: true, text: `${r.t.order.orderNumber} wasn't in the plan yet, so it was added. Carry on.` }; renderAllKeep(); }
   else scanMsg = null;
   renderScan();
@@ -1525,6 +1562,7 @@ document.querySelector('nav.tabs').addEventListener('click', e => { const b = e.
 const rerenderKeepScroll = () => { const y = window.scrollY; renderDash(); renderTickets(); window.scrollTo(0, y); };
 document.addEventListener('click', e => {
   const sm = e.target.closest('[data-smode]'); if (sm) { scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); scanCur = null; scanMsg = null; renderScan(); return; }
+  const dj = e.target.closest('[data-drvjump]'); if (dj) { const g = document.getElementById('drv-' + dj.dataset.drvjump); if (g) g.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
   const dv = e.target.closest('[data-driver]');
   if (dv && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picking', { driver: dv.dataset.driver }); pushIntakePicker([t.order.orderNumber], dv.dataset.driver); scanDone(`${t.pl} assigned to ${dv.dataset.driver}`); } return; }
   if (e.target.closest('#confirmPickBtn') && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picked'); scanDone(`${t.pl} picking finished${(pickInfo[t.id] || {}).driver ? ' · ' + pickInfo[t.id].driver : ''}`); } return; }
@@ -1603,7 +1641,10 @@ document.addEventListener('submit', e => {
   if (e.target.id === 'scanForm') { e.preventDefault(); const v = $('#scanIn').value; scanLookup(v); return; }
   if (e.target.id === 'palForm') {
     e.preventDefault();
-    const t = plan.tasks.find(x => x.id === scanCur); const v = parseInt($('#palIn').value, 10);
+    const raw = $('#palIn').value.trim();
+    // the scanner is always ready: a picklist scanned into the pallet box means the next picklist, not a pallet count
+    if (raw && !/^\d{1,3}$/.test(raw)) { scanLookup(raw); return; }
+    const t = plan.tasks.find(x => x.id === scanCur); const v = parseInt(raw, 10);
     if (!t || isNaN(v) || v < 0) { toast('Enter the number of pallets'); return; }
     setListStatus(t.id, 'packed', { pallets: v });
     scanDone(`${t.pl} packed · ${plural(v, 'pallet')}`); return;
