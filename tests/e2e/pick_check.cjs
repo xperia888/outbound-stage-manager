@@ -306,6 +306,11 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     if (autoId) {
       await planner.fill('#scanIn', autoId); await planner.press('#scanIn', 'Enter'); await sleep(300);
       ok(await planner.$('.drivers button') && await planner.evaluate(() => document.activeElement.id === 'scanIn'), 'auto, 1st scan: driver buttons, scan box stays ready');
+      const letters = await planner.$$eval('.drv-letter', els => els.map(e => [e.querySelector('b').textContent, [...e.querySelectorAll('[data-driver]')].map(b => b.dataset.driver)]));
+      ok(letters.length > 1 && letters.every(([l, ns]) => ns.length && ns.every(n => n.trim()[0].toUpperCase() === l)) && letters.map(x => x[0]).join('') === letters.map(x => x[0]).sort().join(''), 'drivers grouped A-Z by first letter: ' + letters.map(([l, ns]) => l + ':' + ns.join('/')).join(' '));
+      await planner.screenshot({ path: path.join(OUT, 'scan-drivers.png') });
+      await planner.fill('#scanIn', autoId); await planner.press('#scanIn', 'Enter'); await sleep(300);
+      ok(await planner.$('.drivers button') && /stays on this step/.test(await planner.textContent('.scan-card')) && (((await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status[autoId] || {}).s || 'waiting') === 'waiting', 'auto: scanning again without choosing a driver stays on the 1st step');
       await planner.evaluate(() => [...document.querySelectorAll('.drivers button')].find(b => /^David L\./.test(b.textContent)).click()); await sleep(800);
       await planner.fill('#scanIn', autoId); await planner.press('#scanIn', 'Enter'); await sleep(800);
       ok(/picking finished/.test(await planner.textContent('#v-scan .msg')), 'auto, 2nd scan: picking finished');
@@ -318,6 +323,13 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       await planner.keyboard.type('DN-C1'); await planner.keyboard.press('Enter'); await sleep(300);
       ok(/DN-C1/.test(await planner.textContent('.scan-card')), 'a picklist scanned into the pallet box opens that picklist');
       await planner.click('#scanClear');
+      // a picklist whose order already has a picker in Order Intake: the 1st scan assigns that picker
+      const preId = await planner.evaluate(() => { const r = [...document.querySelectorAll('#v-dash tbody tr')].find(tr => /Not assigned/.test(tr.textContent) && /DN-P1/.test(tr.textContent)); return r && r.querySelector('td').textContent.trim(); });
+      if (preId) {
+        await planner.fill('#scanIn', preId); await planner.press('#scanIn', 'Enter'); await sleep(1000);
+        const sp = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status[preId] || {};
+        ok(/assigned to/.test(await planner.textContent('#v-scan .msg')) && sp.s === 'picking' && sp.driver, 'auto: 1st scan of a pre-assigned list assigns its picker: ' + sp.driver);
+      } else ok(false, 'DN-P1 not on the Picklists board as Not assigned');
     } else ok(false, 'no unassigned picklist left for the auto scan test');
     await sleep(800); await board.click('#tLive'); await sleep(1000);
     const savedC1 = (((await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).plan || {}).lists || []).find(l => l.id === 'DN-C1') || {};
