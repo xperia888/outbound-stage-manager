@@ -171,6 +171,7 @@ li.grp-h b { font-family: var(--f-mono); }
 @media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
 </style>
 <link rel="stylesheet" href="pick-theme.css">
+<script>try { const t = localStorage.getItem('pick.theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}</script>
 </head>
 <body>
 <header class="top">
@@ -181,6 +182,7 @@ li.grp-h b { font-family: var(--f-mono); }
         <a class="sw back" href="pick-planner.html">← Pick Planner</a>
         <span class="tag synced" id="syncTag">Synced</span>
         <button class="sw" id="tLive" type="button">Sign in</button>
+        <button class="sw" id="themeBtn" type="button">Dark mode</button>
         <input id="q" type="search" placeholder="Search pick list, order, channel, carrier, picker" aria-label="Search pick lists" autocomplete="off">
         <button class="sw" id="tLayout" aria-pressed="false"><span class="dot"></span>Lanes side by side</button>
         <button class="sw" id="tGroup" aria-pressed="false" title="Needs item data per pick list"><span class="dot"></span>Group same item</button>
@@ -237,6 +239,7 @@ const saveUi = () => store.set(PR.UI_KEY, ui);
 // Live: the plan and statuses come from the Google Sheet (Pick Plan tab) and are mirrored into this browser's storage
 const PC = window.PickCloud;
 $('#appVer').textContent = 'v' + PC.VERSION;
+PC.themeButton($('#themeBtn'));
 const POLL_MS = 20000;
 let live = PC.signedIn(), liveErr = '', pulling = false;
 function mirror(map) { const sp = PC.splitStatus(map); store.set(PR.STATUS_KEY, sp.status); store.set(PR.PACKED_KEY, sp.packed); }

@@ -315,6 +315,14 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.click('nav.tabs button[data-view="dash"]');
     ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');
     await planner.screenshot({ path: path.join(OUT, 'planner-picklists.png') });
+    // light / dark switch: saved on this device, shared by the planner and the board
+    const themeWas = await planner.evaluate(() => document.documentElement.dataset.theme || '');
+    await planner.click('#themeBtn'); await sleep(300);
+    const themeNow = await planner.evaluate(() => document.documentElement.dataset.theme);
+    ok((themeNow === "dark" || themeNow === "light") && themeNow !== themeWas && await planner.evaluate(() => localStorage.getItem("pick.theme")) === themeNow, "theme switch flips the planner and saves the choice: " + themeNow);
+    const bt = await planner.context().newPage(); await bt.goto('http://pick.test/pick-board.html'); await sleep(500);
+    ok(await bt.evaluate(() => document.documentElement.dataset.theme) === themeNow && /mode/.test(await bt.textContent('#themeBtn')), 'board on the same device opens in the same mode');
+    await bt.close();
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();
