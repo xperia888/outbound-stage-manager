@@ -92,7 +92,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await board.waitForSelector('li.pl', { timeout: 10000 });
     const n = await board.$$eval('li.pl', els => els.length);
     ok(n === 7, 'board on 2nd device shows 7 pick lists (no-carrier order left out): ' + n);
-    const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
+    const etekFirst = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').firstChild.textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
     console.log('  order:', etekFirst.join(' | '));
     ok(/Etek:DN-A3/.test(etekFirst[0]), 'VCDF DN-A3 is first in Etek');
     ok(/SS:DN-C1/.test(etekFirst[2]) && /DN-C2$/.test(etekFirst[2]), 'SS: previous-day DN-C1 first, Vira DN-C2 last');
@@ -153,7 +153,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await p3.selectOption('[data-adjustform="DN-B1"] select[name=group]', 'ss');
     await p3.click('[data-adjustform="DN-B1"] button[type=submit]'); await sleep(1200);
     await board.click('#tLive'); await sleep(1000);
-    const cols2 = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
+    const cols2 = await board.$$eval('article.col', cols => cols.map(c => c.querySelector('h2').firstChild.textContent + ':' + [...c.querySelectorAll('li.pl .plno')].map(x => x.textContent).join(',')));
     console.log('  after adjust:', cols2.join(' | '));
     ok(/^Etek:DN-A2,/.test(cols2[0]), 'rushed DN-A2 is first in Etek, ahead of the VCDF cut-in');
     ok(/DN-B1/.test(cols2[2]) && !/DN-B1/.test(cols2[1]), 'DN-B1 moved from MFYC to SS');
@@ -373,8 +373,25 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       await planner.click('#namesPanel [data-to="Jose M."]'); await sleep(1500);
       const after2 = await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] });
       ok(after2.settings.pickers.filter(p => /^jose/i.test(p.name)).map(p => p.name).join() === 'Jose M.', 'Keep Jose M. merges Jose Martinez into it');
+      // auto detection missed one: correct it by hand
+      await planner.selectOption('#fixFrom', 'Luis R.'); await planner.fill('#fixTo', 'Luis Ramos');
+      await planner.click('#fixNameForm button[type=submit]'); await sleep(1500);
+      const after3 = await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] });
+      ok(after3.settings.pickers.some(p => p.name === 'Luis Ramos') && !after3.settings.pickers.some(p => p.name === 'Luis R.') && after3.settings.nameFixes['luis r'] === 'Luis Ramos', 'a name corrected by hand is changed in the roster and remembered');
       await planner.screenshot({ path: path.join(OUT, 'picker-names.png') });
     }
+    // group board: "Picker Group" after each group name, top cards filter the lists
+    {
+      await board.click('#tLive'); await sleep(1000);
+      ok((await board.$$eval('.col-h h2', els => els.map(e => e.textContent))).every(t => /Picker Group$/.test(t)), 'board headings say "<group> Picker Group"');
+      const all = (await board.$$('li.pl')).length;
+      await board.click('.kpi[data-kf="picking"]'); await sleep(200);
+      const picking = await board.$$eval('li.pl', els => els.length);
+      const pressed = await board.getAttribute('.kpi[data-kf="picking"]', 'aria-pressed');
+      await board.click('.kpi[data-kf="picking"]'); await sleep(200);
+      ok(pressed === 'true' && picking < all && (await board.$$('li.pl')).length === all, `top card filters the board (${picking} of ${all}) and clicking again shows all`);
+    }
+
     // light / dark switch: saved on this device, shared by the planner and the board
     const themeWas = await planner.evaluate(() => document.documentElement.dataset.theme || '');
     await planner.click('#themeBtn'); await sleep(300);

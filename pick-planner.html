@@ -251,6 +251,8 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .drivers button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .drivers button[aria-pressed="true"] small { color: var(--surface); }
 .drv-groups { display: grid; gap: 10px; }
+.fix-name { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.fix-name > b { flex-basis: 100%; } .fix-name .field { min-width: 200px; } .fix-name .help { flex-basis: 100%; }
 .drv-letter { display: grid; grid-template-columns: 34px 1fr; gap: 10px; align-items: start; }
 .drv-letter > b { font-family: var(--f-mono); font-size: 20px; line-height: 1; padding-top: 10px; color: var(--accent-ink); text-align: center; }
 .drv-jump { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
@@ -1503,11 +1505,16 @@ function renderRules() {
   Object.entries(nameFixes).forEach(([k, v]) => { if (!keptMap.has(v)) keptMap.set(v, []); if (nameKey(v) !== k) keptMap.get(v).push(k); });
   const fixed = [...keptMap].sort((a, b) => a[0].localeCompare(b[0]));
   $('#v-rules').innerHTML = `
-  ${nameReview.length || fixed.length ? `<div class="panel" id="namesPanel"><div class="panel-h"><h2>Picker names</h2><span class="hint">The same name typed with other capitals, spaces, dots or accents is fixed by itself, everywhere. These look alike but may be different people: you decide.</span></div>
+  <div class="panel" id="namesPanel"><div class="panel-h"><h2>Picker names</h2><span class="hint">The same name typed with other capitals, spaces, dots or accents is fixed by itself, everywhere. These look alike but may be different people: you decide.</span></div>
     ${nameReview.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Looks like</th><th></th></tr></thead><tbody>${nameReview.map(u => `<tr><td><b>${esc(u.a.name)}</b> <small class="muted">${plural(u.a.n, 'use')}</small></td><td><b>${esc(u.b.name)}</b> <small class="muted">${plural(u.b.n, 'use')}</small></td>
       <td style="white-space:nowrap"><button class="btn small" type="button" data-namemerge="${esc(u.pair)}" data-to="${esc(u.a.name)}">Keep ${esc(u.a.name)}</button> <button class="btn small" type="button" data-namemerge="${esc(u.pair)}" data-to="${esc(u.b.name)}">Keep ${esc(u.b.name)}</button> <button class="btn small" type="button" data-notsame="${esc(u.pair)}">Different people</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">Nothing to check.</p>'}
+    <form class="fix-name" id="fixNameForm" autocomplete="off"><b>Correct a name by hand</b>
+      <div class="field"><label for="fixFrom">Wrong name</label><select id="fixFrom" required><option value="">Choose…</option>${nameUses().sort((a, b) => a.name.localeCompare(b.name)).map(u => `<option value="${esc(u.name)}">${esc(u.name)} (${plural(u.n, 'use')})</option>`).join('')}</select></div>
+      <div class="field"><label for="fixTo">Right name</label><input id="fixTo" list="fixToList" required maxlength="80" placeholder="Pick or type the right name"><datalist id="fixToList">${pickers.map(x => `<option value="${esc(x.name)}"></option>`).join('')}</datalist></div>
+      <button class="btn primary small" type="submit">Correct everywhere</button>
+      <span class="help">Changes the picker on orders in Order Intake, the driver on picklists, the plan and the roster. Orders imported later with the wrong name get the right one.</span></form>
     ${fixed.length ? `<details style="margin-top:10px"><summary class="muted">${plural(fixed.length, 'name')} corrected. New imports typed another way get the kept name.</summary><ul class="log" style="margin-top:6px">${fixed.map(([v, ks]) => `<li><b>${esc(v)}</b><span class="muted">${ks.length ? ' ← ' + ks.map(esc).join(', ') + ',' : ' ←'} any capitals, spaces or dots</span></li>`).join('')}</ul></details>` : ''}
-  </div>` : ''}
+  </div>
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''}><label for="s-autoSchedule"><b>Schedule pickers automatically</b><div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
@@ -1733,6 +1740,15 @@ document.addEventListener('change', e => {
   }
 });
 document.addEventListener('submit', e => {
+  if (e.target.id === 'fixNameForm') {
+    e.preventDefault();
+    const from = $('#fixFrom').value, to = $('#fixTo').value.replace(/\s+/g, ' ').trim();
+    if (!from || !to) { toast('Choose the wrong name and the right one'); return; }
+    if (from === to) { toast('Those are the same'); return; }
+    if (live && !confirm(`Change "${from}" to "${to}" everywhere (orders, picklists, roster)?`)) return;
+    mergeNames([from], to).then(() => { nameReview = null; renderAll(); toast(`"${from}" corrected to "${to}"`); });
+    return;
+  }
   if (e.target.id === 'scanForm') { e.preventDefault(); const v = $('#scanIn').value; scanLookup(v); return; }
   if (e.target.id === 'palForm') {
     e.preventDefault();
