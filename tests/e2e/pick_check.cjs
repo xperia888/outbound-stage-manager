@@ -300,6 +300,8 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     const st = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
     ok(st.s === 'packed' && st.pallets === 3 && st.driver === 'David L.' && st.assignedAt && st.pickedAt && st.packedAt, 'Sheet has driver, pallets and every step: ' + JSON.stringify(st).slice(0, 160));
     // a released order that was never arranged gets its picklist on the first scan
+    const lo = await post({ fn: 'listOrders', key: 'ont-e2e', args: [] });
+    ok(((lo.orders || []).find(o => o.orderNumber === 'DN-C1') || {}).picker === 'David L.', 'driver assigned at the Scan Station overwrites the Picker in Order Intake');
     await planner.click('nav.tabs button[data-view="intake"]'); await sleep(200);
     const unplanned = await planner.evaluate(() => { const b = document.querySelector('#v-intake tr.new b.mono'); return b && b.textContent.trim(); });
     await planner.click('nav.tabs button[data-view="scan"]');
