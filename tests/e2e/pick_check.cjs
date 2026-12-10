@@ -300,6 +300,9 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     const st = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
     ok(st.s === 'packed' && st.pallets === 3 && st.driver === 'David L.' && st.assignedAt && st.pickedAt && st.packedAt, 'Sheet has driver, pallets and every step: ' + JSON.stringify(st).slice(0, 160));
     // a released order that was never arranged gets its picklist on the first scan
+    await sleep(800); await board.click('#tLive'); await sleep(1000);
+    const savedC1 = (((await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).plan || {}).lists || []).find(l => l.id === 'DN-C1') || {};
+    ok(savedC1.picker === 'David L.' && /David L\./.test(await board.textContent('li.pl[data-id="DN-C1"]').catch(() => '')), 'board shows the driver assigned at the Scan Station without a new run: ' + savedC1.picker);
     const lo = await post({ fn: 'listOrders', key: 'ont-e2e', args: [] });
     ok(((lo.orders || []).find(o => o.orderNumber === 'DN-C1') || {}).picker === 'David L.', 'driver assigned at the Scan Station overwrites the Picker in Order Intake');
     await planner.click('nav.tabs button[data-view="intake"]'); await sleep(200);
@@ -311,6 +314,11 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       const saved = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).plan || {};
       ok((saved.arranged || []).includes(unplanned), 'scanned order is saved in the Sheet plan');
       await planner.click('#scanClear');
+      // CS cancels it in Order Intake: the planner's next refresh takes it off the board without anyone running anything
+      const cx = await post({ fn: 'setOrderStatus', key: 'cs-e2e', args: [unplanned, 'Cancelled', 'Test CS'] });
+      await planner.click('#liveBtn'); await sleep(1500); await board.click('#tLive'); await sleep(1000);
+      const ids = await board.$$eval('li.pl', els => els.map(e => e.dataset.id));
+      ok(cx.ok && !ids.includes(unplanned), 'order cancelled in Order Intake drops off the board: ' + ids.join(','));
     } else ok(false, 'no unplanned order left to test the scan-to-add');
     await planner.click('nav.tabs button[data-view="dash"]');
     ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');

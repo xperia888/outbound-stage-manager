@@ -554,6 +554,7 @@ async function loadLive(quiet) {
     runs: saved ? saved.runs || [] : (data.source === 'live' && data.day === day ? data.runs || [] : []),
     adjust: saved ? saved.adjust || {} : (data.source === 'live' && data.day === day ? data.adjust || {} : {}), released: 0, planUpdatedAt: p.planUpdatedAt || '' };
   planDay = day;
+  boardSig = saved ? feedSig(saved.lists) : null;
   const sp = PC.splitStatus(p.status);
   boardStatus = sp.status; packed = sp.packed; pickInfo = sp.info || {};
   store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed); store.set('opp.pickinfo', pickInfo);
@@ -564,9 +565,9 @@ async function loadLive(quiet) {
   }
   saveData();
   if (packing) rerenderKeepScroll(); else { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
-  // orders with a picker set in Order Intake join the plan without a run: save it so the board shows them too
-  const onBoard = new Set(((saved && saved.lists) || []).map(l => l.order));
-  if (plan.orders.some(o => csPicked(o) && !onBoard.has(o.orderNumber))) pushPlan();
+  // the board shows the plan saved in the Sheet: keep it in step with what this planner now sees
+  // (orders shipped or closed in Order Intake drop off, a driver assigned at the Scan Station shows, new picker-set orders join)
+  syncBoard();
   return true;
 }
 async function goLive() {
@@ -587,11 +588,20 @@ async function pushIntakePicker(nums, name) {
   const r = await PC.call('setOrderPicker', [nums, name, PC.userName()]);
   if (!r.ok) toast('Picker not saved to Order Intake: ' + (r.error || 'error'));
 }
+// What the board shows of a list (not the times, which move with the clock)
+const feedSig = lists => JSON.stringify((lists || []).map(l => [l.id, l.pl, l.order, l.cartons, l.group, l.lane, l.sub, l.channel, l.prio, l.carrier, l.frd, l.prev, l.picker]));
+let boardSig = null, boardT;
+function syncBoard() {
+  if (!live || data.source !== 'live' || !plan) return;
+  if (feedSig(buildFeed().lists) === boardSig) return;
+  clearTimeout(boardT); boardT = setTimeout(pushPlan, 400);
+}
 async function pushPlan() {
   if (!live) return;
   const f = buildFeed();
+  boardSig = feedSig(f.lists);
   const r = await PC.call('savePickPlan', [{ day: f.day, lists: f.lists, pickers: f.pickers, arranged: data.arranged || [], runs: data.runs || [], adjust: data.adjust || {} }, PC.userName()]);
-  if (!r.ok) toast('Plan not saved to the Sheet: ' + (r.error || 'error')); else data.planUpdatedAt = r.updatedAt;
+  if (!r.ok) { boardSig = null; toast('Plan not saved to the Sheet: ' + (r.error || 'error')); } else data.planUpdatedAt = r.updatedAt;
 }
 let settingsT;
 function pushSettings() {
@@ -838,6 +848,7 @@ function renderAll() {
   syncPickers();
   plan = makePlan();
   writeFeed();
+  syncBoard();
   $('#dataTag').textContent = data.source === 'sample' ? 'Sample orders in Order Intake format' : data.source === 'live' ? (liveErr ? 'Live · offline: ' + liveErr : `Live from Order Intake · ${plural(data.orders.length, 'open order')}`) : 'Loaded: ' + (data.fileName || 'pasted rows');
   $('#dataTag').classList.toggle('sample', data.source !== 'live');
   $('#dataTag').classList.toggle('synced', data.source === 'live' && !liveErr);
