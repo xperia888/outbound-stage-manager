@@ -1940,3 +1940,19 @@ test('orders: a new SUB… (LTL) order without a ship date gets one 72 hours aft
     call('upsertOrders', [[{ orderNumber: 'SUB2612090001', cartons: 5 }]]);
     assert.equal(ship('SUB2612090001'), '');
 });
+
+test('WMS pull: a drop ship order with an LTL carrier (e.g. Super Max Express) is LTL — Order # is its DN, not the SPK pick list', () => {
+    const outbound = [
+        { outbound_no: 'DN2612090101', pickinglist_no_byproduct: 'SPK202612090048', outbound_type: 'Drop Ship', carrier_name: 'super max express', ttl_pallet: 10, outbound_status: 'ALLOCATED' },
+        { outbound_no: 'DN2612090102', pickinglist_no_byproduct: 'SPK202612090050', outbound_type: 'dropship', carrier_name: '', outbound_status: 'ALLOCATED' },           // no carrier yet: parcel
+        { outbound_no: 'DN2612090103', pickinglist_no_byproduct: 'SPK202612090051', outbound_type: 'dropship', carrier_name: 'FedEx Home', outbound_status: 'ALLOCATED' }, // parcel carrier
+        { outbound_no: 'DN2612090104', pickinglist_no_byproduct: 'SPK202612090052', outbound_type: 'dropship', carrier_name: 'Saia', ship_method: 'UPS Ground', outbound_status: 'ALLOCATED' } // a parcel service named
+    ];
+    const tasks = outbound.map(o => ({ type: 'PICKING', group_no: o.pickinglist_no_byproduct, assigned_to: 'picker4', created_at: '2026-12-09 12:40:00' }));
+    const { call, ctx } = wmsGs(onusFake(outbound, tasks));
+    call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
+    const r = call('wmsPullFetch', [{}]);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.records.map(x => x.order_number), ['DN2612090101', 'SPK202612090050', 'SPK202612090051', 'SPK202612090052']);
+    assert.equal(ctx.wmsIsSmallParcel_({ outbound_type: 'Drop Ship', scac: 'SMXE' }), false, 'a non-parcel SCAC counts as a named carrier');
+});

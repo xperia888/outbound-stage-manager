@@ -805,7 +805,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.70';
+    const APP_VERSION = '1.71';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1028,10 +1028,11 @@
     /** Small parcel: pick list order # (SPK… / P + digits), drop ship, or a UPS / FedEx / USPS / DHL carrier (not freight). */
     function isSmallParcelOrder(o, ono) {
         if (/^SPK|^P\d/i.test(ono)) return true;
-        if (/^drop[\s_-]*ship/i.test(String(o.orderType || '').trim())) return true;
         const c = String(o.carrier || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-        if (!c.trim() || /freight|\bltl\b/.test(c)) return false;
-        return /\bups\b|fed ?ex|\busps\b|postal|\bdhl\b/.test(c);
+        const parcel = Boolean(c.trim()) && !/freight|\bltl\b/.test(c) && /\bups\b|fed ?ex|\busps\b|postal|\bdhl\b/.test(c);
+        // Drop ship is small parcel unless it has a named carrier that isn't parcel (an LTL drop ship)
+        if (/^drop[\s_-]*ship/i.test(String(o.orderType || '').trim())) return !c.trim() || parcel;
+        return parcel;
     }
 
     /** UPS / FedEx / USPS / DHL from a carrier text ("UPS_GROUND", "FedEx 2Day"); '' for freight / LTL or anything else. */

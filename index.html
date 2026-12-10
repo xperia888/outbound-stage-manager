@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.69</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.70</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1987,7 +1987,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.69';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.70';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4709,7 +4709,8 @@
         /** Small parcel: pick list order # (SPK… / P + digits), drop ship, or a UPS / FedEx / USPS / DHL carrier. */
         function isSmallParcelOrder(o, ono) {
             if (/^SPK|^P\d/i.test(ono)) return true;
-            if (/^drop[\s_-]*ship/i.test(String(o.orderType || '').trim())) return true;
+            // Drop ship is small parcel unless it has a named carrier that isn't parcel (an LTL drop ship)
+            if (/^drop[\s_-]*ship/i.test(String(o.orderType || '').trim())) return !String(o.carrier || '').trim() || isSmallParcelCarrier(o.carrier);
             return isSmallParcelCarrier(o.carrier);
         }
 

@@ -1623,8 +1623,18 @@ function wmsByCreated_(cfg, records, from, to) {
 // SCAC codes of small parcel services (UPS, FedEx, USPS, DHL); freight ones (UPGF, FXFE, FXNL, …) are not here
 const WMS_PARCEL_SCACS_ = ['UPSN', 'UPSS', 'UPSC', 'FDEG', 'FDXG', 'FDXE', 'FDE', 'FEDX', 'FXSP', 'USPS', 'DHL', 'DHLC', 'DHLG', 'DHLE'];
 function wmsIsSmallParcel_(r) {
-  // Drop ship orders go out as small parcel, even when the WMS has no carrier on them yet
-  if (/^drop[\s_-]*ship/i.test(String(r.outbound_type == null ? '' : r.outbound_type).trim())) return true;
+  const parcelCarrier = wmsParcelCarrierField_(r);
+  if (parcelCarrier) return true;
+  // Drop ship orders go out as small parcel when the WMS has no carrier on them yet. A drop ship order with a
+  // named carrier that isn't parcel (e.g. "Super Max Express", an LTL carrier) is LTL: its Order # is the DN.
+  if (/^drop[\s_-]*ship/i.test(String(r.outbound_type == null ? '' : r.outbound_type).trim())) {
+    return !['carrier_name', 'scac'].some(k => String(r[k] == null ? '' : r[k]).trim());
+  }
+  return false;
+}
+
+/** Does any carrier field name a small parcel service (UPS / FedEx / USPS / DHL, not their freight)? */
+function wmsParcelCarrierField_(r) {
   return ['carrier_name', 'ship_method', 'delivery_service', 'delivery_service_code', 'scac'].some(k => {
     const raw = String(r[k] == null ? '' : r[k]).trim();
     if (!raw) return false;
