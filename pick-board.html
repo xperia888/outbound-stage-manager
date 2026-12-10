@@ -100,8 +100,7 @@ a.sw.back { text-decoration: none; color: var(--info); font-weight: 700; border-
 .sub { padding: 6px 14px 2px 50px; font-size: 11.5px; font-weight: 700; color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .sub .mini { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--muted); display: grid; place-items: center; font-size: 10.5px; }
 ol.lists { list-style: none; margin: 0; padding: 4px 8px 8px; }
-li.pl { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 7px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
-li.pl:hover { background: var(--sunk); }
+li.pl { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 7px 8px; border-radius: 6px; border: 1px solid transparent; }
 li.pl .seq { font-family: var(--f-mono); font-size: 11px; color: var(--muted); text-align: right; }
 li.pl .ids { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 li.pl .ids .plno { font-family: var(--f-mono); font-weight: 700; font-size: 13.5px; }
@@ -191,7 +190,6 @@ li.grp-h b { font-family: var(--f-mono); }
         <button class="sw" id="tLayout" aria-pressed="false"><span class="dot"></span>Lanes side by side</button>
         <button class="sw" id="tGroup" aria-pressed="false" title="Needs item data per pick list"><span class="dot"></span>Group same item</button>
         <button class="sw" id="tDone" aria-pressed="false"><span class="dot"></span>Hide picked</button>
-        <button class="sw" id="tReset">Clear statuses</button>
       </div>
     </div>
     <div class="gtabs" role="tablist" id="gtabs"></div>
@@ -206,7 +204,7 @@ li.grp-h b { font-family: var(--f-mono); }
   </div>
   <div id="boardWrap">
   <div class="summary" id="summary"></div>
-  <div class="legend"><span><span class="chip" style="background:var(--accent);color:#1B1400;font-weight:700">NEXT</span> the list each group or sub-team picks next</span><span id="lgGroup" hidden><span class="chip" style="border-left:3px solid var(--info)">bar</span> lists with the same item, picked back to back</span><span>Tap a list: waiting → picking → picked. The planner's tickets show it live.</span></div>
+  <div class="legend"><span><span class="chip" style="background:var(--accent);color:#1B1400;font-weight:700">NEXT</span> the list each group or sub-team picks next</span><span id="lgGroup" hidden><span class="chip" style="border-left:3px solid var(--info)">bar</span> lists with the same item, picked back to back</span><span>Overview only: Picking / Picked / Packed come from the Scan Station in the Pick Planner.</span></div>
   <div class="qinfo" id="qInfo" aria-live="polite"></div>
   <div class="board" id="board"></div>
   <div class="notes">
@@ -262,12 +260,6 @@ async function pull() {
   if (f) store.set(PR.FEED_KEY, f); else store.set(PR.FEED_KEY, null);
   mirror(r.status);
   render();
-}
-async function pushStatus(id, s) {
-  if (!live) return;
-  const r = await PC.call('setPickStatus', [id, s, PC.userName()]);
-  if (!r.ok) { toast('Not saved: ' + (r.error || 'error')); return pull(); }
-  mirror(r.status); render();
 }
 function liveTag() {
   const b = $('#tLive');
@@ -330,7 +322,7 @@ function render() {
       lastG = o.gsize > 1 ? o.gid : null;
       const s = st(o), isNext = o.id in next;
       const badge = isNext ? `<span class="st next">NEXT${next[o.id] ? ' · ' + PR.TEAM_MARK[next[o.id]] : ''}</span>` : s === 'picking' ? '<span class="st picking">Picking</span>' : s === 'picked' ? `<span class="st done">${packed[o.id] != null ? 'Packed' : 'Picked'}</span>` : '';
-      return `${gh}<li class="pl ${o.gsize > 1 ? 'g' : ''} ${isNext ? 'next' : ''} ${s === 'picked' ? 'done' : ''}" data-id="${esc(o.id)}" tabindex="0" role="button" aria-label="${esc(o.pl)}, ${s}">
+      return `${gh}<li class="pl ${o.gsize > 1 ? 'g' : ''} ${isNext ? 'next' : ''} ${s === 'picked' ? 'done' : ''}" data-id="${esc(o.id)}" aria-label="${esc(o.pl)}, ${s}">
         <span class="seq">${s === 'picked' ? '✓' : pos.get(o.id)}</span>
         <span class="ids"><span class="plno">${esc(o.pl || o.id)}</span>${o.pl !== o.order || o.parts > 1 ? `<span class="ord">${o.pl !== o.order && !(o.parts > 1) ? esc(o.order) : ''}${o.parts > 1 ? `part ${o.part}/${o.parts}` : ''}</span>` : ''}${badge}</span>
         <span class="ctn">${o.cartons}<small>ctn</small></span>
@@ -385,29 +377,12 @@ function render() {
   ].map(([v, l, c, f]) => `<button type="button" class="kpi ${c || ''}" data-kf="${f}" aria-pressed="${ui.kf === f}" title="${ui.kf === f ? 'Show all lists' : 'Show only these lists'}"><b>${v}</b><span>${l}</span></button>`).join('');
 }
 
-const cycle = id => {
-  if (packed[id] != null) { toast('Already packed in the Pick Planner'); return; }
-  const s = status[id] || 'waiting';
-  const n = s === 'waiting' ? 'picking' : s === 'picking' ? 'picked' : 'waiting';
-  status = store.get(PR.STATUS_KEY, {}) || {};
-  if (n === 'waiting') delete status[id]; else status[id] = n;
-  store.set(PR.STATUS_KEY, status); render();
-  pushStatus(id, n);
-};
-$('#board').addEventListener('click', e => { const li = e.target.closest('li.pl'); if (li) cycle(li.dataset.id); });
-$('#board').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('li.pl')) { e.preventDefault(); const id = e.target.dataset.id; cycle(id); document.querySelector(`li.pl[data-id="${CSS.escape(id)}"]`)?.focus(); } });
 $('#gtabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { ui.tab = b.dataset.g; saveUi(); render(); } });
 $('#q').addEventListener('input', e => { query = e.target.value; render(); });
 $('#tLayout').onclick = () => { ui.horiz = !ui.horiz; saveUi(); render(); };
 $('#tGroup').onclick = () => { ui.groupItems = !ui.groupItems; saveUi(); render(); };
 $('#summary').onclick = e => { const b = e.target.closest('[data-kf]'); if (!b) return; ui.kf = ui.kf === b.dataset.kf ? '' : b.dataset.kf; saveUi(); render(); };
 $('#tDone').onclick = () => { ui.hideDone = !ui.hideDone; saveUi(); render(); };
-$('#tReset').onclick = async () => {
-  if (live && !confirm('Clear Picking / Picked on every device? Packed tickets stay packed.')) return;
-  store.set(PR.STATUS_KEY, {}); render();
-  if (live) { const r = await PC.call('clearPickStatus', [true]); if (!r.ok) { toast('Not cleared: ' + (r.error || 'error')); return pull(); } mirror(r.status); render(); }
-  toast('Picking statuses cleared (packed tickets stay packed)');
-};
 $('#tLive').onclick = async () => {
   if (live) { await pull(); toast('Refreshed'); return; }
   if (await PC.askSignIn('', { offline: 'Not now' })) { live = true; pull(); }

@@ -100,11 +100,16 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     const crews = await board.$$eval('article.col .crew', els => els.map(e => e.title));
     ok(crews.length === 3 && crews.every(t => /Carlos D\./.test(t)), 'driver set to all 3 groups is in every group crew: ' + crews.join(' | '));
     ok(/^v\d/.test(await board.textContent('#appVer')) && /^v\d/.test(await planner.textContent('#appVer')), 'version number shown on both pages');
-    await board.click('li.pl[data-id="DN-A3"]');
+    // the board is an overview only: tapping a list changes nothing
+    await board.click('li.pl[data-id="DN-A3"]'); await board.focus('li.pl[data-id="DN-A3"]').catch(() => {}); await board.keyboard.press('Enter');
     await sleep(800);
     dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
-    const stRows = dump.sheets['Pick Plan'].filter(r => r[0] === 'status').map(r => r[3].replace(/^~/, '')).join('');
-    ok(/"DN-A3":\{"s":"picking","by":"Floor B"/.test(stRows), 'tap saved picking to the Sheet by Floor B');
+    const stRows0 = dump.sheets['Pick Plan'].filter(r => r[0] === 'status').map(r => r[3].replace(/^~/, '')).join('');
+    ok(!/DN-A3/.test(stRows0) && !/Picking/.test(await board.textContent('li.pl[data-id="DN-A3"]')) && !(await board.$('#tReset')), 'board is read-only: tapping a list changes no status, no Clear statuses button');
+    // status set elsewhere (Scan Station) shows on the board
+    await post({ fn: 'setPickStatus', key: 'ont-e2e', args: ['DN-A3', 'picking', 'Floor B'] });
+    await board.click('#tLive'); await sleep(1000);
+    ok(/Picking/.test(await board.textContent('li.pl[data-id="DN-A3"]')), 'board shows Picking set from another device');
     // planner sees it after refresh
     await planner.click('#liveBtn'); await sleep(1200);
     await planner.click('nav.tabs button[data-view="tickets"]');
@@ -121,12 +126,6 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await board.click('#tLive'); await sleep(1000);
     ok(/Packed/.test(await board.textContent('li.pl[data-id="DN-A3"]')), 'board shows Packed after planner packs it');
     await board.screenshot({ path: path.join(OUT, 'board.png') });
-    // clear keeps packed
-    await board.click('li.pl[data-id="DN-B1"]'); await sleep(800);
-    await board.click('#tReset'); await sleep(1000);
-    dump = await (await fetch(`http://127.0.0.1:${PORT}/dump`)).json();
-    const st2 = dump.sheets['Pick Plan'].filter(r => r[0] === 'status').map(r => r[3].replace(/^~/, '')).join('');
-    ok(/DN-A3/.test(st2) && !/DN-B1/.test(st2), 'clear statuses keeps packed only: ' + st2.slice(0, 100));
     // rules sync to another device
     await planner.click('nav.tabs button[data-view="rules"]');
     await planner.fill('#gk-mfyc', 'mfyc\npena co');
