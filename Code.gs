@@ -2347,14 +2347,26 @@ function loadPickPlan_() {
   }
 }
 
+/** "1.9" < "1.20": compares version numbers part by part */
+function pickVersionCmp_(a, b) {
+  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0 ? -1 : 1; }
+  return 0;
+}
+
 /** The planner saves the arranged day: pick lists (one per ticket) plus which orders are arranged. */
 function savePickPlan_(plan, by) {
   const p = plan || {};
   if (!Array.isArray(p.lists)) return { ok: false, error: 'The plan has no pick lists' };
   if (p.lists.length > PICK_MAX_LISTS_) return { ok: false, error: 'Too many pick lists (max ' + PICK_MAX_LISTS_ + ')' };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.day || ''))) return { ok: false, error: 'Plan day must be YYYY-MM-DD' };
+  // A planner page left open from an older version (cached) would keep saving its own, wrong lists over the
+  // current ones and the board would flip between them. Such pages send no version, or an older one: refuse them.
+  const ver = String(p.version || '');
+  if (!/^\d+(\.\d+)*$/.test(ver)) return { ok: false, outdated: true, error: 'This Pick Planner page is out of date. Refresh it (Ctrl+Shift+R).' };
   const clean = {
     day: String(p.day),
+    version: ver,
     savedBy: pickText_(by),
     lists: p.lists.map(l => ({
       id: pickText_(l.id), pl: pickText_(l.pl), order: pickText_(l.order), part: pickNum_(l.part), parts: pickNum_(l.parts), cartons: pickNum_(l.cartons),
@@ -2371,7 +2383,11 @@ function savePickPlan_(plan, by) {
   if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
   try {
     const sheet = getPickSheet_();
-    const updatedAt = writePickDoc_(sheet, readPickRows_(sheet), 'plan', clean);
+    const rows = readPickRows_(sheet);
+    const cur = readPickDoc_(rows, 'plan');
+    const curVer = cur && cur.value && cur.value.version;
+    if (curVer && pickVersionCmp_(ver, curVer) < 0) return { ok: false, outdated: true, error: 'This Pick Planner page is v' + ver + ' but v' + curVer + ' is in use. Refresh it (Ctrl+Shift+R).' };
+    const updatedAt = writePickDoc_(sheet, rows, 'plan', clean);
     SpreadsheetApp.flush();
     return { ok: true, updatedAt: updatedAt, lists: clean.lists.length };
   } catch (err) {

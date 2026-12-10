@@ -1686,9 +1686,9 @@ test('Pick plan: floor and CS codes may use it, the WMS key may not', () => {
 
 test('Pick plan: saved plan is cleaned, validated and read back', () => {
     const { call, sheets } = pickGs();
-    assert.match(call('savePickPlan', [{ day: '2026-12-04' }, 'Lee']).error, /no pick lists/);
-    assert.match(call('savePickPlan', [{ day: 'today', lists: [] }, 'Lee']).error, /YYYY-MM-DD/);
-    const r = call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('DN1', { evil: 'x', picker: 'Jose' }), pickList('DN2#1'), { pl: 'no id' }],
+    assert.match(call('savePickPlan', [{ day: '2026-12-04', version: '1.20' }, 'Lee']).error, /no pick lists/);
+    assert.match(call('savePickPlan', [{ day: 'today', version: '1.20', lists: [] }, 'Lee']).error, /YYYY-MM-DD/);
+    const r = call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: [pickList('DN1', { evil: 'x', picker: 'Jose' }), pickList('DN2#1'), { pl: 'no id' }],
         pickers: [{ name: 'Jose', group: 'etek', team: '1', speed: 9 }], arranged: ['DN1', 'DN2'], runs: [{ n: 1 }] }, 'Lee']);
     assert.equal(r.ok, true, r.error);
     assert.equal(r.lists, 2, 'a list without id is dropped');
@@ -1707,19 +1707,31 @@ test('Pick plan: saved plan is cleaned, validated and read back', () => {
 test('Pick plan: a big plan is split into chunks and a smaller one removes the extra rows', () => {
     const { call, sheets } = pickGs();
     const lists = Array.from({ length: 900 }, (_, i) => pickList('DN' + i, { channel: 'x'.repeat(100) }));
-    assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists }, 'Lee']).ok, true);
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists }, 'Lee']).ok, true);
     call('setPickStatus', ['DN1', 'picking', 'Ana']);
     const rows = () => sheets.get('Pick Plan').rows.slice(1).filter(r => r && r[0]);
     const planRows = rows().filter(r => r[0] === 'plan');
     assert.ok(planRows.length > 1, 'split into ' + planRows.length + ' chunks');
     assert.equal(call('loadPickPlan', []).plan.lists.length, 900);
-    assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('DN1')] }, 'Lee']).ok, true);
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: [pickList('DN1')] }, 'Lee']).ok, true);
     assert.equal(rows().filter(r => r[0] === 'plan').length, 1);
     assert.equal(sheets.get('Pick Plan').rows.length, 3, 'header + plan + status, no leftover rows');
     const back = call('loadPickPlan', []);
     assert.equal(back.plan.lists.length, 1);
     assert.equal(back.status.DN1.s, 'picking', 'status kept when the plan is saved again');
-    assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists: Array.from({ length: 3001 }, (_, i) => pickList('X' + i)) }, 'Lee']).ok, false, 'too many lists');
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: Array.from({ length: 3001 }, (_, i) => pickList('X' + i)) }, 'Lee']).ok, false, 'too many lists');
+});
+
+test('Pick plan: an out-of-date planner page cannot overwrite the plan', () => {
+    const { call } = pickGs();
+    const old = call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('OLD1')] }, 'Jack']);
+    assert.equal(old.ok, false); assert.equal(old.outdated, true); assert.match(old.error, /out of date/);
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: [pickList('DN1')] }, 'Lee']).ok, true);
+    const older = call('savePickPlan', [{ day: '2026-12-04', version: '1.9', lists: [pickList('OLD1')] }, 'Jack']);
+    assert.equal(older.outdated, true, '1.9 is older than 1.20'); assert.match(older.error, /v1\.20 is in use/);
+    assert.equal(call('savePickPlan', [{ day: '2026-12-04', version: '1.21', lists: [pickList('DN2')] }, 'Lee']).ok, true, 'a newer page may save');
+    const back = call('loadPickPlan', []).plan;
+    assert.deepEqual(back.lists.map(l => l.id), ['DN2']); assert.equal(back.version, '1.21');
 });
 
 test('Pick status: scan station keeps the driver and when each step happened', () => {
@@ -1897,13 +1909,13 @@ test('pick-rules: adjusted by hand: Rush goes first, On hold last, moved group w
 
 test('Pick plan: manual adjustments and Rush / On hold are saved with the plan', () => {
     const { call } = pickGs();
-    const r = call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('DN1', { prio: 'rush' }), pickList('DN2', { prio: 'evil' })],
+    const r = call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: [pickList('DN1', { prio: 'rush' }), pickList('DN2', { prio: 'evil' })],
         adjust: { DN1: { prio: 'rush', group: 'ss', junk: 1 }, DN2: { picker: 'Ana' }, DN3: {}, DN4: { prio: 'later' } } }, 'Lee']);
     assert.equal(r.ok, true, r.error);
     const plan = call('loadPickPlan', []).plan;
     assert.deepEqual(plan.lists.map(l => l.prio), ['rush', '']);
     assert.deepEqual(plan.adjust, { DN1: { group: 'ss', picker: '', prio: 'rush' }, DN2: { group: '', picker: 'Ana', prio: '' } });
-    assert.deepEqual(call('savePickPlan', [{ day: '2026-12-04', lists: [], adjust: 'x' }, 'Lee']).ok, true);
+    assert.deepEqual(call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: [], adjust: 'x' }, 'Lee']).ok, true);
     assert.deepEqual(call('loadPickPlan', []).plan.adjust, {});
 });
 
