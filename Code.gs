@@ -59,11 +59,11 @@ WAREHOUSES_.TEST.pickSheet = 'Pick Plan TEST';
 
 /** What each kind of key may call. */
 const ROLE_FUNCTIONS_ = {
-  floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'orderProgress', 'intakeStatus',
+  floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker'],
-  cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'orderProgress', 'intakeStatus',
+  cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker'],
@@ -189,6 +189,7 @@ function runRequest_(req, role) {
     case 'setOrderStatus': return setOrderStatus_(args[0], args[1], args[2]);
     case 'deleteOrders': return deleteOrders_(args[0], args[1]);
     case 'setShipDates': return setShipDates_(args[0], args[1], args[2]);
+    case 'setShippedDates': return setShippedDates_(args[0], args[1]);
     case 'orderProgress': return orderProgress_();
     case 'intakeStatus': return intakeStatus_(role);
     case 'listImportTemplates': return listImportTemplates_();
@@ -469,7 +470,8 @@ const ORDER_FIELDS_ = [
   { key: 'carrier', header: 'Carrier', type: 'text' },
   { key: 'scac', header: 'SCAC', type: 'text' },
   { key: 'proBol', header: 'PRO / BOL', type: 'text' },
-  { key: 'shipDate', header: 'Ship / Appt Date', type: 'text' },
+  // When the carrier is scheduled to pick up (YYYY-MM-DD); the key stays shipDate so older pages and the WMS still work
+  { key: 'shipDate', header: 'Schedule Pickup Date', type: 'text' },
   { key: 'destination', header: 'Destination', type: 'text' },
   { key: 'notes', header: 'Notes', type: 'text' },
   { key: 'status', header: 'Status', type: 'text' },
@@ -494,11 +496,14 @@ const ORDER_FIELDS_ = [
   { key: 'releaseWindow', header: 'Release Window', type: 'text' },
   // Written by "Check WMS shipped": the order's outbound status in the WMS, and when it was first seen shipped
   { key: 'wmsStatus', header: 'WMS Status', type: 'text' },
-  { key: 'wmsShippedAt', header: 'WMS Shipped', type: 'datetime' }
+  { key: 'wmsShippedAt', header: 'WMS Shipped', type: 'datetime' },
+  // The day the order actually shipped (YYYY-MM-DD). The staging board fills it when pallets ship;
+  // CS can enter it for orders that never went over the board.
+  { key: 'shippedDate', header: 'Shipped Date', type: 'text' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
-  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow'];
+  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate'];
 const ORDER_STATUSES_ = ['Released', 'Cancelled'];
 const ORDERS_MAX_BATCH_ = 2000;
 
@@ -875,11 +880,27 @@ function syncFloorToOrders_(progress) {
     changed++;
     return next;
   });
-  if (changed) {
-    sheet.getRange(2, first + 1, block.length, width).setValues(block);
-    SpreadsheetApp.flush();
-  }
-  return changed;
+  // Shipped Date: the board is the record for orders shipped over it (local day of the last pallet shipped)
+  const shippedCol = col.shippedDate;
+  let shippedChanged = 0;
+  const shippedBlock = rows.map(r => {
+    const ord = normalizeOrderNumber_(r[0]);
+    const day = boardShippedDay_(ord ? progress[ord] : null);
+    const cur = String(r[shippedCol] || '');
+    if (!day || cur === day) return [r[shippedCol]];
+    shippedChanged++;
+    return [day];
+  });
+  if (changed) sheet.getRange(2, first + 1, block.length, width).setValues(block);
+  if (shippedChanged) sheet.getRange(2, shippedCol + 1, shippedBlock.length, 1).setNumberFormat('@').setValues(shippedBlock);
+  if (changed || shippedChanged) SpreadsheetApp.flush();
+  return changed + shippedChanged;
+}
+
+/** YYYY-MM-DD (warehouse time) of the last pallet shipped on the board, or '' when none shipped. */
+function boardShippedDay_(p) {
+  if (!p || !(p.shipped > 0) || !p.lastShippedAt) return '';
+  return Utilities.formatDate(new Date(Number(p.lastShippedAt)), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 }
 
 /** For the portal's API page: is a WMS key / CS code set? (Never returns the values.) */
@@ -2058,6 +2079,59 @@ function setShipDates_(orderNumbers, shipDate, options) {
     const notFound = Object.keys(want).filter(k => !found[k]);
     console.log('setShipDates: ' + by + ' set ' + updated + ' order(s) to "' + value + '" in ' + ACTIVE_WH_.ordersSheet);
     return { ok: true, updated: updated, shipDate: value, notFound: notFound };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Sets Shipped Date on many orders at once. items: [{ orderNumber, shippedDate }] (YYYY-MM-DD, '' clears).
+ * Orders that shipped over the staging board are left alone: the board's date is the record for them.
+ */
+function setShippedDates_(items, options) {
+  const by = String((options && options.by) || '').trim();
+  if (!by) return { ok: false, error: 'Enter your name first' };
+  if (!Array.isArray(items) || !items.length) return { ok: false, error: 'No orders given' };
+  if (items.length > DELETE_ORDERS_MAX_) return { ok: false, error: 'At most ' + DELETE_ORDERS_MAX_ + ' orders at a time' };
+  const want = {};
+  for (const it of items) {
+    const k = normalizeOrderNumber_(it && it.orderNumber);
+    if (!k) continue;
+    const v = String((it && it.shippedDate) == null ? '' : it.shippedDate).trim();
+    if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return { ok: false, error: 'Shipped date must be YYYY-MM-DD (' + k + ')' };
+    want[k] = v;
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    const col = {};
+    ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+    const now = new Date();
+    const found = {}, skippedBoard = [];
+    let updated = 0;
+    const shipped = rows.map(r => [r[col.shippedDate]]);
+    const upd = rows.map(r => [r[col.updatedAt]]);
+    rows.forEach((r, i) => {
+      const k = normalizeOrderNumber_(r[0]);
+      if (!k || !Object.prototype.hasOwnProperty.call(want, k)) return;
+      found[k] = true;
+      if (Number(r[col.palletsShipped]) > 0) { skippedBoard.push(k); return; }
+      if (String(r[col.shippedDate] || '') === want[k]) return;
+      shipped[i][0] = want[k];
+      upd[i][0] = now;
+      updated++;
+    });
+    if (updated) {
+      sheet.getRange(2, col.shippedDate + 1, rows.length, 1).setNumberFormat('@').setValues(shipped);
+      sheet.getRange(2, col.updatedAt + 1, rows.length, 1).setValues(upd);
+    }
+    const notFound = Object.keys(want).filter(k => !found[k]);
+    console.log('setShippedDates: ' + by + ' set ' + updated + ' order(s) in ' + ACTIVE_WH_.ordersSheet);
+    return { ok: true, updated: updated, skippedBoardShipped: skippedBoard, notFound: notFound };
   } catch (err) {
     return { ok: false, error: String(err) };
   } finally {

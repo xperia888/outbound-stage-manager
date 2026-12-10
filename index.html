@@ -4828,7 +4828,7 @@
                 </div>`;
             }).join('') : `<div class="text-sm text-slate-500 py-6 text-center">${today.length ? '✓ All regular orders due today have shipped.' : 'No regular orders have today\'s ship / appointment date in Order Intake.'}</div>`;
             document.getElementById('ship-today-subtitle').textContent =
-                `Regular orders${parcelLateOn() ? ' + late small parcel' : ' (small parcel not included)'} · ${today.length} due today · ${today.length - count('shipped')} still to ship · from Order Intake ship / appt date`;
+                `Regular orders${parcelLateOn() ? ' + late small parcel' : ' (small parcel not included)'} · ${today.length} due today · ${today.length - count('shipped')} still to ship · from Order Intake schedule pickup date`;
             if (window.lucide) lucide.createIcons();
         }
 
