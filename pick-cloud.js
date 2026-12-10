@@ -6,7 +6,7 @@
   'use strict';
 
   // Version of the Pick Planner + Picker Group Board, shown in both headers; raised with every change
-  const VERSION = '1.12';
+  const VERSION = '1.13';
   const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
   const TIMEOUT_MS = 30000;
   const WAREHOUSES = {
@@ -161,14 +161,17 @@
   }
 
   /** Server status map { id: { s, by, at, pallets } } → the pages' local shape. */
+  // status: picking / picked; packed: pallet qty; info: the driver and when each step happened (scan stations)
   function splitStatus(map) {
-    const status = {}, packed = {};
+    const status = {}, packed = {}, info = {};
     Object.keys(map || {}).forEach(id => {
       const e = map[id] || {};
       if (e.s === 'packed') packed[id] = Number(e.pallets) || 0;
       else if (e.s === 'picking' || e.s === 'picked') status[id] = e.s;
+      if (e.s === 'picking' || e.s === 'picked' || e.s === 'packed') info[id] = { driver: e.driver || '', assignedAt: e.assignedAt || '', assignedBy: e.assignedBy || '',
+        pickedAt: e.pickedAt || '', pickedBy: e.pickedBy || '', packedAt: e.packedAt || '', packedBy: e.packedBy || '' };
     });
-    return { status, packed };
+    return { status, packed, info };
   }
 
   /** Saved plan → the board's feed */

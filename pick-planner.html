@@ -230,6 +230,33 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .seg { display: inline-flex; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; overflow: hidden; margin-right: 8px; }
 .seg button { border: 0; background: var(--surface); color: var(--ink); padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 700; }
+/* Scan station */
+.scan-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.scan-modes button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 10px 12px; text-align: left; cursor: pointer; display: grid; gap: 2px; font: inherit; }
+.scan-modes button b { font-size: 15px; }
+.scan-modes button small { color: var(--muted); font-size: 12px; }
+.scan-modes button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--accent); }
+@media (max-width: 640px) { .scan-modes { grid-template-columns: minmax(0, 1fr); } }
+.scan-form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.scan-form input { flex: 1 1 260px; min-width: 0; padding: 12px 14px; border: 2px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--ink); font-family: var(--f-mono); font-size: 20px; }
+.scan-card { display: grid; gap: 14px; }
+.scan-fields { display: flex; flex-wrap: wrap; gap: 10px 36px; }
+.scan-fields div { display: grid; gap: 2px; }
+.scan-fields span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.scan-fields b { font-family: var(--f-mono); font-size: 20px; }
+.scan-fields b.big { font-size: 30px; }
+.drivers { display: flex; flex-wrap: wrap; gap: 8px; }
+.drivers button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 10px 16px; font: inherit; font-weight: 700; font-size: 15px; cursor: pointer; min-width: 110px; text-align: left; }
+.drivers button small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+.drivers button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.drivers button[aria-pressed="true"] small { color: var(--surface); }
+.pal-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pal-form input { width: 120px; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--ink); font-family: var(--f-mono); font-size: 22px; }
+.scan-log { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.scan-log li { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; }
+.scan-log time { font-family: var(--f-mono); color: var(--muted); }
+.flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 760px) { .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .paste-run { margin-bottom: 16px; }
 .paste-run summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .paste-run textarea { width: 100%; margin-top: 10px; padding: 8px; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; font: 13px/1.4 var(--mono, monospace); background: var(--surface); color: var(--ink); box-sizing: border-box; }
@@ -266,6 +293,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
     <nav class="tabs" role="tablist" aria-label="Views">
       <button role="tab" data-view="intake" aria-selected="true">Order Intake<span class="badge info" id="newBadge" hidden></span></button>
       <button role="tab" data-view="dash" aria-selected="false">Plan<span class="badge" id="lateBadge" hidden></span></button>
+      <button role="tab" data-view="scan" aria-selected="false">Scan Station</button>
       <button role="tab" data-view="tickets" aria-selected="false">Picker Tickets</button>
       <button role="tab" data-view="data" aria-selected="false">Load Intake Export</button>
       <button role="tab" data-view="rules" aria-selected="false">Rules</button>
@@ -277,6 +305,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 <main class="wrap">
   <section class="view" id="v-intake"></section>
   <section class="view" id="v-dash" hidden></section>
+  <section class="view" id="v-scan" hidden></section>
   <section class="view" id="v-tickets" hidden></section>
   <section class="view" id="v-data" hidden>
     <div class="panel">
@@ -458,6 +487,7 @@ const DEFAULT_SETTINGS = {
   // Small parcel pickups per carrier; a carrier can come several times a day ("12:00, 16:30")
   parcelPickups: [{ carrier: 'UPS', times: '16:30' }, { carrier: 'FedEx', times: '16:30' }, { carrier: 'USPS', times: '16:00' }, { carrier: 'DHL', times: '16:00' }],
   secPerCarton: 12, minPerPallet: 5, minPerOrder: 4, maxTaskMin: 90, keepCsPicker: true,
+  autoSchedule: false,   // off: no timeline; a lead scans each picklist and picks the driver (Scan Station)
   workSaturday: false,   // Saturday is a work day; Sunday never is
   batchFitShift: true, batchMax: 0,   // each run adds only what fits before shift end (and at most batchMax orders; 0 = no limit)
   groupKeys: { ...PR.DEFAULT_KEYS },
@@ -473,6 +503,9 @@ let settings = Object.assign({}, DEFAULT_SETTINGS, store.get('opp.settings', {})
 settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
 let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
 let packed = store.get('opp.packed', {}) || {};
+let pickInfo = store.get('opp.pickinfo', {}) || {};   // per pick list: driver, assignedAt/By, pickedAt/By, packedAt/By
+let scanMode = store.get('opp.scanmode', 'assign');   // Scan Station: 'assign' | 'finish' | 'pack'
+let scanCur = null, scanMsg = null, scanLog = [];
 let packing = null; // ticket whose pallet qty is being entered
 let adjusting = null;
 let intakeQuery = '';
@@ -519,8 +552,8 @@ async function loadLive(quiet) {
     adjust: saved ? saved.adjust || {} : (data.source === 'live' && data.day === day ? data.adjust || {} : {}), released: 0, planUpdatedAt: p.planUpdatedAt || '' };
   planDay = day;
   const sp = PC.splitStatus(p.status);
-  boardStatus = sp.status; packed = sp.packed;
-  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed);
+  boardStatus = sp.status; packed = sp.packed; pickInfo = sp.info || {};
+  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed); store.set('opp.pickinfo', pickInfo);
   if (p.settings) {
     if (p.settings.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, p.settings.settings); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
     if (Array.isArray(p.settings.pickers) && p.settings.pickers.length) pickers = p.settings.pickers;
@@ -555,13 +588,26 @@ function pushSettings() {
     else if ((data.arranged || []).length) pushPlan();   // the board follows the re-planned lists
   }, 1200);
 }
-async function pushStatus(id, s, pallets) {
+async function pushStatus(id, s, pallets, driver) {
   if (!live) return;
-  const r = await PC.call('setPickStatus', [id, s, PC.userName(), pallets]);
+  const r = await PC.call('setPickStatus', [id, s, PC.userName(), pallets, driver]);
   if (!r.ok) { toast('Not saved to the Sheet: ' + (r.error || 'error')); return; }
-  const sp = PC.splitStatus(r.status); boardStatus = sp.status; packed = sp.packed;
-  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed);
-  rerenderKeepScroll();
+  const sp = PC.splitStatus(r.status); boardStatus = sp.status; packed = sp.packed; pickInfo = sp.info || {};
+  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed); store.set('opp.pickinfo', pickInfo);
+  rerenderKeepScroll(); renderScan(true);
+}
+// One step of a pick list from the Scan Station: picking (assigned to a driver), picked, or packed (with pallet qty).
+// Saved on this device right away, then to the Sheet when live.
+function setListStatus(id, s, opts = {}) {
+  const now = new Date().toISOString(), who = PC.userName() || 'This device';
+  const e = Object.assign({}, pickInfo[id] || {});
+  if (opts.driver) e.driver = opts.driver;
+  const step = { picking: 'assigned', picked: 'picked', packed: 'packed' }[s];
+  e[step + 'At'] = now; e[step + 'By'] = who;
+  pickInfo[id] = e;
+  if (s === 'packed') { packed[id] = opts.pallets; delete boardStatus[id]; } else { delete packed[id]; boardStatus[id] = s; }
+  store.set(PR.STATUS_KEY, boardStatus); store.set('opp.pickinfo', pickInfo); saveAll();
+  pushStatus(id, s, opts.pallets, opts.driver);
 }
 const saveAll = () => { store.set('opp.settings', settings); store.set('opp.pickers', pickers); store.set('opp.packed', packed); };
 const saveRules = () => { saveAll(); pushSettings(); };
@@ -656,6 +702,7 @@ function makePlan() {
   // working days: the plan day, then Monday to Friday (plus Saturday when it is a work day)
   const isWork = d => { if (!d) return true; const [y, m, dd] = addDays(planDay, d).split('-').map(Number); const wd = new Date(y, m - 1, dd).getDay(); return wd !== 0 && (wd !== 6 || !!settings.workSaturday); };
   const morning = d => { let n = 0; while (!isWork(d) && n++ < 7) d++; return d * 1440 + shift0; };
+  if (settings.autoSchedule) {
   const avail = Object.fromEntries(ps.map(p => [p.id, shift0]));
   const left = new Set(tasks);
   const prio = (a, b) => (a.rank - b.rank) || (b.work - a.work);
@@ -682,6 +729,17 @@ function makePlan() {
     avail[p.id] = t.end; left.delete(t);
   }
   for (const t of left) { t.unplanned = true; }
+  } else {
+    // no scheduling: each list belongs to the driver it was assigned to at the Scan Station;
+    // until then, to the picker customer service named in Order Intake (if any)
+    for (const t of tasks) {
+      const d = String((pickInfo[t.id] || {}).driver || '').trim();
+      if (!d || (!boardStatus[t.id] && packed[t.id] == null)) { if (t.lock) t.picker = t.lock; continue; }
+      let p = ps.find(x => key(x.name) === key(d));
+      if (!p) { p = { id: 'x-' + key(d), name: d, speed: 1, note: 'Driver', auto: true }; ps.push(p); }
+      t.picker = p.id;
+    }
+  }
   // pick list # = the order number; a big order split across pickers adds the part: DN123-1, DN123-2
   for (const t of tasks) t.pl = t.order.orderNumber + (t.parts > 1 ? '-' + t.part : '');
 
@@ -694,8 +752,10 @@ function makePlan() {
     o.late = o.urgency === 'past' || (o.finish > o.needBy && o.urgency !== 'none');
     o.state = o.urgency === 'past' ? 'past' : o.carry && (o.urgency === 'today') ? 'miss' : o.late ? (o.urgency === 'today' ? 'miss' : o.carry ? 'carry' : 'tight') : o.carry ? 'carry' : 'ok';
     o.slack = o.needBy - o.finish;
+    if (!settings.autoSchedule) o.state = 'manual';
   }
-  orders.sort((a, b) => a.start - b.start);
+  const minRank = o => Math.min(...o.tasks.map(t => t.rank || 0));
+  orders.sort((a, b) => settings.autoSchedule ? a.start - b.start : minRank(a) - minRank(b));
   const gi = id => PR.GROUPS.findIndex(g => g.id === id);
   ps.sort((a, b) => ((gi(a.group) + 1) || 9) - ((gi(b.group) + 1) || 9) || String(a.team || '').localeCompare(String(b.team || '')));
   const tot = k => orders.reduce((s, o) => s + (o[k] || 0), 0);
@@ -708,11 +768,16 @@ function makePlan() {
 const clsColor = c => `var(--t-${c})`;
 const pickerById = id => plan.pickers.find(p => p.id === id);
 const STATE = {
-  ok: ['ok', 'On time'], tight: ['warn', 'Late'], miss: ['bad', 'Misses pickup'], carry: ['warn', 'Carries to tomorrow'], past: ['bad', 'Past ship date'],
+  manual: ['mute', 'Not scheduled'], ok: ['ok', 'On time'], tight: ['warn', 'Late'], miss: ['bad', 'Misses pickup'], carry: ['warn', 'Carries to tomorrow'], past: ['bad', 'Past ship date'],
 };
 const pillFor = o => { const s = STATE[o.state]; return `<span class="pill ${s[0]}">${s[1]}</span>`; };
 const needLabel = o => o.urgency === 'past' ? `was due ${shortDay(o.shipDate)}` : o.urgency === 'today' ? (o.cls === 'parcel' ? `${fmt12(o.needBy)} ${o.pickupBy} pickup` : 'ships today (by shift end)') : o.urgency === 'tomorrow' ? 'ships tomorrow' : o.urgency === 'later' ? `ships ${shortDay(o.shipDate)}` : 'no ship date';
 const taskDone = t => packed[t.id] != null;
+// ticket order: the schedule's start time, or without a schedule when the list was assigned to its driver
+const tKey = t => settings.autoSchedule ? (t.start ?? Infinity) : (Date.parse((pickInfo[t.id] || {}).assignedAt || '') || Infinity);
+// where a pick list is: waiting (no driver), picking, picked (waiting for the packer), packed
+const listStage = t => taskDone(t) ? ['packed', 'Packed', 'ok'] : boardStatus[t.id] === 'picked' ? ['picked', 'Picked · to pack', 'warn'] : boardStatus[t.id] === 'picking' ? ['picking', 'Picking', 'info'] : ['waiting', 'Not assigned', 'mute'];
+const clock = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; };
 const packedPallets = ts => ts.reduce((s, t) => s + (packed[t.id] || 0), 0);
 function aggDone(ts) { const n = ts.filter(taskDone).length; const w = ts.reduce((s, t) => s + t.work, 0); const wd = ts.filter(taskDone).reduce((s, t) => s + t.work, 0); return { n, total: ts.length, pct: w ? wd / w : 0 }; }
 const noPlanHtml = what => `<div class="panel empty"><h2>No picking plan yet</h2><p>${what} will appear here after you run the picking arrangement on the orders in Order Intake.</p><button class="btn primary big" type="button" data-goto="intake">Go to Order Intake</button></div>`;
@@ -768,7 +833,9 @@ function renderAll() {
   const bad = plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length;
   const lb = $('#lateBadge'); lb.hidden = !bad; lb.textContent = bad;
   if (!selPicker || (selPicker !== 'all' && !pickerById(selPicker))) selPicker = plan.pickers[0]?.id;
-  renderIntake(); renderDash(); renderTickets(); renderRules();
+  const dt = document.querySelector('nav.tabs [data-view="dash"]'); if (dt) dt.firstChild.textContent = settings.autoSchedule ? 'Plan' : 'Picklists';
+  if (!settings.autoSchedule) $('#simBtn').hidden = true;
+  renderIntake(); renderDash(); renderTickets(); renderRules(); renderScan(true);
 }
 
 function renderIntake() {
@@ -855,7 +922,7 @@ function runArrangement(only) {
   // (past-due orders always go in), at most batchMax of them, earliest start first. The rest waits for the next run.
   data.arranged = [...before, ...fresh.map(o => o.orderNumber)];
   let pick = fresh;
-  if (!only && (settings.batchFitShift || settings.batchMax > 0)) {
+  if (!only && settings.autoSchedule && (settings.batchFitShift || settings.batchMax > 0)) {
     const trial = makePlan();
     const byNum = new Map(trial.orders.map(o => [o.orderNumber, o]));
     if (settings.batchFitShift) pick = pick.filter(o => o.urgency === 'past' || (byNum.get(o.orderNumber)?.finish ?? Infinity) <= trial.shift1);
@@ -868,7 +935,7 @@ function runArrangement(only) {
   data.runs = data.runs || [];
   data.runs.push({ n: data.runs.length + 1, at: fmt(lastRel + 2), pasted: !!only, added: data.arranged.filter(n => !before.has(n)), pulled: pick.length, total: data.arranged.length, left: fresh.length - pick.length, noCarrier: waiting.length - fresh.length, tasks: plan.tasks.length, finish: fmt12(plan.finish),
     miss: plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length, carry: plan.orders.filter(o => o.state === 'carry').length });
-  saveData(); saveAll(); renderAll(); show('dash');
+  saveData(); saveAll(); renderAll(); show(settings.autoSchedule ? 'dash' : 'scan');
   toast(`Added ${plural(pick.length, 'order')} to the plan${fresh.length > pick.length ? `; ${fresh.length - pick.length} wait for the next batch` : ''}`);
   pushPlan();
 }
@@ -993,6 +1060,7 @@ function releaseNextWindow() {
 function renderDash() {
   const p = plan;
   if (!p.orders.length) { $('#v-dash').innerHTML = noPlanHtml('The picking plan'); return; }
+  if (!settings.autoSchedule) return renderListBoard();
   const prog = aggDone(p.tasks);
   const miss = p.orders.filter(o => o.state === 'miss' || o.state === 'past');
   const carry = p.orders.filter(o => o.state === 'carry');
@@ -1091,6 +1159,110 @@ function renderDash() {
   </div>`;
 }
 
+// Without auto-scheduling the Plan tab is a status board: every pick list, in priority order, with its driver and scans
+function renderListBoard() {
+  const p = plan;
+  const by = k => p.tasks.filter(t => listStage(t)[0] === k);
+  const n = { waiting: by('waiting'), picking: by('picking'), picked: by('picked'), packed: by('packed') };
+  const lf = n[planFilter] ? planFilter : 'all';
+  const ctn = ts => ts.reduce((s, t) => s + t.cartons, 0).toLocaleString();
+  const gIdx = id => PR.GROUPS.findIndex(g => g.id === id);
+  const rows = p.tasks.slice().sort((a, b) => gIdx(a.order.group) - gIdx(b.order.group) || (a.rank || 0) - (b.rank || 0))
+    .filter(t => !n[lf] || listStage(t)[0] === lf);
+  const card = (k, lbl, sub) => `<div class="kpi click${lf === k ? ' on' : ''}" role="button" tabindex="0" data-lf="${k}"><span class="lbl">${lbl}</span><span class="val">${n[k].length}</span><span class="sub">${sub}</span></div>`;
+  $('#v-dash').innerHTML = `
+  <div class="panel"><div class="panel-h"><h2>Picklists</h2><span class="hint">Auto-scheduling is off (Rules). Leads assign each picklist to a driver at the Scan Station; drivers and packers scan there too. Click a card to filter.</span>
+    <div class="right"><button class="btn primary" type="button" data-goto="scan">Open Scan Station</button></div></div>
+    <div class="flow">
+      ${card('waiting', 'Not assigned', `${ctn(n.waiting)} cartons waiting for a driver`)}
+      ${card('picking', 'Picking', `${ctn(n.picking)} cartons with drivers`)}
+      ${card('picked', 'Picked, to pack', `${ctn(n.picked)} cartons at packing`)}
+      ${card('packed', 'Packed', `${plural(packedPallets(n.packed), 'pallet')}`)}
+    </div>
+  </div>
+  <div class="panel"><div class="panel-h"><h2>${lf === 'all' ? 'All picklists' : esc({ waiting: 'Not assigned', picking: 'Picking', picked: 'Picked, waiting to pack', packed: 'Packed' }[lf])}</h2><span class="hint">In each group's priority order</span>${lf !== 'all' ? '<div class="right"><button class="btn small" type="button" data-lf="all">Show all</button></div>' : ''}</div>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Picklist #</th><th>Order #</th><th class="r">Cartons</th><th>Group</th><th>Status</th><th>Driver</th><th>Assigned</th><th>Picked</th><th>Packed</th><th class="r">Pallets</th></tr></thead>
+      <tbody>${rows.map(t => { const i = pickInfo[t.id] || {}; const st = listStage(t); return `<tr>
+        <td><b class="mono">${esc(t.pl)}</b></td><td class="mono">${esc(t.order.orderNumber)}</td><td class="r">${t.cartons}</td>
+        <td>${esc(groupOf(t.order.group).name)}</td><td><span class="pill ${st[2]}">${st[1]}</span></td>
+        <td>${esc(st[0] === 'waiting' ? '—' : i.driver || '—')}</td>
+        <td class="mono">${st[0] !== 'waiting' ? clock(i.assignedAt) : ''}</td><td class="mono">${st[0] === 'picked' || st[0] === 'packed' ? clock(i.pickedAt) : ''}</td>
+        <td class="mono">${st[0] === 'packed' ? clock(i.packedAt) : ''}</td><td class="r">${taskDone(t) ? packed[t.id] : ''}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No picklists here.</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+}
+
+// ---------- Scan Station: assign a driver, confirm picking finished, enter pallets after packing ----------
+const SCAN_MODES = {
+  assign: ['Assign driver', 'Lead scans a picklist and picks the driver'],
+  finish: ['Finish picking', 'Driver scans the picklist when picking is done'],
+  pack: ['Packing', 'Packer scans the picklist and enters the pallet qty'],
+};
+function findList(code) {
+  const c = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!c) return { err: 'Scan or type a picklist number.' };
+  const t = plan.tasks.find(x => x.pl.toUpperCase() === c || x.id.toUpperCase() === c);
+  if (t) return { t };
+  const parts = plan.tasks.filter(x => x.order.orderNumber.toUpperCase() === c);
+  if (parts.length === 1) return { t: parts[0] };
+  if (parts.length > 1) return { err: `Order ${code} is split into ${parts.length} picklists (${parts.map(x => x.pl).join(', ')}). Scan the picklist number.` };
+  if ((data.orders || []).some(o => String(o.orderNumber).toUpperCase() === c)) return { err: `${code} is in Order Intake but has no picklist yet. Run the picking arrangement on the Order Intake tab first.` };
+  return { err: `No picklist ${code} in today's plan.` };
+}
+function logScan(text) { scanLog.unshift({ at: new Date(), text }); scanLog = scanLog.slice(0, 12); }
+function renderScan(keepFocus) {
+  const el = $('#v-scan'); if (!el) return;
+  const p = plan;
+  const t = scanCur ? p.tasks.find(x => x.id === scanCur) : null;
+  if (scanCur && !t) scanCur = null;
+  const i = t ? pickInfo[t.id] || {} : {};
+  const st = t ? listStage(t) : null;
+  const key = v => String(v || '').trim().toLowerCase();
+  let body = '';
+  if (t && scanMode === 'assign') {
+    const roster = p.pickers.filter(x => !x.auto || x.note === 'Driver');
+    const mine = roster.filter(x => PR.canPick(x, t.order.group, t.team)), other = roster.filter(x => !mine.includes(x));
+    const btn = x => `<button type="button" data-driver="${esc(x.name)}" aria-pressed="${st[0] !== 'waiting' && key(i.driver) === key(x.name)}">${esc(x.name)}<small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) : 'Any group'} · ${p.tasks.filter(y => y.picker === x.id && listStage(y)[0] === 'picking').length} picking</small></button>`;
+    body = `${st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg bad">This picklist is already ${st[1].toLowerCase()}. Picking a driver sends it back to picking.</div>` : ''}
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' + (t.order.picker ? ` (Order Intake says ${esc(t.order.picker)})` : '') : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && other.length ? ` · ${esc(groupOf(t.order.group).name)} drivers first` : ''}</div>
+      <div class="drivers">${mine.map(btn).join('')}${other.map(btn).join('')}</div></div>`;
+  } else if (t && scanMode === 'finish') {
+    body = st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg ok">Picking was already confirmed${i.pickedAt ? ' at ' + clock(i.pickedAt) : ''}${i.driver ? ' by ' + esc(i.driver) : ''}.</div>`
+      : `${st[0] === 'waiting' ? '<div class="msg bad">This picklist was never assigned to a driver. You can still confirm it.</div>' : ''}
+        <div><button class="btn primary big" type="button" id="confirmPickBtn">Confirm picking finished${i.driver ? ' · ' + esc(i.driver) : ''}</button></div>`;
+  } else if (t && scanMode === 'pack') {
+    body = `${st[0] === 'waiting' || st[0] === 'picking' ? `<div class="msg bad">Picking hasn't been confirmed for this picklist yet. You can still enter the pallets.</div>` : ''}
+      <form class="pal-form" id="palForm"><label for="palIn"><b>Number of pallets</b></label><input type="number" id="palIn" min="0" max="999" step="1" inputmode="numeric" required value="${taskDone(t) ? packed[t.id] : ''}"><button class="btn primary big" type="submit">${taskDone(t) ? 'Update pallets' : 'Save packed'}</button></form>`;
+  }
+  el.innerHTML = `
+  <div class="panel"><div class="panel-h"><h2>Scan Station</h2><span class="hint">Use a barcode scanner or type the picklist number and press Enter.</span></div>
+    <div class="scan-modes" role="group" aria-label="Scan for">${Object.entries(SCAN_MODES).map(([k, [a, b]]) => `<button type="button" data-smode="${k}" aria-pressed="${scanMode === k}"><b>${a}</b><small>${b}</small></button>`).join('')}</div>
+    <form class="scan-form" id="scanForm" autocomplete="off"><input type="text" id="scanIn" placeholder="Scan picklist #" aria-label="Picklist number" autocapitalize="characters" spellcheck="false"><button class="btn primary big" type="submit">Look up</button></form>
+    ${scanMsg ? `<div class="msg ${scanMsg.ok ? 'ok' : 'bad'}" style="margin-top:10px">${esc(scanMsg.text)}</div>` : ''}
+  </div>
+  ${t ? `<div class="panel scan-card">
+    <div class="scan-fields"><div><span>Picklist #</span><b>${esc(t.pl)}</b></div><div><span>Order #</span><b>${esc(t.order.orderNumber)}</b></div><div><span>Cartons</span><b class="big">${t.cartons}</b></div>
+      <div><span>Status</span><span class="pill ${st[2]}" style="font-size:13px;text-transform:none;letter-spacing:0">${st[1]}</span></div>${i.driver && st[0] !== 'waiting' ? `<div><span>Driver</span><b style="font-family:var(--f-body)">${esc(i.driver)}</b></div>` : ''}${taskDone(t) ? `<div><span>Pallets</span><b class="big">${packed[t.id]}</b></div>` : ''}</div>
+    ${body}
+    <div><button class="btn small" type="button" id="scanClear">Cancel</button></div>
+  </div>` : ''}
+  <div class="panel"><div class="panel-h"><h2>Recent scans</h2><span class="hint">On this device</span></div>
+    ${scanLog.length ? `<ul class="scan-log">${scanLog.map(l => `<li><time>${l.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time><span>${esc(l.text)}</span></li>`).join('')}</ul>` : '<p class="muted" style="margin:0">Nothing scanned yet.</p>'}
+  </div>`;
+  if (!keepFocus || !el.hidden) {
+    const f = t && scanMode === 'pack' ? $('#palIn') : t && scanMode === 'finish' ? $('#confirmPickBtn') : $('#scanIn');
+    if (f && !el.hidden) f.focus();
+  }
+}
+function scanLookup(code) {
+  const r = findList(code);
+  if (r.err) { scanCur = null; scanMsg = { ok: false, text: r.err }; renderScan(); return; }
+  scanCur = r.t.id; scanMsg = null; renderScan();
+}
+function scanDone(text) { logScan(text); scanMsg = { ok: true, text }; scanCur = null; renderAllKeep(); renderScan(); toast(text); }
+function renderAllKeep() { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
+
 function renderTickets() {
   const p = plan;
   if (!p.orders.length) { $('#v-tickets').innerHTML = noPlanHtml('Each picker’s tickets'); return; }
@@ -1102,8 +1274,9 @@ function renderTickets() {
   const byPrio = ticketSort === 'prio';
   const gIdx = id => PR.GROUPS.findIndex(g => g.id === id);
   const prioCmp = (a, b) => gIdx(a.order.group) - gIdx(b.order.group) || (a.rank || 0) - (b.rank || 0);
-  let ts = tq ? p.tasks.filter(t => (t.pl + ' ' + orderText(t.order)).toLowerCase().includes(tq)).sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity))
-    : all ? p.tasks.slice().sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity)) : pk ? p.tasks.filter(t => t.picker === pk.id).sort((a, b) => a.start - b.start) : [];
+  const tOrd = (a, b) => tKey(a) - tKey(b) || (a.rank || 0) - (b.rank || 0);
+  let ts = tq ? p.tasks.filter(t => (t.pl + ' ' + orderText(t.order)).toLowerCase().includes(tq)).sort(tOrd)
+    : all ? p.tasks.slice().sort(tOrd) : pk ? p.tasks.filter(t => t.picker === pk.id).sort(tOrd) : [];
   if (byPrio) ts = ts.slice().sort(prioCmp);
   const tierKey = t => t.order.group + '|' + (t.tier ? t.tier.n : 0);
   const tierHead = (t, i) => byPrio && (i === 0 || tierKey(ts[i - 1]) !== tierKey(t)) ? (() => { const same = ts.filter(x => tierKey(x) === tierKey(t)); return `<h3 class="tier-h"><span class="tier-n">${t.tier ? t.tier.n : '–'}</span>${esc(groupOf(t.order.group).name)} · ${esc(t.tier ? t.tier.t : 'Other')}<small>${plural(same.length, 'ticket')} · ${same.reduce((s, x) => s + x.cartons, 0).toLocaleString()} cartons</small></h3>`; })() : '';
@@ -1116,7 +1289,7 @@ function renderTickets() {
     <div class="picker-tabs"><button type="button" data-sel="all" aria-pressed="${all}"><b>All tickets</b><small>${plural(p.tasks.length, 'ticket')} · every picker</small></button>${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
   </div>
   ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `${tierHead(t, i)}<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
-    <div class="seq" ${byPrio ? `title="Priority ${t.rank} in ${esc(groupOf(o.group).name)}"` : ''}>${byPrio ? t.rank || '—' : showWho ? (p.tasks.filter(x => x.picker === t.picker).sort((a, b) => a.start - b.start).indexOf(t) + 1 || '—') : i + 1}<small>${isFinite(t.start) ? fmt12(t.start) : 'not planned'}</small>${showWho ? `<small class="who">${esc(pickerById(t.picker)?.name || 'No picker')}</small>` : ''}</div>
+    <div class="seq" ${byPrio ? `title="Priority ${t.rank} in ${esc(groupOf(o.group).name)}"` : ''}>${byPrio ? t.rank || '—' : showWho ? (p.tasks.filter(x => x.picker === t.picker).sort(tOrd).indexOf(t) + 1 || '—') : i + 1}<small>${isFinite(t.start) ? fmt12(t.start) : settings.autoSchedule ? 'not planned' : listStage(t)[1]}</small>${showWho ? `<small class="who">${esc(pickerById(t.picker)?.name || 'No picker')}</small>` : ''}</div>
     <div class="main tk-fields">
       <div><span>Picklist #</span><b class="mono">${t.pl}</b></div>
       <div><span>Customer · ref</span><b>${esc(o.customer || '—')}</b> <small class="mono">${esc(o.reference || '')}</small></div>
@@ -1163,6 +1336,7 @@ function renderRules() {
   $('#v-rules').innerHTML = `
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
+    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''}><label for="s-autoSchedule"><b>Schedule pickers automatically</b><div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, it goes straight into the plan and only that person picks it (no run needed). Turn off to let the planner hand everything out.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-workSaturday" data-s="workSaturday" ${s.workSaturday ? 'checked' : ''}><label for="s-workSaturday"><b>Work on Saturday</b><div class="muted" style="font-size:12px">Work that doesn't fit before shift end rolls to the next work day. With this off, Friday's leftovers roll to Monday. Sunday is always off.</div></label></div>
     <div class="form-grid">
@@ -1299,10 +1473,17 @@ function show(v) {
   document.querySelectorAll('nav.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.view === v));
   document.querySelectorAll('section.view').forEach(s => s.hidden = s.id !== 'v-' + v);
   window.scrollTo(0, 0);
+  if (v === 'scan') renderScan();
 }
 document.querySelector('nav.tabs').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
 const rerenderKeepScroll = () => { const y = window.scrollY; renderDash(); renderTickets(); window.scrollTo(0, y); };
 document.addEventListener('click', e => {
+  const sm = e.target.closest('[data-smode]'); if (sm) { scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); scanCur = null; scanMsg = null; renderScan(); return; }
+  const dv = e.target.closest('[data-driver]');
+  if (dv && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picking', { driver: dv.dataset.driver }); scanDone(`${t.pl} assigned to ${dv.dataset.driver}`); } return; }
+  if (e.target.closest('#confirmPickBtn') && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picked'); scanDone(`${t.pl} picking finished${(pickInfo[t.id] || {}).driver ? ' · ' + pickInfo[t.id].driver : ''}`); } return; }
+  if (e.target.closest('#scanClear')) { scanCur = null; scanMsg = null; renderScan(); return; }
+  const lf = e.target.closest('[data-lf]'); if (lf) { planFilter = planFilter === lf.dataset.lf ? 'all' : lf.dataset.lf; renderDash(); return; }
   const go = e.target.closest('[data-goto]'); if (go) { show(go.dataset.goto); return; }
   const tld = e.target.closest('[data-tlday]'); if (tld) { tlDay = Number(tld.dataset.tlday) || 0; renderAll(); return; }
   const tk = e.target.closest('[data-ticket]');
@@ -1373,6 +1554,14 @@ document.addEventListener('change', e => {
   }
 });
 document.addEventListener('submit', e => {
+  if (e.target.id === 'scanForm') { e.preventDefault(); const v = $('#scanIn').value; scanLookup(v); return; }
+  if (e.target.id === 'palForm') {
+    e.preventDefault();
+    const t = plan.tasks.find(x => x.id === scanCur); const v = parseInt($('#palIn').value, 10);
+    if (!t || isNaN(v) || v < 0) { toast('Enter the number of pallets'); return; }
+    setListStatus(t.id, 'packed', { pallets: v });
+    scanDone(`${t.pl} packed · ${plural(v, 'pallet')}`); return;
+  }
   const af = e.target.closest('[data-adjustform]');
   if (af) { e.preventDefault(); saveAdjust(af.dataset.adjustform, { group: af.group.value, picker: af.picker.value, prio: af.prio.value }); return; }
   const f = e.target.closest('[data-pack]'); if (!f) return;
@@ -1389,7 +1578,7 @@ $('#simBtn').addEventListener('click', () => {
   for (const t of plan.tasks) if (t.end <= tl && packed[t.id] == null) packed[t.id] = Math.max(t.cartons > 12 ? 1 : 0, Math.round(t.cartons / settings.cartonsPerPallet));
   saveAll(); renderAll(); toast(`Simulated up to ${fmt12(tl)}`);
 });
-$('#resetBtn').addEventListener('click', () => { packed = {}; boardStatus = {}; store.set(PR.STATUS_KEY, {}); saveAll(); renderAll(); toast('Progress cleared on both pages'); });
+$('#resetBtn').addEventListener('click', () => { packed = {}; boardStatus = {}; pickInfo = {}; store.set(PR.STATUS_KEY, {}); store.set('opp.pickinfo', {}); saveAll(); renderAll(); toast('Progress cleared on both pages'); });
 const msg = (t, ok) => { $('#importMsg').innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${esc(t)}</div>`; };
 function doImport(text, name) {
   try {
