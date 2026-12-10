@@ -787,6 +787,21 @@ async def main():
         record('a normal file import can update again', not await pg.is_disabled('input[name=imp-mode][value=upsert]'))
         await pg.evaluate("showView('orders')")
 
+        # Check WMS shipped: an order the WMS shows SHIPPED leaves the open list (kept in the sheet, under Shipped)
+        req({'fn': 'upsertOrders', 'args': [[{'orderNumber': 'DN2611201698', 'customer': 'Etekcity Corp', 'pallets': 1}], {'enteredBy': 'Amy'}], 'key': 'cs-e2e', 'warehouse': 'ONT'})
+        await pg.select_option('#status-filter', 'open'); await pg.click('#refresh-btn'); await pg.wait_for_timeout(1500)
+        open_before = 'DN2611201698' in await pg.evaluate("[...document.querySelectorAll('#orders-body tr[data-order]')].map(r => r.dataset.order)")
+        rows_before = len(dump()['Orders'])
+        await pg.click('#wms-shipped-btn'); await pg.wait_for_timeout(3500)
+        open_after = await pg.evaluate("[...document.querySelectorAll('#orders-body tr[data-order]')].map(r => r.dataset.order)")
+        hdr = dump()['Orders'][0]; row98 = next(r for r in dump()['Orders'][1:] if r[0] == 'DN2611201698')
+        await pg.select_option('#status-filter', 'shipped'); await pg.wait_for_timeout(300)
+        shipped_txt = await pg.text_content('tr[data-order="DN2611201698"]') or ''
+        record('Check WMS shipped: the WMS-shipped order leaves the open list, shows under Shipped as "Shipped (WMS)", nothing deleted',
+               open_before and 'DN2611201698' not in open_after and 'Shipped (WMS)' in shipped_txt and len(dump()['Orders']) == rows_before
+               and row98[hdr.index('WMS Status')] == 'SHIPPED' and row98[hdr.index('WMS Shipped')], (open_before, shipped_txt[:80], row98[-2:]))
+        await pg.select_option('#status-filter', 'open')
+
         # Picker names: PDA account → person's name
         req({'fn': 'upsertOrders', 'args': [[{'orderNumber': 'DN-PDA-7', 'customer': 'Acme', 'picker': 'picker7'}], {'enteredBy': 'Amy'}], 'key': 'cs-e2e', 'warehouse': 'ONT'})
         await pg.click('#refresh-btn'); await pg.wait_for_timeout(1500)

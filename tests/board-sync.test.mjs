@@ -977,7 +977,7 @@ test('orders: stage lanes from the board are written into the Orders tab by Orde
     call('upsertOrders', [[{ orderNumber: 'DN9', customer: 'Late entry' }]]);
     o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
     assert.equal(o.DN9.stageLanes, 'S51');
-    assert.deepEqual(sheets.get('Orders').rows[0].slice(-8), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window']);
+    assert.deepEqual(sheets.get('Orders').rows[0].slice(-10), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped']);
 });
 
 test('reports: floor history from the Scan Log per order, activity in range, floor orders missing from intake', () => {
@@ -1939,4 +1939,43 @@ test('orders: a new SUB… (LTL) order without a ship date gets one 72 hours aft
     assert.equal(call('setShipDates', [['SUB2612090001'], '', { by: 'Tester' }]).ok, true);
     call('upsertOrders', [[{ orderNumber: 'SUB2612090001', cartons: 5 }]]);
     assert.equal(ship('SUB2612090001'), '');
+});
+
+test('Check WMS shipped: orders the WMS shows shipped get WMS Shipped (DN, pick list when all DNs shipped, DN in Reference); nothing else changes', () => {
+    const outbound = [
+        { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', outbound_status: 'SHIPPED', outbound_type: 'regular', carrier_name: 'Saia' },
+        { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK2', outbound_status: 'COMMITTED', outbound_type: 'regular', carrier_name: 'Saia' },
+        { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK9', outbound_status: 'SHIPPED', outbound_type: 'dropship' },
+        { outbound_no: 'DN4', pickinglist_no_byproduct: 'SPK9', outbound_status: 'SHIPPED', outbound_type: 'dropship' },
+        { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK8', outbound_status: 'SHIPPED', outbound_type: 'dropship' },
+        { outbound_no: 'DN6', pickinglist_no_byproduct: 'SPK8', outbound_status: 'ALLOCATED', outbound_type: 'dropship' },
+        { outbound_no: 'DN7', pickinglist_no_byproduct: 'SPK7', outbound_status: 'SHIPPED', outbound_type: 'regular', carrier_name: 'XPO' },
+        { outbound_no: 'DN8', pickinglist_no_byproduct: 'SPK6', outbound_status: 'SHIPPED', outbound_type: 'regular', carrier_name: 'XPO' }
+    ];
+    const { call } = wmsGs(onusFake(outbound, []));
+    call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
+    const add = list => call('upsertOrders', [list.map(o => ({ customer: 'Acme', ...o })), { enteredBy: 'Tester' }]);
+    add([{ orderNumber: 'DN1', shipDate: '2026-12-01' }, { orderNumber: 'DN2' }, { orderNumber: 'SPK9' }, { orderNumber: 'SPK8' },
+         { orderNumber: 'SPK7', reference: 'DN7' }, { orderNumber: 'DN8' }, { orderNumber: 'DN-NOT-IN-WMS' }]);
+    call('setOrderStatus', ['DN8', 'Cancelled', 'Tester']);
+    const r = call('wmsSyncShipped', []);
+    assert.equal(r.ok, true, r.error);
+    const orders = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(o => [o.orderNumber, o]));
+    const st = n => [orders[n].wmsStatus, Boolean(orders[n].wmsShippedAt)];
+    assert.deepEqual(st('DN1'), ['SHIPPED', true]);
+    assert.deepEqual(st('DN2'), ['COMMITTED', false]);
+    assert.deepEqual(st('SPK9'), ['SHIPPED', true], 'all DNs on the pick list shipped');
+    assert.deepEqual(st('SPK8'), ['ALLOCATED', false], 'one DN not shipped yet');
+    assert.deepEqual(st('SPK7'), ['SHIPPED', true], 'the DN in Reference');
+    assert.deepEqual(st('DN8'), ['', false], 'cancelled orders are left alone');
+    assert.deepEqual(st('DN-NOT-IN-WMS'), ['', false]);
+    assert.deepEqual([r.newlyShipped, r.shipped, r.found, r.notFound], [3, 3, 5, 1]);
+    assert.equal(orders.DN1.shipDate, '2026-12-01', 'nothing else changes');
+    assert.equal(orders.DN1.customer, 'Acme');
+    // Again: nothing new; the first shipped time is kept
+    const first = orders.DN1.wmsShippedAt;
+    assert.equal(call('wmsSyncShipped', []).newlyShipped, 0);
+    assert.equal(call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === 'DN1').wmsShippedAt, first);
+    // A later pull never brings a shipped order back (shipped ones are left out, and it's already here anyway)
+    assert.equal(call('listOrders', [{ days: 0 }]).orders.length, 7);
 });
