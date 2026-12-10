@@ -107,9 +107,15 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     const stRows0 = dump.sheets['Pick Plan'].filter(r => r[0] === 'status').map(r => r[3].replace(/^~/, '')).join('');
     ok(!/DN-A3/.test(stRows0) && !/Picking/.test(await board.textContent('li.pl[data-id="DN-A3"]')) && !(await board.$('#tReset')), 'board is read-only: tapping a list changes no status, no Clear statuses button');
     // status set elsewhere (Scan Station) shows on the board
-    await post({ fn: 'setPickStatus', key: 'ont-e2e', args: ['DN-A3', 'picking', 'Floor B'] });
+    ok(/VCDF OPEN\s*DN-A3/.test(await board.textContent('#exc')), 'dashboard: VCDF list still waiting shows in Needs attention: ' + (await board.textContent('#exc')).slice(0, 120));
+    ok(await board.$$eval('#gp [data-gp]', els => els.length) === 3 && !!(await board.$('#lb-sp .chartbox svg')) && !!(await board.$('#lb-ltl .chartbox svg')), 'dashboard: 3 group progress bars and Small parcel / LTL charts');
+    await post({ fn: 'setPickStatus', key: 'ont-e2e', args: ['DN-A3', 'picking', 'Floor B', null, 'Dana R.'] });
     await board.click('#tLive'); await sleep(1000);
     ok(/Picking/.test(await board.textContent('li.pl[data-id="DN-A3"]')), 'board shows Picking set from another device');
+    ok(/DN-A3/.test(await board.textContent('#lb-sp tr[data-driver="Dana R."]')) && !(await board.$('#lb-ltl tr[data-driver="Dana R."]')), 'Small parcel leaderboard shows Dana R. picking DN-A3 (not on LTL)');
+    ok(!/VCDF OPEN/.test(await board.textContent('#exc')), 'VCDF list leaves Needs attention once it is being picked');
+    const chartTops = await board.$$eval('.lbs .chartbox', els => els.map(e => Math.round(e.getBoundingClientRect().top)));
+    ok(chartTops.length === 2 && chartTops[0] === chartTops[1], 'both hourly charts line up at the same height: ' + chartTops.join(' / '));
     // planner sees it after refresh
     await planner.click('#liveBtn'); await sleep(1200);
     await planner.click('nav.tabs button[data-view="tickets"]');
@@ -125,7 +131,18 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await sleep(1200);
     await board.click('#tLive'); await sleep(1000);
     ok(/Packed/.test(await board.textContent('li.pl[data-id="DN-A3"]')), 'board shows Packed after planner packs it');
+    const dana = await board.$$eval('#lb-sp tr[data-driver="Dana R."] td', tds => tds.map(t => t.textContent.trim()));
+    ok(dana[3] === '1' && dana[4] === '2', 'leaderboard counts DN-A3 as 1 list, 2 ctn done by Dana R.: ' + dana.join(' | '));
     await board.screenshot({ path: path.join(OUT, 'board.png') });
+    await board.click('#tLists'); await sleep(200);
+    ok(!(await board.isVisible('#summary')) && !(await board.isVisible('#board')) && await board.isVisible('#lb-sp'), 'Hide pick lists hides the summary cards and group cards, keeps the dashboard');
+    await board.click('#tLists'); await sleep(200);
+    ok(await board.isVisible('#board'), 'pick lists come back');
+    await board.click('#tFull'); await sleep(300);
+    ok(!(await board.isVisible('header.top')) && !(await board.isVisible('#board')) && await board.isVisible('#fsClock') && await board.isVisible('#cd'), 'Full screen shows only the top section with a clock');
+    await board.screenshot({ path: path.join(OUT, 'board-fullscreen.png') });
+    await board.evaluate(() => document.fullscreenElement ? document.exitFullscreen() : null); await board.keyboard.press('Escape'); await sleep(300);
+    ok(await board.isVisible('header.top'), 'Esc leaves full screen');
     // rules sync to another device
     await planner.click('nav.tabs button[data-view="rules"]');
     await planner.fill('#gk-mfyc', 'mfyc\npena co');
