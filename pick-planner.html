@@ -382,7 +382,7 @@ const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); retu
 const dayDiff = (a, b) => { const p = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); }; return Math.round((p(a) - p(b)) / 86400000); };
 const shortDay = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
 let toastT;
-function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 2400); }
+function toast(t, ms) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, ms || 2400); }
 
 // ---------- Order Intake conventions ----------
 const RELEASE_WINDOWS = [
@@ -590,7 +590,7 @@ async function pushIntakePicker(nums, name) {
 }
 // What the board shows of a list (not the times, which move with the clock)
 const feedSig = lists => JSON.stringify((lists || []).map(l => [l.id, l.pl, l.order, l.cartons, l.group, l.lane, l.sub, l.channel, l.prio, l.carrier, l.frd, l.prev, l.picker]));
-let boardSig = null, boardT;
+let boardSig = null, boardT, outdated = false;
 function syncBoard() {
   if (!live || data.source !== 'live' || !plan) return;
   if (feedSig(buildFeed().lists) === boardSig) return;
@@ -600,8 +600,10 @@ async function pushPlan() {
   if (!live) return;
   const f = buildFeed();
   boardSig = feedSig(f.lists);
-  const r = await PC.call('savePickPlan', [{ day: f.day, lists: f.lists, pickers: f.pickers, arranged: data.arranged || [], runs: data.runs || [], adjust: data.adjust || {} }, PC.userName()]);
-  if (!r.ok) { boardSig = null; toast('Plan not saved to the Sheet: ' + (r.error || 'error')); } else data.planUpdatedAt = r.updatedAt;
+  if (outdated) return;
+  const r = await PC.call('savePickPlan', [{ day: f.day, version: PC.VERSION, lists: f.lists, pickers: f.pickers, arranged: data.arranged || [], runs: data.runs || [], adjust: data.adjust || {} }, PC.userName()]);
+  if (!r.ok && r.outdated) { outdated = true; toast(r.error, 15000); }
+  else if (!r.ok) { boardSig = null; toast('Plan not saved to the Sheet: ' + (r.error || 'error')); } else data.planUpdatedAt = r.updatedAt;
 }
 let settingsT;
 function pushSettings() {
