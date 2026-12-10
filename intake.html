@@ -127,7 +127,7 @@
     a { color: var(--sky); font-weight: 700; }
 
     /* Summary tiles */
-    .tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .tiles { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
     .tiles-note { font-size: 12px; color: var(--text-2); margin: -6px 0 10px; }
     .tiles-note b { font-family: var(--mono); }
     .tile.selected { box-shadow: 0 0 0 2px var(--slate-900); }
@@ -135,6 +135,7 @@
     .tile { background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--line-strong); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); text-align: left; }
     .tile:hover { border-left-color: var(--line-strong); border-right-color: var(--line-strong); border-bottom-color: var(--line-strong); }
     .tile .n { font-family: var(--mono); font-size: 24px; font-weight: 800; line-height: 1.15; }
+    .tile .n .u { font-family: inherit; font-size: 13px; font-weight: 600; color: var(--muted, #64748b); margin-left: 6px; }
     .tile .t { font-size: 11px; color: var(--muted); font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 2px; }
     .tile.today { border-top-color: var(--violet); }
     .tile.waiting { border-top-color: var(--amber); }
@@ -143,6 +144,9 @@
     .tile.shipped { border-top-color: var(--good); }
     .tile.nocarrier { border-top-color: var(--bad); }
     .tile.nocarrier.has .n { color: var(--bad); }
+    .tile.noship { border-top-color: #d97706; }
+    .tile.noship.has .n { color: #b45309; }
+    .no-ship { display: inline-block; font-size: 12px; font-weight: 700; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; border-radius: 6px; padding: 1px 6px; }
 
     /* Toolbar */
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -476,6 +480,7 @@
                         <option value="shipped">Shipped</option>
                         <option value="cancelled">Cancelled</option>
                         <option value="nocarrier">Missing carrier</option>
+                        <option value="noship">Missing ship date</option>
                         <option value="all">All</option>
                     </select>
                     <select id="days-filter" aria-label="Released">
@@ -958,7 +963,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.65';
+    const APP_VERSION = '1.66';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1255,6 +1260,7 @@
         shipped: ['shipped'],
         cancelled: ['cancelled'],
         nocarrier: ['waiting', 'partial', 'staged', 'dock'],   // open orders with no carrier yet
+        noship: ['waiting', 'partial', 'staged', 'dock'],      // open orders with no ship / appt date yet
         all: null
     };
 
@@ -1339,6 +1345,8 @@
 
     /** Open (not shipped, not cancelled) and no carrier entered. */
     const missingCarrier = o => !String(o.carrier || '').trim() && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
+    /** Open (not shipped, not cancelled) and no Ship / Appt Date entered. */
+    const missingShipDate = o => !String(o.shipDate || '').trim() && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
 
     /** Orders that match the search box (the status filter is not applied, so every tile keeps its count). */
     function searchedOrders() {
@@ -1350,7 +1358,7 @@
 
     function renderTiles() {
         const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
-        const counts = { today: 0, waiting: 0, floor: 0, dock: 0, shipped: 0, nocarrier: 0 };
+        const counts = { today: 0, waiting: 0, floor: 0, dock: 0, shipped: 0, nocarrier: 0, noship: 0 };
         const list = searchedOrders();
         list.forEach(o => {
             const st = floorState(o).key;
@@ -1360,12 +1368,14 @@
             if (st === 'dock') counts.dock++;
             if (st === 'shipped') counts.shipped++;
             if (missingCarrier(o)) counts.nocarrier++;
+            if (missingShipDate(o)) counts.noship++;
         });
         const sel = $('status-filter').value;
-        const tile = (k, n, t, extra = '') => `<button type="button" class="tile ${k}${sel === k ? ' selected' : ''}${extra}" data-tile="${k}"><div class="n">${n}</div><div class="t">${t}</div></button>`;
+        const tile = (k, n, t, extra = '') => `<button type="button" class="tile ${k}${sel === k ? ' selected' : ''}${extra}" data-tile="${k}"><div class="n">${n}<span class="u">${n === 1 ? 'order' : 'orders'}</span></div><div class="t">${t}</div></button>`;
         $('tiles').innerHTML = tile('today', counts.today, 'Released today') + tile('waiting', counts.waiting, 'Waiting for floor')
             + tile('floor', counts.floor, 'Staged on floor') + tile('dock', counts.dock, 'At dock') + tile('shipped', counts.shipped, 'Shipped')
-            + tile('nocarrier', counts.nocarrier, 'Missing carrier', counts.nocarrier ? ' has' : '');
+            + tile('nocarrier', counts.nocarrier, 'Missing carrier', counts.nocarrier ? ' has' : '')
+            + tile('noship', counts.noship, 'Missing ship date', counts.noship ? ' has' : '');
         const q = $('search').value.trim();
         $('tiles-note').classList.toggle('hidden', !q);
         $('tiles-note').innerHTML = q ? `Totals for search <b>${esc(q)}</b> · ${list.length} of ${orders.length} order(s)` : '';
@@ -1382,7 +1392,7 @@
     function filteredOrders() {
         const sel = $('status-filter').value;
         const keys = FILTER_KEYS[sel];
-        return searchedOrders().filter(o => (!keys || keys.includes(floorState(o).key)) && (sel !== 'nocarrier' || missingCarrier(o)));
+        return searchedOrders().filter(o => (!keys || keys.includes(floorState(o).key)) && (sel !== 'nocarrier' || missingCarrier(o)) && (sel !== 'noship' || missingShipDate(o)));
     }
 
     function renderOrders() {
@@ -1428,7 +1438,7 @@
                     <td>${laneCell}</td>
                     <td class="w-mid">${pickerCell(o.picker)}</td>
                     <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${o.vrid ? `<div class="sub2 mono">VRID ${esc(o.vrid)}</div>` : ''}</td>
-                    <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Ship</span> ${esc(shortDay(o.shipDate))}</span>` : ''}</td>
+                    <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Ship</span> ${esc(shortDay(o.shipDate))}</span>` : $('status-filter').value === 'noship' ? '<span class="no-ship">No ship date</span>' : ''}</td>
                     <td class="w-mid sub2 src-cell">${esc(o.source || '—')}</td>
                 </tr>`;
             }).join('');
