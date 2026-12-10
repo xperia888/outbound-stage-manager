@@ -607,6 +607,9 @@ function pickerDisplayName_(value, names) {
   return n || v;
 }
 
+/** SUB… (LTL) orders without a ship date get one this long after they are imported. */
+const SUB_SHIP_AFTER_MS_ = 72 * 3600000;
+
 function upsertOrders_(orders, options, role) {
   const list = Array.isArray(orders) ? orders : [];
   if (list.length === 0) return { ok: true, inserted: 0, updated: 0, skipped: 0, errors: [] };
@@ -676,6 +679,10 @@ function upsertOrders_(orders, options, role) {
           const row = ORDER_FIELDS_.map(() => '');
           Object.keys(values).forEach(key => { row[col[key]] = values[key]; });
           row[col.orderNumber] = orderNumber;
+          // LTL orders numbered SUB…: no ship date given → 72 hours after the import (warehouse date)
+          if (!String(row[col.shipDate] || '').trim() && /^SUB/i.test(orderNumber)) {
+            row[col.shipDate] = Utilities.formatDate(new Date(now.getTime() + SUB_SHIP_AFTER_MS_), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+          }
           if (!row[col.releasedAt]) row[col.releasedAt] = now;
           if (!row[col.status]) row[col.status] = 'Released';
           row[col.source] = source;

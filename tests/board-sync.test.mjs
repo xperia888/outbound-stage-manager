@@ -1904,3 +1904,26 @@ test('pick-rules: lane words are read from Reference and the Customer name too, 
     assert.equal(c({ customer: 'SS', reference: 'PO-VIRA-1' }), 'ss/vira', 'Vira still last');
     assert.equal(c({ customer: 'Pena Home' }), 'mfyc/pena', 'customer not in any group list: the channel word picks the group');
 });
+
+test('orders: a new SUB… (LTL) order without a ship date gets one 72 hours after the import; a given date or an update is left alone', () => {
+    const { ctx } = intakeGs();
+    const call = (fn, args, key = 'cs-1') => JSON.parse(JSON.stringify(ctx.api({ fn, key, args })));
+    const la = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+    const want = la(Date.now() + 72 * 3600000);
+    assert.equal(call('upsertOrders', [[
+        { orderNumber: 'sub2612090001', customer: 'Acme' },
+        { orderNumber: 'SUB2612090002', customer: 'Acme', shipDate: '2026-12-20' },
+        { orderNumber: 'DN2612090003', customer: 'Acme' }
+    ]]).inserted, 3);
+    // The WMS push / pull add orders the same way
+    assert.equal(call('upsertOrders', [[{ orderNumber: 'SUB2612090004', customer: 'Acme' }], { mode: 'insertOnly' }], 'wms-key-1').inserted, 1);
+    const ship = no => call('listOrders', []).orders.find(o => o.orderNumber === no).shipDate;
+    assert.equal(ship('SUB2612090001'), want);
+    assert.equal(ship('SUB2612090004'), want);
+    assert.equal(ship('SUB2612090002'), '2026-12-20', 'a ship date from the import is kept');
+    assert.equal(ship('DN2612090003'), '', 'only SUB… orders');
+    // Clearing it later is allowed; an update doesn't put it back
+    assert.equal(call('setShipDates', [['SUB2612090001'], '', { by: 'Tester' }]).ok, true);
+    call('upsertOrders', [[{ orderNumber: 'SUB2612090001', cartons: 5 }]]);
+    assert.equal(ship('SUB2612090001'), '');
+});
