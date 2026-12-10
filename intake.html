@@ -486,7 +486,8 @@
                     <select id="days-filter" aria-label="Released">
                         <option value="1">Released today</option>
                         <option value="7">Last 7 days</option>
-                        <option value="30" selected>Last 30 days</option>
+                        <option value="21" selected>Last 3 weeks</option>
+                        <option value="30">Last 30 days</option>
                         <option value="90">Last 90 days</option>
                         <option value="0">All time</option>
                     </select>
@@ -963,7 +964,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.66';
+    const APP_VERSION = '1.67';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1348,11 +1349,23 @@
     /** Open (not shipped, not cancelled) and no Ship / Appt Date entered. */
     const missingShipDate = o => !String(o.shipDate || '').trim() && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
 
+    /**
+     * The "Released" choice (Last 3 weeks …) goes by the release date: older orders are hidden, even if they were
+     * imported or changed lately — except orders on the floor or at a dock, which always show.
+     */
+    function inReleaseWindow(list) {
+        const days = Number($('days-filter').value);
+        if (!days) return list;
+        const from = Date.now() - days * 86400000;
+        return list.filter(o => Date.parse(o.releasedAt) >= from || ['partial', 'staged', 'dock'].includes(floorState(o).key));
+    }
+
     /** Orders that match the search box (the status filter is not applied, so every tile keeps its count). */
     function searchedOrders() {
         const q = $('search').value.trim().toLowerCase();
-        if (!q) return orders;
-        return orders.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, stageLanesOf(o).lanes.join(' ')]
+        const list = inReleaseWindow(orders);
+        if (!q) return list;
+        return list.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, stageLanesOf(o).lanes.join(' ')]
             .some(v => String(v || '').toLowerCase().includes(q)));
     }
 
