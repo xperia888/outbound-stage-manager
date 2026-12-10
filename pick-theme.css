@@ -30,6 +30,7 @@
   --g-etek: #38bdf8; --g-mfyc: #a78bfa; --g-ss: #2dd4bf; --band: rgba(56, 189, 248, .07);
   --bar: #020617; --bar-2: #111a2b; --bar-line: #243049; --shadow: none; --block-ink: #020617; color-scheme: dark; }
 
+html, body { margin: 0; background: var(--bg); }
 body { font-family: var(--f-body); }
 a { color: var(--info); }
 
