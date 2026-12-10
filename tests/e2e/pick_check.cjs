@@ -299,6 +299,17 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.fill('#palIn', '3'); await planner.press('#palIn', 'Enter'); await sleep(1200);
     const st = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
     ok(st.s === 'packed' && st.pallets === 3 && st.driver === 'David L.' && st.assignedAt && st.pickedAt && st.packedAt, 'Sheet has driver, pallets and every step: ' + JSON.stringify(st).slice(0, 160));
+    // a released order that was never arranged gets its picklist on the first scan
+    await planner.click('nav.tabs button[data-view="intake"]'); await sleep(200);
+    const unplanned = await planner.evaluate(() => { const b = document.querySelector('#v-intake tr.new b.mono'); return b && b.textContent.trim(); });
+    await planner.click('nav.tabs button[data-view="scan"]');
+    if (unplanned) {
+      await planner.click('[data-smode="assign"]'); await planner.fill("#scanIn", unplanned.toLowerCase()); await planner.press('#scanIn', 'Enter'); await sleep(800);
+      ok(/added/.test(await planner.textContent('#v-scan .msg')) && (await planner.textContent('.scan-card')).includes(unplanned), "unplanned order is added to the plan when scanned: " + unplanned);
+      const saved = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).plan || {};
+      ok((saved.arranged || []).includes(unplanned), 'scanned order is saved in the Sheet plan');
+      await planner.click('#scanClear');
+    } else ok(false, 'no unplanned order left to test the scan-to-add');
     await planner.click('nav.tabs button[data-view="dash"]');
     ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');
     await planner.screenshot({ path: path.join(OUT, 'planner-picklists.png') });
