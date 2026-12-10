@@ -44,6 +44,8 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       const page = await ctx.newPage(); page.errs = []; page.on('pageerror', e => page.errs.push(String(e))); page.on('dialog', d => d.accept());
       return page;
     };
+    // the timeline checks below need auto-scheduling (off by default since v1.13; the Scan Station section turns it off again)
+    ok((await post({ fn: 'savePickSettings', key: 'ont-e2e', args: [{ settings: { autoSchedule: true } }, 'Test'] })).ok, 'seed rules: auto-scheduling on');
     const planner = await mk('Lead A');
     await planner.goto('http://pick.test/pick-planner.html');
     await planner.waitForFunction(() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent), null, { timeout: 10000 });
@@ -177,6 +179,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     // sign-in box when no code
     const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
     await fresh.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));
+    await fresh.addInitScript(() => { if (!localStorage.getItem('opp.settings')) localStorage.setItem('opp.settings', JSON.stringify({ autoSchedule: true })); });
     const fp = await fresh.newPage(); const ferr = []; fp.on('pageerror', e => ferr.push(String(e)));
     await fp.goto('http://pick.test/pick-planner.html'); await sleep(500);
     ok(await fp.isVisible('#pc-signin'), 'not signed in: planner offers sign-in');
@@ -279,6 +282,26 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       ok(sw <= 0, `Released orders fits ${w}px without sideways scrolling (${sw})`);
     }
     await fp.setViewportSize({ width: 1440, height: 900 });
+    // Scan Station (auto-scheduling off): lead assigns a driver, driver confirms picking, packer enters pallets; all saved to the Sheet
+    await planner.click('nav.tabs button[data-view="rules"]'); await planner.uncheck('#s-autoSchedule'); await sleep(300);
+    ok(/Picklists/.test(await planner.textContent('nav.tabs [data-view="dash"]')), 'auto-scheduling off: Plan tab becomes Picklists');
+    await planner.click('nav.tabs button[data-view="scan"]');
+    ok(await planner.evaluate(() => document.activeElement.id === 'scanIn'), 'Scan Station focuses the scan box');
+    await planner.fill('#scanIn', 'nope-1'); await planner.press('#scanIn', 'Enter');
+    ok(/No picklist/.test(await planner.textContent('#v-scan .msg')), 'unknown picklist is reported');
+    await planner.fill('#scanIn', 'dn-c1'); await planner.press('#scanIn', 'Enter');
+    ok(/DN-C1/.test(await planner.textContent('.scan-card')) && /Cartons/i.test(await planner.textContent('.scan-card')), 'scan shows picklist #, order # and cartons');
+    await planner.evaluate(() => [...document.querySelectorAll('.drivers button')].find(b => /^David L\./.test(b.textContent)).click()); await sleep(800);
+    await planner.click('[data-smode="finish"]'); await planner.fill('#scanIn', 'DN-C1'); await planner.press('#scanIn', 'Enter');
+    await planner.click('#confirmPickBtn'); await sleep(800);
+    await planner.click('[data-smode="pack"]'); await planner.fill('#scanIn', 'DN-C1'); await planner.press('#scanIn', 'Enter');
+    ok(await planner.evaluate(() => document.activeElement.id === 'palIn'), 'packing scan jumps to the pallet box');
+    await planner.fill('#palIn', '3'); await planner.press('#palIn', 'Enter'); await sleep(1200);
+    const st = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
+    ok(st.s === 'packed' && st.pallets === 3 && st.driver === 'David L.' && st.assignedAt && st.pickedAt && st.packedAt, 'Sheet has driver, pallets and every step: ' + JSON.stringify(st).slice(0, 160));
+    await planner.click('nav.tabs button[data-view="dash"]');
+    ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');
+    await planner.screenshot({ path: path.join(OUT, 'planner-picklists.png') });
     for (const pg of [planner, board, p3, fp]) ok(!(pg.errs || ferr).length, 'no page errors ' + (pg.errs || ferr).join(';'));
     await planner.click('nav.tabs button[data-view="dash"]'); await planner.screenshot({ path: path.join(OUT, 'planner-plan.png') });
     await browser.close();

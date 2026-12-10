@@ -197,7 +197,7 @@ function runRequest_(req, role) {
     case 'loadPickPlan': return loadPickPlan_();
     case 'savePickPlan': return savePickPlan_(args[0], args[1]);
     case 'savePickSettings': return savePickSettings_(args[0], args[1]);
-    case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3]);
+    case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3], args[4]);
     case 'clearPickStatus': return clearPickStatus_(args[0]);
     default: return { ok: false, error: 'Unknown request: ' + req.fn };
   }
@@ -2191,7 +2191,12 @@ function savePickSettings_(settings, by) {
  * One pick list's status: waiting | picking | picked | packed (packed carries the pallet qty).
  * Returns the whole status map so the page is up to date after every tap.
  */
-function setPickStatus_(listId, status, by, pallets) {
+/**
+ * Pick list status: waiting → picking (assigned to a driver) → picked (driver scanned it finished) → packed (packer entered pallets).
+ * driver: who picks it (set when the list is assigned). Each step keeps when and by whom it happened
+ * (assignedAt/By, pickedAt/By, packedAt/By), so earlier steps are not lost when the next one is scanned.
+ */
+function setPickStatus_(listId, status, by, pallets, driver) {
   const id = pickText_(listId).trim();
   const st = String(status || '').toLowerCase();
   if (!id) return { ok: false, error: 'Pick list is missing' };
@@ -2209,7 +2214,16 @@ function setPickStatus_(listId, status, by, pallets) {
     const doc = readPickDoc_(rows, 'status');
     const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
     if (st === 'waiting') delete map[id];
-    else map[id] = { s: st, by: pickText_(by), at: new Date().toISOString(), pallets: qty };
+    else {
+      const prev = map[id] && typeof map[id] === 'object' ? map[id] : {};
+      const now = new Date().toISOString(), who = pickText_(by);
+      const e = Object.assign({}, prev, { s: st, by: who, at: now, pallets: qty });
+      const d = pickText_(driver).trim();
+      if (d) e.driver = d.slice(0, 80);
+      const step = { picking: 'assigned', picked: 'picked', packed: 'packed' }[st];
+      e[step + 'At'] = now; e[step + 'By'] = who;
+      map[id] = e;
+    }
     writePickDoc_(sheet, rows, 'status', map);
     SpreadsheetApp.flush();
     return { ok: true, status: map };

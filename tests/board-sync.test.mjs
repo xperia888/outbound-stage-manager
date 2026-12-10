@@ -1722,6 +1722,18 @@ test('Pick plan: a big plan is split into chunks and a smaller one removes the e
     assert.equal(call('savePickPlan', [{ day: '2026-12-04', lists: Array.from({ length: 3001 }, (_, i) => pickList('X' + i)) }, 'Lee']).ok, false, 'too many lists');
 });
 
+test('Pick status: scan station keeps the driver and when each step happened', () => {
+    const { call } = pickGs();
+    const a = call('setPickStatus', ['DN7', 'picking', 'Lead Lee', null, 'Jose M.']).status.DN7;
+    assert.deepEqual([a.s, a.driver, a.assignedBy], ['picking', 'Jose M.', 'Lead Lee']);
+    assert.ok(a.assignedAt);
+    const b = call('setPickStatus', ['DN7', 'picked', 'Jose M.']).status.DN7;
+    assert.deepEqual([b.s, b.driver, b.pickedBy, b.assignedAt], ['picked', 'Jose M.', 'Jose M.', a.assignedAt], 'driver and assign time kept');
+    const c = call('setPickStatus', ['DN7', 'packed', 'Packer Kim', 3]).status.DN7;
+    assert.deepEqual([c.s, c.pallets, c.driver, c.packedBy, c.pickedAt], ['packed', 3, 'Jose M.', 'Packer Kim', b.pickedAt]);
+    assert.equal(call('setPickStatus', ['DN7', 'picking', 'Lead Lee', null, 'Ana P.']).status.DN7.driver, 'Ana P.', 'reassign');
+});
+
 test('Pick status: picking / picked / packed, waiting removes, clear keeps packed', () => {
     const { call } = pickGs();
     assert.match(call('setPickStatus', ['', 'picking', 'Ana']).error, /missing/);
@@ -1821,8 +1833,9 @@ test('pick-cloud: Order Intake order → planner row; cancelled and staged order
     assert.equal(PC.isOpen({ orderNumber: 'A', palletsOnFloor: 2 }), false);
     assert.equal(PC.isOpen({ orderNumber: 'A', palletsShipped: 1 }), false);
     assert.equal(PC.isOpen({ orderNumber: '' }), false);
-    assert.deepEqual(JSON.parse(JSON.stringify(PC.splitStatus({ a: { s: 'picking' }, b: { s: 'packed', pallets: 3 }, c: { s: 'picked' } }))),
-        { status: { a: 'picking', c: 'picked' }, packed: { b: 3 } });
+    const sp = JSON.parse(JSON.stringify(PC.splitStatus({ a: { s: 'picking', driver: 'Jose M.', assignedAt: 'T1' }, b: { s: 'packed', pallets: 3 }, c: { s: 'picked' } })));
+    assert.deepEqual({ status: sp.status, packed: sp.packed }, { status: { a: 'picking', c: 'picked' }, packed: { b: 3 } });
+    assert.deepEqual([sp.info.a.driver, sp.info.a.assignedAt, Object.keys(sp.info).sort().join()], ['Jose M.', 'T1', 'a,b,c'], 'scan station info');
     assert.equal(PC.planToFeed(null), null);
     assert.equal(PC.planToFeed({ day: '2026-12-04', lists: [], savedBy: 'Lee' }, '').source, 'Live, planned by Lee');
 });
