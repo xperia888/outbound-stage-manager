@@ -321,7 +321,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
       </div>
       <div style="margin-top:14px" class="field">
         <label for="pasteIn">Or paste the rows here (copying from the Orders tab in Google Sheets works too)</label>
-        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,Order ready date,Ship / appt date,Destination,Notes,Status"></textarea>
+        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,Order ready date,Schedule pickup date,Destination,Notes,Status"></textarea>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn primary" id="importBtn" type="button">Load into Order Intake</button>
@@ -339,7 +339,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
           <tr><td>Order #</td><td>Ticket number. Required.</td></tr>
           <tr><td>Release date, Release time</td><td>The order can't be picked before it's released. Window labels like <span class="mono">10:00am-12:00pm</span> or a plain time both work.</td></tr>
           <tr><td>Cartons</td><td>Carton qty on the ticket, and picking time. The Pallets column is ignored: pallet qty is entered on the ticket when packing is finished.</td></tr>
-          <tr><td>Ship / appt date</td><td>Deadline. Shipping on the plan day means ready before the carrier pickup.</td></tr>
+          <tr><td>Schedule pickup date</td><td>Deadline. Shipping on the plan day means ready before the carrier pickup.</td></tr>
           <tr><td>Carrier, Order type, VRID</td><td>Small parcel must be ready for that carrier's next pickup (set per carrier in Rules); freight, Amazon and truckload shipping today must be ready by shift end. Orders with no carrier are left out.</td></tr>
           <tr><td>Picker</td><td>If customer service already assigned a picker, the order stays with them (can be turned off in Rules).</td></tr>
           <tr><td>Status, Floor status</td><td>Cancelled orders and orders already staged, at the dock or shipped are left out.</td></tr>
@@ -903,7 +903,7 @@ function renderIntake() {
         <button class="btn small" type="button" id="bulkClear">Clear selection</button></div>` : ''}
       <div class="filters" style="margin-bottom:10px">${[['all', 'All'], ['new', 'Not planned'], ['nocarrier', 'No carrier'], ['today', 'Ships today'], ['past', 'Past ship date'], ['etek', 'Etek'], ['mfyc', 'MFYC'], ['ss', 'SS'], ['ltl', 'LTL'], ['parcel', 'Small parcel']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${intakeFilter === k}">${l}</button>`).join('')}${intakeFilter === 'cspicker' ? '<button type="button" data-filter="cspicker" aria-pressed="true">CS-assigned picker</button>' : ''}</div>
       <div class="tbl-wrap" style="max-height:600px;overflow-y:auto"><table class="rel-tbl">
-        <thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown orders" ${allShownSel ? 'checked' : ''}></th><th>Released</th><th>Order # / Type</th><th>Reference</th><th>Customer</th><th>Picker group</th><th>Carrier</th><th class="r">Cartons</th><th>Picker</th><th>Ship / appt</th><th>Plan</th></tr></thead>
+        <thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown orders" ${allShownSel ? 'checked' : ''}></th><th>Released</th><th>Order # / Type</th><th>Reference</th><th>Customer</th><th>Picker group</th><th>Carrier</th><th class="r">Cartons</th><th>Picker</th><th>Pickup date</th><th>Plan</th></tr></thead>
         <tbody>${shown.map(o => `<tr class="${o.status2}">
           <td><input type="checkbox" data-selorder="${esc(o.orderNumber)}" aria-label="Select ${esc(o.orderNumber)}" ${selectedOrders.has(o.orderNumber) ? 'checked' : ''}></td>
           <td class="mono">${o.releaseDate === planDay ? '' : shortDay(o.releaseDate) + ' '}${esc(windowOf(o.relMin)?.label || o.releaseTime || '—')}</td>
@@ -1396,7 +1396,7 @@ function renderRules() {
       <div><h3 style="color:var(--g-mfyc)">MFYC (Drop)</h3><ol><li>Previous-day lists</li><li>Pena</li><li>SS scan</li><li>All others</li></ol></div>
       <div><h3 style="color:var(--g-ss)">SS (SUB)</h3><ol><li>Previous-day lists</li><li>VC / B2C / THD</li><li>AVC</li><li>Repack</li><li>All others</li><li>Vira</li></ol></div>
     </div>
-    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date is read from Order ready date (Ship / appt date if blank).</p>
+    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date is read from Order ready date (Schedule pickup date if blank).</p>
   </div>
   <div class="panel"><div class="panel-h"><h2>Pickers on shift</h2><span class="hint">Tick more than one group for a driver who works across groups: they get the most urgent list in any of them. Speed 1.0 is standard; experienced pickers 1.1–1.3, new hires 0.8–0.9. Names should match the Picker field in Order Intake.</span><div class="right"><button class="btn small" type="button" id="addPicker">Add picker</button></div></div>
     <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Name</th><th>Groups</th><th>LTL sub-team</th><th>Speed</th><th>Note</th><th></th></tr></thead>
@@ -1440,7 +1440,7 @@ const FIELDS = {
   refType: ['referencetype', 'reftype'], reference: ['reference', 'ref', 'po', 'ponumber', 'arn', 'arnnumber'],
   orderType: ['ordertype', 'type', 'shipmenttype', 'service', 'mode'],
   carrier: ['carrier', 'carriername', 'shipvia'], scac: ['scac'], proBol: ['probol', 'pro', 'bol', 'pronumber', 'bolnumber'], vrid: ['vrid', 'loadid'],
-  readyDate: ['orderreadydate', 'readydate', 'orderready'], shipDate: ['shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
+  readyDate: ['orderreadydate', 'readydate', 'orderready'], shipDate: ['schedulepickupdate', 'shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
   destination: ['destination', 'dest', 'shiptocity', 'city'], notes: ['notes', 'note', 'comments', 'remarks'],
   status: ['status', 'statusreleasedcancelled', 'orderstatus'], floorStatus: ['floorstatus'],
 };
@@ -1480,7 +1480,7 @@ function importText(text, fileName) {
   return { n: out.length, skipped, day };
 }
 function toCSV() {
-  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'Order ready date'], ['shipDate', 'Ship / appt date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
+  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'Order ready date'], ['shipDate', 'Schedule pickup date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
   const q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return [cols.map(c => c[1]).join(',')].concat(data.orders.map(o => cols.map(([k]) => q(o[k])).join(','))).join('\n');
 }

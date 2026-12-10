@@ -480,7 +480,7 @@
                         <option value="shipped">Shipped</option>
                         <option value="cancelled">Cancelled</option>
                         <option value="nocarrier">Missing carrier</option>
-                        <option value="noship">Missing ship date</option>
+                        <option value="noship">Missing pickup date</option>
                         <option value="all">All</option>
                     </select>
                     <select id="days-filter" aria-label="Released">
@@ -507,7 +507,7 @@
                 <button type="button" class="btn" id="bulk-clear">Clear</button>
                 <span class="spacer"></span>
                 <span class="sub2">Delete never removes orders with pallets on the floor or shipped; deleted rows are kept in the “Deleted” tab.</span>
-                <button type="button" class="btn" id="bulk-shipdate" disabled>Set ship / appt date…</button>
+                <button type="button" class="btn" id="bulk-shipdate" disabled>Set schedule pickup date…</button>
                 <button type="button" class="btn danger" id="bulk-delete" disabled>Delete selected…</button>
             </div>
             <div class="table-wrap">
@@ -611,8 +611,13 @@
                         <input type="date" id="f-readyDate">
                     </div>
                     <div class="field">
-                        <label for="f-shipDate">Ship / appointment date</label>
+                        <label for="f-shipDate">Schedule pickup date</label>
                         <input type="date" id="f-shipDate">
+                    </div>
+                    <div class="field">
+                        <label for="f-shippedDate">Shipped date</label>
+                        <input type="date" id="f-shippedDate">
+                        <div class="hint">Filled by the staging board when pallets ship</div>
                     </div>
                     <div class="field">
                         <label for="f-vrid">VRID</label>
@@ -1006,7 +1011,8 @@
         { key: 'scac', label: 'SCAC', type: 'text', synonyms: ['scac', 'scaccode', 'carriercode'] },
         { key: 'proBol', label: 'PRO / BOL', type: 'text', synonyms: ['pro', 'pronumber', 'bol', 'bolnumber', 'billoflading', 'probol', 'tracking', 'trackingnumber'] },
         { key: 'vrid', label: 'VRID', type: 'text', synonyms: ['vrid', 'vrids', 'vehiclerunid', 'vehiclerun', 'amazonvrid', 'loadid', 'amazonloadid'] },
-        { key: 'shipDate', label: 'Ship / appt date', type: 'date', synonyms: ['shipdate', 'appointment', 'appt', 'apptdate', 'appointmentdate', 'pickupdate', 'scheduledship', 'mustship', 'shipby'] },
+        { key: 'shipDate', label: 'Schedule pickup date', type: 'date', synonyms: ['schedulepickupdate', 'scheduledpickupdate', 'scheduledpickedupdate', 'schedulepickup', 'scheduledpickup', 'shipdate', 'shipapptdate', 'appointment', 'appt', 'apptdate', 'appointmentdate', 'pickupdate', 'scheduledship', 'mustship', 'shipby'] },
+        { key: 'shippedDate', label: 'Shipped date', type: 'date', synonyms: ['shippeddate', 'shipped', 'dateshipped', 'shippedon', 'actualshipdate', 'actualshipdates'] },
         { key: 'destination', label: 'Destination', type: 'text', synonyms: ['destination', 'dest', 'shiptocity', 'city', 'shiptoaddress', 'address', 'deliverto'] },
         { key: 'notes', label: 'Notes', type: 'text', synonyms: ['notes', 'note', 'comments', 'comment', 'remarks', 'instructions', 'specialinstructions'] },
         { key: 'status', label: 'Status (Released / Cancelled)', type: 'status', synonyms: ['status', 'orderstatus'] }
@@ -1243,6 +1249,8 @@
         if (shipped > 0 && staged === 0) return { key: 'shipped', label: 'Shipped' };
         // Shipped in the WMS ("Check WMS shipped") and nothing of it on the board: shipped
         if (o.wmsShippedAt && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped (WMS)' };
+        // Shipped date entered in the portal (orders that never went over the board)
+        if (o.shippedDate && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped' };
         if (atDock > 0) return { key: 'dock', label: `At ${String((p.docks || [])[0] || 'dock').replace(/^DOCK-?0*/i, 'D')}` };
         if (staged > 0 && (!expected || staged + shipped >= expected)) return { key: 'staged', label: shipped ? 'Part shipped' : 'Staged' };
         if (staged > 0) return { key: 'partial', label: 'Partly staged' };
@@ -1391,7 +1399,7 @@
         $('tiles').innerHTML = tile('today', counts.today, 'Released today') + tile('waiting', counts.waiting, 'Waiting for floor')
             + tile('floor', counts.floor, 'Staged on floor') + tile('dock', counts.dock, 'At dock') + tile('shipped', counts.shipped, 'Shipped')
             + tile('nocarrier', counts.nocarrier, 'Missing carrier', counts.nocarrier ? ' has' : '')
-            + tile('noship', counts.noship, 'Missing ship date', counts.noship ? ' has' : '');
+            + tile('noship', counts.noship, 'Missing pickup date', counts.noship ? ' has' : '');
         const q = $('search').value.trim();
         $('tiles-note').classList.toggle('hidden', !q);
         $('tiles-note').innerHTML = q ? `Totals for search <b>${esc(q)}</b> · ${list.length} of ${orders.length} order(s)` : '';
@@ -1454,7 +1462,7 @@
                     <td>${laneCell}</td>
                     <td class="w-mid">${pickerCell(o.picker)}</td>
                     <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${o.vrid ? `<div class="sub2 mono">VRID ${esc(o.vrid)}</div>` : ''}</td>
-                    <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Ship</span> ${esc(shortDay(o.shipDate))}</span>` : $('status-filter').value === 'noship' ? '<span class="no-ship">No ship date</span>' : ''}</td>
+                    <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Pickup</span> ${esc(shortDay(o.shipDate))}</span>` : $('status-filter').value === 'noship' ? '<span class="no-ship">No pickup date</span>' : ''}${o.shippedDate ? `<span class="two"><span class="sub2">Shipped</span> ${esc(shortDay(o.shippedDate))}</span>` : ''}</td>
                     <td class="w-mid sub2 src-cell">${esc(o.source || '—')}</td>
                 </tr>`;
             }).join('');
@@ -1563,8 +1571,8 @@
         const list = [...selectedOrders];
         if (!list.length) return;
         const pad = n => String(n).padStart(2, '0'), t = new Date();
-        const v = await promptBox(`Ship / appt date for ${list.length} order${list.length === 1 ? '' : 's'}`,
-            'Only the Ship / Appt Date of the selected orders changes. Leave it empty and press OK to clear it.',
+        const v = await promptBox(`Schedule pickup date for ${list.length} order${list.length === 1 ? '' : 's'}`,
+            'Only the Schedule Pickup Date of the selected orders changes. Leave it empty and press OK to clear it.',
             `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`, { type: 'date', cancel: null });
         if (v == null) return;
         $('bulk-shipdate').disabled = true;
@@ -1572,7 +1580,7 @@
         $('bulk-shipdate').disabled = false;
         if (!r.ok) { toast(r.error || 'Could not update', true); return; }
         await loadOrders();
-        toast(`${r.updated} order(s) ${v ? 'set to ship ' + shortDay(v) : 'cleared'}${r.notFound && r.notFound.length ? ` · ${r.notFound.length} not found` : ''}`);
+        toast(`${r.updated} order(s) ${v ? 'set to pick up ' + shortDay(v) : 'cleared'}${r.notFound && r.notFound.length ? ` · ${r.notFound.length} not found` : ''}`);
     });
 
     $('bulk-delete').addEventListener('click', async () => {
@@ -1645,7 +1653,7 @@
     }
 
     $('export-btn').addEventListener('click', () => {
-        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'destination', 'notes', 'status', 'source', 'enteredBy'];
+        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes', 'status', 'source', 'enteredBy'];
         const labels = cols.map(k => (FIELDS.find(f => f.key === k) || { label: k === 'source' ? 'Source' : 'Entered by' }).label);
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const list = filteredOrders();
@@ -1673,7 +1681,7 @@
     // ===================================================================================
     let formReleaseTime = '';   // the release time ("HH:MM") of the order being edited
     const fmtClock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; };
-    const FORM_KEYS = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'orderType', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'destination', 'notes'];
+    const FORM_KEYS = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'orderType', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes'];
     let editing = null; // the order being edited, or null for a new one
 
     function openForm(order) {
@@ -1839,7 +1847,7 @@
         ['Order', ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'readyDate', 'orderType', 'status']],
         ['Quantities & picker', ['cartons', 'pallets', 'picker']],
         ['Reference', ['refType', 'reference']],
-        ['Carrier', ['carrier', 'scac', 'proBol', 'vrid', 'shipDate']],
+        ['Carrier', ['carrier', 'scac', 'proBol', 'vrid', 'shipDate', 'shippedDate']],
         ['Delivery & notes', ['destination', 'notes']]
     ];
     const fieldOf = key => FIELDS.find(f => f.key === key);
@@ -2822,11 +2830,11 @@
         const iso = ms => (ms ? new Date(ms).toLocaleString() : '');
         const hours = ms => (ms == null ? '' : (ms / HOUR).toFixed(1));
         const head = ['Order #', 'Customer', 'Created by', 'Last edited by', 'Order type', 'Reference type', 'Reference', 'Picker', 'Carrier', 'VRID', 'Released', 'First staged', 'At dock', 'Last shipped',
-            'Release to staged (h)', 'Staged to shipped (h)', 'Release to shipped (h)', 'Pallets expected', 'Pallets staged', 'Pallets on floor', 'Pallets shipped', 'Over/short', 'Stage lanes', 'Dock', 'Status', 'Order ready date', 'Ship / appt date', 'Release window'];
+            'Release to staged (h)', 'Staged to shipped (h)', 'Release to shipped (h)', 'Pallets expected', 'Pallets staged', 'Pallets on floor', 'Pallets shipped', 'Over/short', 'Stage lanes', 'Dock', 'Status', 'Order ready date', 'Schedule pickup date', 'Shipped date', 'Release window'];
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const lines = [head.map(cell).join(',')].concat(reportRows.map(v => [v.o.orderNumber, v.o.customer, v.creator, v.o.enteredBy, v.o.orderType, v.o.refType, v.o.reference, pickerShown(v.o.picker), v.o.carrier, v.o.vrid,
             iso(v.released), iso(v.firstStaged), iso(v.firstDock), iso(v.lastShip), hours(v.releaseToStage), hours(v.stageToShip), hours(v.total),
-            v.expected, v.staged, v.onFloor, v.shipped, v.variance, v.lanes.join(', '), v.docks.join(', '), v.status, v.o.readyDate, v.o.shipDate, v.o.releaseWindow].map(cell).join(',')));
+            v.expected, v.staged, v.onFloor, v.shipped, v.variance, v.lanes.join(', '), v.docks.join(', '), v.status, v.o.readyDate, v.o.shipDate, v.o.shippedDate || '', v.o.releaseWindow].map(cell).join(',')));
         const name = reportKind === 'eod' ? `eod-${$('rep-day').value}` : `order-lifecycle-${$('rep-from').value}-to-${$('rep-to').value}`;
         downloadText(`${name}-${WAREHOUSES[WH].name}.csv`, lines.join('\r\n'));
     });
