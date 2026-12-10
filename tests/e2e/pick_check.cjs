@@ -355,6 +355,26 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');
     await planner.screenshot({ path: path.join(OUT, 'planner-picklists.png') });
     ok(await planner.evaluate(() => { const r = document.querySelector('header.top').getBoundingClientRect(); return r.left === 0 && r.top === 0 && r.width === innerWidth - (innerWidth - document.documentElement.clientWidth); }), 'planner header runs edge to edge (no gap at the top or side)');
+    // picker names typed several ways: same name (case / dots / spaces) is merged by itself, look-alikes wait in Rules
+    {
+      const cur = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).settings || {};
+      const roster = (cur.pickers || []).concat([{ id: 'dup1', name: 'david l', speed: 1, group: 'etek', groups: ['etek'] }, { id: 'dup2', name: 'Jose Martinez', speed: 1, group: 'ss', groups: ['ss'] }]);
+      await post({ fn: 'savePickSettings', key: 'ont-e2e', args: [{ settings: cur.settings, pickers: roster }, 'Test'] });
+      await post({ fn: 'setPickStatus', key: 'ont-e2e', args: ['DN-C1', 'packed', 'Test', 3, 'DAVID  L'] });
+      await post({ fn: 'setOrderPicker', key: 'ont-e2e', args: [['DN-A2'], 'david l.', 'Test'] });
+      await planner.click('#liveBtn'); await sleep(2500);
+      const after = await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] });
+      const davids = after.settings.pickers.filter(p => /^david/i.test(p.name)).map(p => p.name);
+      const a2 = ((await post({ fn: 'listOrders', key: 'ont-e2e', args: [] })).orders.find(o => o.orderNumber === 'DN-A2') || {}).picker;
+      ok(davids.join() === 'David L.' && after.status['DN-C1'].driver === 'David L.' && a2 === 'David L.' && after.settings.nameFixes['david l'] === 'David L.', 'same name typed differently merged by itself (roster, driver, Order Intake picker): ' + davids.join('/') + ' / ' + after.status['DN-C1'].driver + ' / ' + a2);
+      await planner.click('nav.tabs button[data-view="rules"]'); await sleep(300);
+      const np = await planner.textContent('#namesPanel').catch(() => '');
+      ok(/Jose M\./.test(np) && /Jose Martinez/.test(np), 'look-alike names listed in Rules to decide');
+      await planner.click('#namesPanel [data-to="Jose M."]'); await sleep(1500);
+      const after2 = await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] });
+      ok(after2.settings.pickers.filter(p => /^jose/i.test(p.name)).map(p => p.name).join() === 'Jose M.', 'Keep Jose M. merges Jose Martinez into it');
+      await planner.screenshot({ path: path.join(OUT, 'picker-names.png') });
+    }
     // light / dark switch: saved on this device, shared by the planner and the board
     const themeWas = await planner.evaluate(() => document.documentElement.dataset.theme || '');
     await planner.click('#themeBtn'); await sleep(300);

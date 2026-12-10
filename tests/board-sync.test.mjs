@@ -1722,6 +1722,39 @@ test('Pick plan: a big plan is split into chunks and a smaller one removes the e
     assert.equal(call('savePickPlan', [{ day: '2026-12-04', version: '1.20', lists: Array.from({ length: 3001 }, (_, i) => pickList('X' + i)) }, 'Lee']).ok, false, 'too many lists');
 });
 
+test('Picker names: one person typed several ways is merged everywhere, and later imports are corrected', () => {
+    const { call } = pickGs();
+    const by = { enteredBy: 'CS Amy' };
+    assert.equal(call('upsertOrders', [[
+        { orderNumber: 'M1', customer: 'Acme', picker: 'David L.' },
+        { orderNumber: 'M2', customer: 'Acme', picker: 'david l' },
+        { orderNumber: 'M3', customer: 'Acme', picker: 'Ana P.' }], by]).inserted, 3);
+    call('savePickSettings', [{ settings: { autoSchedule: false }, pickers: [{ name: 'David L.', group: 'ss', groups: ['ss'] }, { name: 'DAVID  L', group: 'etek', groups: ['etek'], team: 'A' }, { name: 'Ana P.', group: 'mfyc' }] }, 'Lee']);
+    call('savePickPlan', [{ day: '2026-12-04', version: '1.22', lists: [pickList('M2', { picker: 'david l' }), pickList('M3', { picker: 'Ana P.' })], adjust: { M2: { picker: 'DAVID  L' } } }, 'Lee']);
+    call('setPickStatus', ['M2', 'picking', 'Lee', null, 'david l']);
+    const r = call('mergePickerNames', [['david l', 'DAVID  L'], 'David L.', 'Lee']);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual([r.orders, r.statuses, r.lists, r.roster], [1, 1, 2, 1]);
+    const orders = call('listOrders', []).orders;
+    assert.deepEqual(['M1', 'M2', 'M3'].map(n => orders.find(o => o.orderNumber === n).picker), ['David L.', 'David L.', 'Ana P.']);
+    const back = call('loadPickPlan', []);
+    assert.equal(back.status.M2.driver, 'David L.');
+    assert.equal(back.status.M2.s, 'picking', 'status kept');
+    assert.deepEqual(back.plan.lists.map(l => l.picker), ['David L.', 'Ana P.']);
+    assert.equal(back.plan.adjust.M2.picker, 'David L.');
+    const dl = back.settings.pickers.filter(p => /david/i.test(p.name));
+    assert.equal(dl.length, 1, 'one David left in the roster');
+    assert.deepEqual([dl[0].name, dl[0].groups.sort().join(','), dl[0].team], ['David L.', 'etek,ss', 'A'], 'groups joined');
+    // the planner saving its rules again keeps the merges
+    call('savePickSettings', [{ settings: { autoSchedule: false }, pickers: back.settings.pickers }, 'Lee']);
+    assert.equal(call('loadPickPlan', []).settings.nameFixes['david l'], 'David L.');
+    // imported later with another spelling (or accents): corrected to the kept name
+    call('upsertOrders', [[{ orderNumber: 'M4', customer: 'Acme', picker: ' dávid   L. ' }, { orderNumber: 'M5', customer: 'Acme', picker: 'ana p' }, { orderNumber: 'M6', customer: 'Acme', picker: 'Davide L' }], by]);
+    const later = call('listOrders', []).orders;
+    assert.deepEqual(['M4', 'M5', 'M6'].map(n => later.find(o => o.orderNumber === n).picker), ['David L.', 'Ana P.', 'Davide L'], 'only the same name is corrected, a different one is left');
+    assert.equal(call('mergePickerNames', [['x'], 'Y', 'Lee'], 'wms-key-1').ok, false, 'not for the WMS key');
+});
+
 test('Pick plan: an out-of-date planner page cannot overwrite the plan', () => {
     const { call } = pickGs();
     const old = call('savePickPlan', [{ day: '2026-12-04', lists: [pickList('OLD1')] }, 'Jack']);

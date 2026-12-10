@@ -62,11 +62,11 @@ const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -202,6 +202,7 @@ function runRequest_(req, role) {
     case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3], args[4]);
     case 'clearPickStatus': return clearPickStatus_(args[0]);
     case 'setOrderPicker': return setOrderPicker_(args[0], args[1], args[2]);
+    case 'mergePickerNames': return mergePickerNames_(args[0], args[1], args[2]);
     default: return { ok: false, error: 'Unknown request: ' + req.fn };
   }
 }
@@ -611,6 +612,34 @@ function savePickerNames_(list) {
 }
 
 /** The person's name for a PDA account; anything else is returned as it is. */
+/** Same person, typed differently: "David L.", "david l", " DAVID  L" and "Dávid L" all give "david l". */
+function pickNameKey_(v) {
+  return String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** Picker names the pick planner knows (its roster), plus merges done there: name key → the name to use. */
+function readPickerCanon_() {
+  const canon = {};
+  try {
+    if (!ACTIVE_WH_.pickSheet) return canon;
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.pickSheet);
+    if (!sheet) return canon;
+    const doc = readPickDoc_(readPickRows_(sheet), 'settings');
+    const v = doc && doc.value ? doc.value : {};
+    (Array.isArray(v.pickers) ? v.pickers : []).forEach(p => { const k = pickNameKey_(p && p.name); if (k && !canon[k]) canon[k] = String(p.name).replace(/\s+/g, ' ').trim(); });
+    const fixes = v.nameFixes && typeof v.nameFixes === 'object' ? v.nameFixes : {};
+    Object.keys(fixes).forEach(k => { if (fixes[k]) canon[k] = String(fixes[k]); });
+  } catch (e) { /* no planner yet */ }
+  return canon;
+}
+
+/** A picker typed with a different case, spacing, dots or accents becomes the name the planner uses. */
+function canonPickerName_(value, canon) {
+  const v = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  const k = pickNameKey_(v);
+  return (k && canon && canon[k]) || v;
+}
+
 function pickerDisplayName_(value, names) {
   const v = String(value == null ? '' : value).trim();
   const n = names && v ? names[v.toLowerCase()] : '';
@@ -636,6 +665,7 @@ function upsertOrders_(orders, options, role) {
   }
 
   const pickerNames = readPickerNames_();
+  const pickerCanon = readPickerCanon_();
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
   try {
@@ -668,7 +698,7 @@ function upsertOrders_(orders, options, role) {
           values[key] = cleanOrderValue_(ORDER_FIELDS_[col[key]], o[key]);
         });
         if (!values.enteredBy && batchUser) values.enteredBy = batchUser;
-        if (values.picker) values.picker = pickerDisplayName_(values.picker, pickerNames);   // PDA account → the person's name
+        if (values.picker) values.picker = canonPickerName_(pickerDisplayName_(values.picker, pickerNames), pickerCanon);   // PDA account → the person's name, spelled as in the planner
         if (o.status !== undefined && o.status !== '') {
           const st = ORDER_STATUSES_.find(x => x.toLowerCase() === String(o.status).trim().toLowerCase());
           if (!st) throw new Error('Status must be Released or Cancelled');
@@ -2347,6 +2377,84 @@ function loadPickPlan_() {
   }
 }
 
+/**
+ * Pick planner: several spellings of one picker / driver become one name everywhere:
+ * the Picker on orders in Order Intake, the driver on pick statuses, the picker on the saved plan and its
+ * hand adjustments, and the planner roster (groups joined). The merge is remembered (settings.nameFixes),
+ * so orders imported later with the old spelling get the kept name.
+ */
+function mergePickerNames_(fromNames, toName, by) {
+  by = String(by || '').trim();
+  if (!by) return { ok: false, error: 'Enter your name first' };
+  const to = String(toName == null ? '' : toName).replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!to) return { ok: false, error: 'Name to keep is missing' };
+  const from = (Array.isArray(fromNames) ? fromNames : []).map(n => String(n == null ? '' : n).replace(/\s+/g, ' ').trim()).filter(n => n && n !== to);
+  if (!from.length) return { ok: true, orders: 0, statuses: 0, lists: 0, roster: 0 };
+  if (from.length > 50) return { ok: false, error: 'At most 50 names at a time' };
+  // each name given, and any spelling of it (or of the kept name) that differs only in case, spaces, dots or accents
+  const keys = {}; from.concat([to]).forEach(n => { const k = pickNameKey_(n); if (k) keys[k] = true; });
+  const hit = v => { const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); return !!t && t !== to && !!keys[pickNameKey_(t)]; };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const out = { ok: true, orders: 0, statuses: 0, lists: 0, roster: 0 };
+    // Order Intake: the Picker column only
+    const col = {}; ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+    const osheet = getOrdersSheet_();
+    const rows = readOrderRows_(osheet);
+    if (rows.length) {
+      const pk = rows.map(r => [r[col.picker]]), upd = rows.map(r => [r[col.updatedAt]]), now = new Date();
+      rows.forEach((r, i) => { if (hit(pk[i][0])) { pk[i][0] = to; upd[i][0] = now; out.orders++; } });
+      if (out.orders) {
+        osheet.getRange(2, col.picker + 1, rows.length, 1).setNumberFormat('@').setValues(pk);
+        osheet.getRange(2, col.updatedAt + 1, rows.length, 1).setValues(upd);
+      }
+    }
+    // Pick Plan tab: statuses, plan, settings
+    const sheet = getPickSheet_();
+    let prow = readPickRows_(sheet);
+    const st = readPickDoc_(prow, 'status');
+    if (st && st.value && typeof st.value === 'object') {
+      Object.keys(st.value).forEach(id => { const e = st.value[id]; if (e && typeof e === 'object' && hit(e.driver)) { e.driver = to; out.statuses++; } });
+      if (out.statuses) { writePickDoc_(sheet, prow, 'status', st.value); prow = readPickRows_(sheet); }
+    }
+    const pl = readPickDoc_(prow, 'plan');
+    if (pl && pl.value) {
+      let n = 0;
+      (pl.value.lists || []).forEach(l => { if (hit(l.picker)) { l.picker = to; n++; } });
+      const adj = pl.value.adjust || {};
+      Object.keys(adj).forEach(k => { if (adj[k] && hit(adj[k].picker)) { adj[k].picker = to; n++; } });
+      out.lists = n;
+      if (n) { writePickDoc_(sheet, prow, 'plan', pl.value); prow = readPickRows_(sheet); }
+    }
+    const se = readPickDoc_(prow, 'settings');
+    const sv = se && se.value && typeof se.value === 'object' ? se.value : {};
+    const ps = Array.isArray(sv.pickers) ? sv.pickers : [];
+    let keep = ps.find(p => p && String(p.name || '').replace(/\s+/g, ' ').trim() === to);
+    const gone = ps.filter(p => p && hit(p.name));
+    if (gone.length) {
+      if (!keep) { keep = gone.shift(); keep.name = to; }
+      const gs = {};
+      [keep].concat(gone).forEach(p => { (Array.isArray(p.groups) ? p.groups : [p.group]).forEach(g => { if (g) gs[g] = true; }); });
+      if (Object.keys(gs).length) { keep.groups = Object.keys(gs); keep.group = keep.groups[0]; }
+      if (!keep.team) { const t = gone.find(p => p.team); if (t) keep.team = t.team; }
+      sv.pickers = ps.filter(p => gone.indexOf(p) === -1);
+      out.roster = gone.length;
+    }
+    sv.nameFixes = sv.nameFixes && typeof sv.nameFixes === 'object' ? sv.nameFixes : {};
+    from.forEach(n => { const k = pickNameKey_(n); if (k) sv.nameFixes[k] = to; });
+    sv.nameFixes[pickNameKey_(to)] = to;
+    writePickDoc_(sheet, prow, 'settings', sv);
+    SpreadsheetApp.flush();
+    console.log('mergePickerNames: ' + by + ' merged ' + JSON.stringify(from) + ' into "' + to + '": ' + JSON.stringify(out));
+    return out;
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** "1.9" < "1.20": compares version numbers part by part */
 function pickVersionCmp_(a, b) {
   const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
@@ -2407,7 +2515,11 @@ function savePickSettings_(settings, by) {
   if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
   try {
     const sheet = getPickSheet_();
-    const updatedAt = writePickDoc_(sheet, readPickRows_(sheet), 'settings', Object.assign({}, s, { savedBy: pickText_(by) }));
+    const rows = readPickRows_(sheet);
+    // name merges (mergePickerNames) are kept: the planner page doesn't send them
+    const prev = readPickDoc_(rows, 'settings');
+    const fixes = Object.assign({}, prev && prev.value && prev.value.nameFixes, s.nameFixes);
+    const updatedAt = writePickDoc_(sheet, rows, 'settings', Object.assign({}, s, { nameFixes: fixes, savedBy: pickText_(by) }));
     SpreadsheetApp.flush();
     return { ok: true, updatedAt: updatedAt };
   } catch (err) {
