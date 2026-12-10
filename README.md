@@ -24,7 +24,8 @@ Outbound pallet management app: ONUS-ONT Outbound Pallet Staging Manager (v2). A
 | `intake.html` | Order Intake portal for customer service: new orders, WMS import, API connector |
 | `tests/e2e/` | Browser click-through tests (`npm test`) and `dashboard_check.py` |
 | `pick-planner.html` | Pick Planner: turns released Order Intake orders into pick lists per picker group |
-| `pick-board.html` | Picker Group Board: each group's pick lists in whiteboard priority order, overview only (status comes from the Scan Station) |
+| `pick-board.html` | Picker Group Board: floor dashboard (needs attention, cutoff countdown, group progress, Small parcel / LTL driver leaderboards with cartons per hour) above each group's pick lists in whiteboard priority order; overview only (status comes from the Scan Station); full screen shows only the dashboard |
+| `pick-dash.js` | Dashboard numbers for the board (from the plan, Scan Station times and Rules); tested in `tests/pick-dash.test.mjs` |
 | `pick-rules.js`, `pick-cloud.js`, `pick-theme.css` | Shared by the two pick pages: priority rules, backend connection, theme |
 
 ## One board on every link

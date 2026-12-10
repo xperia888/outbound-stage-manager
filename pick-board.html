@@ -170,6 +170,83 @@ li.grp-h b { font-family: var(--f-mono); }
 .col.h .col-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
 .col.h .col-h .stats, .col.h .col-h .teams { margin-top: 0; }
 .col.h .col-h .prog { flex: 1 1 160px; margin-top: 0; }
+/* ---- dashboard (top section) ---- */
+.d-sec { margin-bottom: 14px; }
+.d-title { font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px 2px; }
+.exc { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: var(--surface); border: 1px solid var(--line); border-left: 5px solid var(--bad); border-radius: var(--r); padding: 8px 12px; }
+.exc.clear { border-left-color: var(--ok); }
+.exc .lbl { font-weight: 800; font-size: 13px; margin-right: 4px; }
+.exc .none { font-size: 13px; color: var(--ok); font-weight: 700; }
+.ex { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--sunk); }
+.ex b { font-size: 11px; letter-spacing: .04em; padding: 1px 6px; border-radius: 4px; }
+.ex .m { font-family: var(--f-mono); font-size: 12px; }
+.ex.bad b { background: var(--bad); color: #fff; } .ex.warn b { background: var(--accent); color: #1B1400; } .ex.info b { background: var(--muted); color: var(--surface); }
+.cd { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.cdc { background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--line-strong); border-radius: var(--r); padding: 10px 12px; }
+.cdc .t { font-family: var(--f-mono); font-size: 26px; font-weight: 700; line-height: 1.1; }
+.cdc .w { font-weight: 700; font-size: 13px; margin-top: 2px; }
+.cdc .s { font-size: 12px; color: var(--muted); }
+.cdc.bad { border-top-color: var(--bad); } .cdc.bad .t, .cdc.bad .s b { color: var(--bad); }
+.cdc.warn { border-top-color: var(--accent); } .cdc.warn .t, .cdc.warn .s b { color: var(--accent-ink); }
+.cdc.ok { border-top-color: var(--ok); } .cdc.ok .t, .cdc.ok .s b { color: var(--ok); }
+.cd .empty-cd { font-size: 13px; color: var(--muted); padding: 6px 2px; }
+.gp { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.gpc { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px 12px; }
+.gpc .r1 { display: flex; align-items: baseline; gap: 8px; }
+.gpc .r1 h4 { margin: 0; font-family: var(--f-display); font-size: 18px; font-weight: 800; color: var(--gc); }
+.pst { margin-left: auto; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; background: var(--sunk); color: var(--muted); }
+.pst.ok, .pst.done { background: var(--ok-soft); color: var(--ok); } .pst.behind { background: var(--warn-soft); color: var(--warn); } .pst.late { background: var(--bad-soft); color: var(--bad); }
+.gpc .nums { font-size: 13px; color: var(--text-2); margin: 4px 0 8px; } .gpc .nums b { font-size: 16px; color: var(--ink); }
+.pbar { position: relative; height: 14px; border-radius: 7px; background: var(--sunk); border: 1px solid var(--line); }
+.pbar i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 7px; background: var(--gc); }
+.pbar i.p { opacity: .35; }
+.pbar .pace { position: absolute; top: -5px; bottom: -5px; width: 0; border-left: 2px dashed var(--ink); }
+.gpc .foot { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+.lbs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+.pnl { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; display: flex; flex-direction: column; min-width: 0; }
+.pnl-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.pnl-h h3 { margin: 0; font-family: var(--f-display); font-size: 18px; font-weight: 800; }
+.pnl-h .sub { font-size: 12px; color: var(--muted); }
+.pnl-h .pst { white-space: nowrap; }
+.lb { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lb th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 700; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.lb td { padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.lb .rk { font-family: var(--f-display); font-weight: 800; color: var(--muted); width: 22px; }
+.lb tr.top .rk { color: var(--accent-ink); }
+.lb .nm { font-weight: 700; white-space: nowrap; }
+.lb .gd { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+.lb .now { font-family: var(--f-mono); font-size: 12px; white-space: nowrap; }
+.lb .now small { color: var(--muted); font-family: var(--f-body); }
+.lb .now.long small { color: var(--bad); font-weight: 700; }
+.lb .idle { color: var(--muted); font-style: italic; font-size: 12px; }
+.lb .nr { text-align: right; font-variant-numeric: tabular-nums; }
+.lb .rate { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.lb .rate i { display: block; height: 6px; border-radius: 3px; background: var(--info); }
+.lb .rate b { min-width: 26px; text-align: right; }
+.lb-empty { font-size: 13px; color: var(--muted); padding: 10px 2px; }
+.chartbox { margin-top: auto; padding-top: 12px; }
+.hc-t { font-size: 12px; font-weight: 700; color: var(--text-2); margin: 0 0 2px; display: flex; gap: 8px; }
+.hc-t span { font-weight: 400; color: var(--muted); }
+.hc { display: block; width: 100%; height: auto; }
+.hc text { font-size: 11px; fill: var(--muted); font-family: var(--f-body); }
+.hc .val { fill: var(--ink); font-weight: 700; }
+.lg { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 2px; flex-wrap: wrap; }
+.lg span { display: inline-flex; align-items: center; gap: 5px; }
+.lg i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
+.lg i.pl { border-top: 2px dashed var(--ink); height: 0; border-radius: 0; }
+.plh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 10px; padding-top: 14px; border-top: 2px solid var(--line-strong); }
+.plh h3 { margin: 0; font-family: var(--f-display); font-size: 20px; font-weight: 800; }
+.plh .sub { font-size: 12px; color: var(--muted); }
+.plh .sw { margin-left: auto; }
+.fsbar { display: none; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.fsbar h2 { margin: 0; font-family: var(--f-display); font-size: 24px; font-weight: 800; }
+.fsbar .clk { font-family: var(--f-mono); font-size: 22px; font-weight: 700; margin-left: auto; }
+.fsbar .hint { font-size: 12px; color: var(--muted); }
+body.fs header.top, body.fs .plh, body.fs #listsWrap { display: none; }
+body.fs .fsbar { display: flex; }
+body.fs main.wrap { padding-top: 16px; }
+body.hide-lists #listsWrap, body.hide-lists #gtabs { display: none; }
+@media (max-width: 900px) { .gp, .lbs { grid-template-columns: 1fr; } }
 @keyframes flash { from { background: color-mix(in srgb, var(--bad) 30%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
 </style>
@@ -190,6 +267,7 @@ li.grp-h b { font-family: var(--f-mono); }
         <button class="sw" id="tLayout" aria-pressed="false"><span class="dot"></span>Lanes side by side</button>
         <button class="sw" id="tGroup" aria-pressed="false" title="Needs item data per pick list"><span class="dot"></span>Group same item</button>
         <button class="sw" id="tDone" aria-pressed="false"><span class="dot"></span>Hide picked</button>
+        <button class="sw" id="tFull" type="button" title="Show only the top section, for a TV on the floor">⛶ Full screen</button>
       </div>
     </div>
     <div class="gtabs" role="tablist" id="gtabs"></div>
@@ -203,6 +281,16 @@ li.grp-h b { font-family: var(--f-mono); }
     <a class="sw back" href="pick-planner.html">Open the Pick Planner</a>
   </div>
   <div id="boardWrap">
+  <div id="dashTop">
+    <div class="fsbar"><h2 id="fsTitle">Picking floor</h2><span class="hint">Full screen · press Esc to exit · updates every 20 s</span><span class="clk" id="fsClock"></span></div>
+    <div class="d-sec"><div class="exc" id="exc"></div></div>
+    <div class="d-sec"><div class="d-title">Cutoff countdown</div><div class="cd" id="cd"></div></div>
+    <div class="d-sec"><div class="d-title">Picker group progress</div><div class="gp" id="gp"></div></div>
+    <div class="d-sec"><div class="d-title">Driver leaderboards · Small parcel and LTL ranked separately so cartons per hour compare fairly</div>
+      <div class="lbs"><section class="pnl" id="lb-sp"></section><section class="pnl" id="lb-ltl"></section></div></div>
+  </div>
+  <div class="plh"><h3>Pick lists by group</h3><span class="sub">summary cards and the three group cards</span><button class="sw" id="tLists" type="button" aria-pressed="false"><span class="dot"></span>Hide pick lists</button></div>
+  <div id="listsWrap">
   <div class="summary" id="summary"></div>
   <div class="legend"><span><span class="chip" style="background:var(--accent);color:#1B1400;font-weight:700">NEXT</span> the list each group or sub-team picks next</span><span id="lgGroup" hidden><span class="chip" style="border-left:3px solid var(--info)">bar</span> lists with the same item, picked back to back</span><span>Overview only: Picking / Picked / Packed come from the Scan Station in the Pick Planner.</span></div>
   <div class="qinfo" id="qInfo" aria-live="polite"></div>
@@ -211,10 +299,11 @@ li.grp-h b { font-family: var(--f-mono); }
     <h3>How this board and the Pick Planner share data</h3>
     <ul>
       <li><b>One set of pick lists.</b> The planner turns Order Intake orders into pick lists (the order number is the pick list number) and assigns pickers by group. This board shows those same lists, in the same priority order, from the same rules file.</li>
-      <li><b>Status goes both ways.</b> Picking / Picked set here shows on the planner's Picker Tickets; a ticket packed in the planner shows as Picked here. Signed in, both pages read and write the Pick Plan tab in the Google Sheet, so every device sees the same lists and statuses (the board refreshes every 20 seconds).</li>
+      <li><b>Status comes from the Scan Station.</b> Assign, Finish picking and Packing scans in the Pick Planner show here, and their times feed the leaderboards, the hourly charts and the exceptions. Signed in, both pages read the Pick Plan tab in the Google Sheet, so every device sees the same lists and statuses (the board refreshes every 20 seconds).</li>
       <li><b>Every group:</b> previous-day lists first, oldest first. <b>Etek:</b> every VCDF order cuts in ahead of everything, then LTL (FRD date, carrier, SKU count) split across sub-teams ① and ②, then Drop: TikTok, all others. <b>MFYC:</b> Pena, SS scan, all others. <b>SS:</b> VC / B2C / THD, AVC, Repack, all others, Vira last.</li>
       <li><b>Not in Order Intake yet:</b> SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with for now.</li>
     </ul>
+  </div>
   </div>
   </div>
 </main>
@@ -222,6 +311,7 @@ li.grp-h b { font-family: var(--f-mono); }
 
 <script src="pick-rules.js"></script>
 <script src="pick-cloud.js"></script>
+<script src="pick-dash.js"></script>
 <script>
 {
 const PR = window.PickRules;
@@ -235,16 +325,17 @@ const shortDay = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-').
 let toastT; const toast = t => { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 2400); };
 const COLORS = { etek: 'var(--g-etek)', mfyc: 'var(--g-mfyc)', ss: 'var(--g-ss)' };
 
-let feed = null, status = {}, packed = {};
-const ui = Object.assign({ hideDone: false, groupItems: false, horiz: false, tab: 'etek', kf: '' }, store.get(PR.UI_KEY, {}) || {});
+let feed = null, status = {}, packed = {}, info = {}, settings = {};
+const ui = Object.assign({ hideDone: false, groupItems: false, horiz: false, tab: 'etek', kf: '', hideLists: false }, store.get(PR.UI_KEY, {}) || {});
 const saveUi = () => store.set(PR.UI_KEY, ui);
 // Live: the plan and statuses come from the Google Sheet (Pick Plan tab) and are mirrored into this browser's storage
 const PC = window.PickCloud;
 $('#appVer').textContent = 'v' + PC.VERSION;
 PC.themeButton($('#themeBtn'));
 const POLL_MS = 20000;
+const INFO_KEY = 'opp.pickinfo', SETTINGS_KEY = 'opp.settings';   // shared with the Pick Planner (Scan Station times, Rules)
 let live = PC.signedIn(), liveErr = '', pulling = false;
-function mirror(map) { const sp = PC.splitStatus(map); store.set(PR.STATUS_KEY, sp.status); store.set(PR.PACKED_KEY, sp.packed); }
+function mirror(map) { const sp = PC.splitStatus(map); store.set(PR.STATUS_KEY, sp.status); store.set(PR.PACKED_KEY, sp.packed); store.set(INFO_KEY, sp.info || {}); }
 async function pull() {
   if (!live || pulling) return;
   pulling = true;
@@ -259,6 +350,7 @@ async function pull() {
   const f = PC.planToFeed(r.plan, r.planUpdatedAt);
   if (f) store.set(PR.FEED_KEY, f); else store.set(PR.FEED_KEY, null);
   mirror(r.status);
+  if (r.settings && r.settings.settings) store.set(SETTINGS_KEY, Object.assign({}, store.get(SETTINGS_KEY, {}) || {}, r.settings.settings));
   render();
 }
 function liveTag() {
@@ -267,7 +359,7 @@ function liveTag() {
   b.setAttribute('aria-pressed', live);
   b.title = live ? 'Plan and statuses come from the Google Sheet. Click to refresh now.' : 'Sign in to see the live plan on every device';
 }
-function load() { feed = store.get(PR.FEED_KEY, null); status = store.get(PR.STATUS_KEY, {}) || {}; packed = store.get(PR.PACKED_KEY, {}) || {}; }
+function load() { feed = store.get(PR.FEED_KEY, null); status = store.get(PR.STATUS_KEY, {}) || {}; packed = store.get(PR.PACKED_KEY, {}) || {}; info = store.get(INFO_KEY, {}) || {}; settings = store.get(SETTINGS_KEY, {}) || {}; }
 const st = o => packed[o.id] != null ? 'picked' : (status[o.id] || 'waiting');
 let query = '';
 
@@ -284,6 +376,65 @@ function chips(o, lane, g) {
   return c.join('');
 }
 
+// ---------- Dashboard: exceptions, cutoff countdown, group progress, Small parcel / LTL leaderboards ----------
+const PD = window.PickDash;
+const nf = n => Number(n || 0).toLocaleString('en-US');
+const clockLeft = m => { m = Math.max(0, Math.round(m)); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+const paceTxt = (st, behind) => ({ ok: 'on pace', done: 'all picked', early: 'shift not started', none: 'no lists', behind: `${behind}% behind pace`, late: `${behind}% behind pace` }[st] || '');
+function chartSvg(b) {
+  const W = 600, H = 170, L = 34, B = 22, T = 16, n = b.hours.length || 1, step = (W - L - 6) / n, bw = step * 0.56;
+  const top = Math.max(10, ...b.hours.map(h => Math.max(h.picked || 0, h.planned)));
+  const ymax = Math.ceil(top * 1.15 / 10) * 10;
+  const y = v => T + (H - T - B) * (1 - v / ymax);
+  let s = '';
+  [0, ymax / 2, ymax].forEach(v => { s += `<line x1="${L}" x2="${W - 6}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${nf(v)}</text>`; });
+  b.hours.forEach((h, i) => {
+    const cx = L + step * i + step / 2;
+    if (h.picked != null) {
+      const under = h.planned > 0 && h.picked < h.planned * 0.85;
+      if (h.picked > 0) s += `<rect x="${cx - bw / 2}" y="${y(h.picked)}" width="${bw}" height="${y(0) - y(h.picked)}" rx="3" fill="${under ? 'var(--accent)' : 'var(--info)'}" opacity="${h.now ? 0.55 : 1}"><title>${h.label}: ${h.picked} ctn picked, ${h.planned} planned</title></rect>`;
+      if (h.picked > 0) s += `<text class="val" x="${cx}" y="${y(h.picked) - 4}" text-anchor="middle">${h.picked}</text>`;
+    }
+    if (h.planned > 0) s += `<line x1="${cx - step * 0.4}" x2="${cx + step * 0.4}" y1="${y(h.planned)}" y2="${y(h.planned)}" stroke="var(--ink)" stroke-width="2" stroke-dasharray="4 3"/>`;
+    s += `<text x="${cx}" y="${H - 5}" text-anchor="middle"${h.now ? ' style="fill:var(--ink);font-weight:700"' : ''}>${h.label}${h.now ? ' now' : ''}</text>`;
+  });
+  return `<svg class="hc" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cartons picked per hour against plan">${s}</svg>`;
+}
+function boardHtml(b, title, sub, kindName) {
+  const max = Math.max(1, ...b.drivers.map(d => d.rate || 0));
+  const rows = b.drivers.map((d, i) => `<tr class="${i < 3 && d.rate ? 'top' : ''}" data-driver="${esc(d.name)}"><td class="rk">${i + 1}</td>
+    <td class="nm"><span class="gd" style="background:${COLORS[d.group] || 'var(--muted)'}"></span>${esc(d.name)}</td>
+    <td>${d.now ? `<span class="now ${d.now.min >= PD.LONG_MIN ? 'long' : ''}">${esc(d.now.pl)}${d.now.min != null ? ` <small>· ${d.now.min} min</small>` : ''}</span>` : '<span class="idle">waiting for a list</span>'}</td>
+    <td class="nr">${d.lists}</td><td class="nr">${nf(d.cartons)}</td>
+    <td class="nr">${d.rate != null ? `<span class="rate"><i style="width:${Math.round(d.rate / max * 60)}px"></i><b>${d.rate}</b></span>` : '<span class="idle">—</span>'}</td></tr>`).join('');
+  return `<div class="pnl-h"><h3>${title}</h3><span class="sub">${sub}</span><span class="pst ${b.state}">${nf(b.picked)} picked · ${nf(b.planned)} planned by now · ${paceTxt(b.state, b.behind)}</span></div>
+    ${b.drivers.length ? `<table class="lb"><thead><tr><th>#</th><th>Driver</th><th>Picking now</th><th class="nr">Lists</th><th class="nr">Cartons</th><th class="nr" title="Cartons per hour of picking time (assigned → finished scan)">Ctn / hr</th></tr></thead><tbody>${rows}</tbody></table>`
+      : '<div class="lb-empty">No driver scans yet today. Drivers show up here once the Scan Station assigns them a list.</div>'}
+    <div class="chartbox"><div class="hc-t">${kindName} cartons picked per hour <span>picked vs planned (${nf(b.total)} ctn spread over the shift)</span></div>${chartSvg(b)}
+    <div class="lg"><span><i style="background:var(--info)"></i>on pace</span><span><i style="background:var(--accent)"></i>under plan</span><span><i class="pl"></i>planned</span><span>paler = hour still running</span></div></div>`;
+}
+function renderDash() {
+  const d = PD.compute(feed, status, packed, info, settings, new Date());
+  $('#fsTitle').textContent = `Picking floor · ${shortDay(d.day)}`;
+  $('#fsClock').textContent = PD.fmt12(d.nowMin);
+  const ex = d.exceptions;
+  $('#exc').classList.toggle('clear', !ex.length);
+  $('#exc').innerHTML = '<span class="lbl">Needs attention</span>' + (ex.length ? ex.map(x => `<span class="ex ${x.level}" data-ex="${x.kind}"><b>${esc(x.label)}</b>${x.pl ? `<span class="m">${esc(x.pl)}</span>` : ''}${esc(x.text)}</span>`).join('')
+    : '<span class="none">Nothing right now: no Rush, no open VCDF, no list picking too long</span>');
+  $('#cd').innerHTML = d.cutoffs.length ? d.cutoffs.slice(0, 6).map(c => `<div class="cdc ${c.level}" data-cut="${c.kind}"><div class="t">${clockLeft(c.left)}</div><div class="w">${esc(c.title)}</div>
+    <div class="s">${c.kind === 'release' ? 'new orders come in' : c.lists ? `<b>${c.lists} list${c.lists === 1 ? '' : 's'}</b> · ${nf(c.cartons)} ctn not picked` : '<b>All picked</b>'}</div></div>`).join('')
+    : '<div class="empty-cd">No more pickups or cutoffs today.</div>';
+  const shiftEnd = PD.fmt12(d.shift.end);
+  $('#gp').innerHTML = d.progress.map(g => `<div class="gpc" style="--gc:${COLORS[g.id]}" data-gp="${g.id}"><div class="r1"><h4>${esc(g.name)} Picker Group</h4><span class="pst ${g.state}">${paceTxt(g.state, g.behind)}</span></div>
+    <div class="nums"><b>${g.done}</b> of ${g.lists} lists done · <b>${nf(g.ctnDone)}</b> of ${nf(g.cartons)} ctn picked · ${g.picking} picking</div>
+    <div class="pbar"><i class="p" style="width:${g.cartons ? Math.min(100, (g.ctnDone + g.ctnPicking) / g.cartons * 100) : 0}%"></i><i style="width:${g.pct * 100}%"></i><span class="pace" style="left:${g.pace * 100}%"></span></div>
+    <div class="foot"><span>${Math.round(g.pct * 100)}% of cartons picked</span><span>dashed = pace for ${shiftEnd}</span></div></div>`).join('');
+  $('#lb-sp').innerHTML = boardHtml(d.boards.sp, 'Small parcel leaderboard', 'drop / SUB lists today', 'Small parcel');
+  $('#lb-ltl').innerHTML = boardHtml(d.boards.ltl, 'LTL leaderboard', `Etek LTL ${PR.TEAM_MARK[1] || ''} / ${PR.TEAM_MARK[2] || ''} lists today`, 'LTL');
+  document.body.classList.toggle('hide-lists', !!ui.hideLists);
+  $('#tLists').setAttribute('aria-pressed', !!ui.hideLists);
+}
+
 function render() {
   load();
   liveTag();
@@ -298,6 +449,7 @@ function render() {
   $('#syncTag').textContent = liveErr ? 'Offline: ' + liveErr : `${live ? 'Planned' : 'Synced'} ${new Date(feed.updated).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
   $('#syncTag').classList.toggle('synced', !liveErr);
   $('#tDone').setAttribute('aria-pressed', ui.hideDone);
+  renderDash();
   $('#tGroup').setAttribute('aria-pressed', !!ui.groupItems);
   $('#tLayout').setAttribute('aria-pressed', !!ui.horiz);
   $('#lgGroup').hidden = !ui.groupItems;
@@ -383,13 +535,20 @@ $('#tLayout').onclick = () => { ui.horiz = !ui.horiz; saveUi(); render(); };
 $('#tGroup').onclick = () => { ui.groupItems = !ui.groupItems; saveUi(); render(); };
 $('#summary').onclick = e => { const b = e.target.closest('[data-kf]'); if (!b) return; ui.kf = ui.kf === b.dataset.kf ? '' : b.dataset.kf; saveUi(); render(); };
 $('#tDone').onclick = () => { ui.hideDone = !ui.hideDone; saveUi(); render(); };
+$('#tLists').onclick = () => { ui.hideLists = !ui.hideLists; saveUi(); render(); };
+// Full screen: only the top section (for a TV on the floor). Esc leaves it.
+const setFs = on => { document.body.classList.toggle('fs', on); $('#tFull').setAttribute('aria-pressed', on); };
+$('#tFull').onclick = () => { setFs(true); const r = document.documentElement.requestFullscreen; if (r) document.documentElement.requestFullscreen().catch(() => {}); };
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) setFs(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.classList.contains('fs') && !document.fullscreenElement) setFs(false); });
+setInterval(() => { if (document.visibilityState === 'visible') render(); }, 30000);   // countdowns and the clock
 $('#tLive').onclick = async () => {
   if (live) { await pull(); toast('Refreshed'); return; }
   if (await PC.askSignIn('', { offline: 'Not now' })) { live = true; pull(); }
 };
 setInterval(() => { if (live && document.visibilityState === 'visible') pull(); }, POLL_MS);
 document.addEventListener('visibilitychange', () => { if (live && document.visibilityState === 'visible') pull(); });
-window.addEventListener('storage', e => { if ([PR.FEED_KEY, PR.STATUS_KEY, PR.PACKED_KEY].includes(e.key)) render(); });
+window.addEventListener('storage', e => { if ([PR.FEED_KEY, PR.STATUS_KEY, PR.PACKED_KEY, INFO_KEY, SETTINGS_KEY].includes(e.key)) render(); });
 render();
 pull();
 }
