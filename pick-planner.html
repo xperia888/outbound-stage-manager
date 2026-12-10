@@ -568,8 +568,12 @@ async function loadLive(quiet) {
   if (p.settings) {
     if (p.settings.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, p.settings.settings); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
     if (Array.isArray(p.settings.pickers) && p.settings.pickers.length) pickers = p.settings.pickers;
-    store.set('opp.settings', settings); store.set('opp.pickers', pickers);
+    if (p.settings.nameFixes && typeof p.settings.nameFixes === 'object') nameFixes = p.settings.nameFixes;
+    store.set('opp.settings', settings); store.set('opp.pickers', pickers); store.set('opp.namefixes', nameFixes);
   }
+  // fix misspelled picker names in the Sheet too (seen before the page's own copy is corrected)
+  await autoMergeNames();
+  canonAll();
   saveData();
   if (packing) rerenderKeepScroll(); else { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
   // the board shows the plan saved in the Sheet: keep it in step with what this planner now sees
@@ -838,11 +842,88 @@ const boardSt = t => taskDone(t) ? 'picked' : (boardStatus[t.id] || 'waiting');
 
 // Pickers named in Order Intake (or chosen by hand) join the roster, and a picker set on an order
 // from another group gets that group added, so the list and the groups stay up to date by themselves
+// ---------- one name per person: "David L.", "david l" and "DAVID  L" are the same picker ----------
+const nameKey = v => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+let nameFixes = store.get('opp.namefixes', {}) || {};
+let nameReview = null;   // names that might be the same person: shown in Rules for a person to decide
+// the name to use for a picker as typed: a merge done before, else the roster's spelling, else as typed
+function canonName(v) {
+  const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(), k = nameKey(t);
+  if (!k) return t;
+  if (nameFixes[k]) return nameFixes[k];
+  const p = pickers.find(x => nameKey(x.name) === k);
+  return p ? String(p.name).replace(/\s+/g, ' ').trim() : t;
+}
+// apply known merges to what this page holds (orders, hand adjustments, drivers)
+function canonAll() {
+  for (const o of data.orders || []) if (o.picker) o.picker = canonName(o.picker);
+  for (const a of Object.values(data.adjust || {})) if (a && a.picker) a.picker = canonName(a.picker);
+  for (const i of Object.values(pickInfo || {})) if (i && i.driver) i.driver = canonName(i.driver);
+}
+// every spelling in use, with how often: roster, Order Intake pickers, hand adjustments, drivers
+function nameUses() {
+  const m = new Map();
+  const add = (v, n = 1, roster = false) => { const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); if (!t) return; const e = m.get(t) || { name: t, n: 0, roster: false }; e.n += n; e.roster = e.roster || roster; m.set(t, e); };
+  pickers.forEach(p => add(p.name, 0, true));
+  (data.orders || []).forEach(o => add(o.picker));
+  Object.values(data.adjust || {}).forEach(a => a && add(a.picker));
+  Object.values(pickInfo || {}).forEach(i => i && add(i.driver));
+  return [...m.values()];
+}
+const lev = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[a.length][b.length]; };
+// sure: same name apart from case, spaces, dots or accents. Unsure: one or two letters apart, or "David L" / "David Lopez"
+function findDupNames() {
+  const uses = nameUses(), byKey = new Map();
+  uses.forEach(u => { const k = nameKey(u.name); if (!k) return; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); });
+  const best = us => us.slice().sort((a, b) => (b.roster - a.roster) || (b.n - a.n) || a.name.localeCompare(b.name))[0];
+  const sure = [...byKey.values()].filter(us => us.length > 1).map(us => { const keep = best(us); return { keep: keep.name, from: us.filter(u => u !== keep).map(u => u.name) }; });
+  const notSame = new Set(store.get('opp.notsame', []) || []);
+  const keys = [...byKey.keys()], unsure = [];
+  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
+    const a = keys[i], b = keys[j], pair = [a, b].sort().join('|');
+    if (notSame.has(pair) || nameFixes[a] && nameFixes[a] === nameFixes[b]) continue;
+    const [fa, ...ra] = a.split(' '), [fb, ...rb] = b.split(' ');
+    const close = Math.min(a.length, b.length) >= 5 && lev(a, b) <= (Math.min(a.length, b.length) >= 9 ? 2 : 1);
+    const initial = fa === fb && ra.length && rb.length && (ra.join(' ').startsWith(rb.join(' ')) || rb.join(' ').startsWith(ra.join(' ')));
+    if (close || initial) unsure.push({ pair, a: best(byKey.get(a)), b: best(byKey.get(b)) });
+  }
+  return { sure, unsure };
+}
+// one person, one name, on this page (and in the Sheet when live)
+async function mergeNames(from, to, quiet) {
+  from = from.filter(n => n && n !== to);
+  if (!from.length) return;
+  const set = new Set(from);
+  from.forEach(n => { nameFixes[nameKey(n)] = to; }); nameFixes[nameKey(to)] = to;
+  const keep = pickers.find(p => p.name === to) || pickers.find(p => set.has(p.name));
+  const gone = pickers.filter(p => p !== keep && set.has(p.name));
+  if (keep) { keep.name = to; const gs = new Set([keep, ...gone].flatMap(p => PR.groupsOf(p))); if (gs.size) { keep.groups = PR.GROUPS.map(g => g.id).filter(g => gs.has(g)); keep.group = keep.groups[0]; } if (!keep.team) keep.team = (gone.find(p => p.team) || {}).team || ''; }
+  pickers = pickers.filter(p => !gone.includes(p));
+  canonAll();
+  store.set('opp.namefixes', nameFixes); store.set('opp.pickinfo', pickInfo); saveAll(); saveData();
+  if (live) {
+    const r = await PC.call('mergePickerNames', [from, to, PC.userName()]);
+    if (!r.ok) { mergeOff = true; toast('Names not merged in the Sheet: ' + (r.error || 'error'), 8000); return; }
+  }
+  if (!quiet) toast(`${from.join(', ')} → ${to}`);
+}
+// same name typed differently: merged right away, everywhere; the unsure ones wait in Rules
+let mergeOff = false;   // the Sheet refused a merge (e.g. Apps Script not updated yet): don't retry every refresh
+async function autoMergeNames() {
+  const d = findDupNames();
+  nameReview = d.unsure;
+  if (mergeOff && live) return 0;
+  for (const g of d.sure) await mergeNames(g.from, g.keep, true);
+  if (d.sure.length) toast(`Fixed ${plural(d.sure.reduce((n, g) => n + g.from.length, 0), 'misspelled picker name')}${d.unsure.length ? ` · ${d.unsure.length} to check in Rules` : ''}`, 6000);
+  return d.sure.length;
+}
+
 function syncPickers() {
-  const key = v => String(v || '').trim().toLowerCase();
+  const key = nameKey;
   let added = 0, widened = 0;
   for (const o of data.orders || []) {
-    const name = String(((data.adjust || {})[o.orderNumber] || {}).picker || o.picker || '').replace(/\s+/g, ' ').trim();
+    const name = canonName(((data.adjust || {})[o.orderNumber] || {}).picker || o.picker || '');
     if (!name) continue;
     const g = prepOrder(o).group;
     const p = pickers.find(x => key(x.name) === key(name));
@@ -1416,7 +1497,17 @@ function renderRules() {
   const s = settings;
   const nf = (k, label, help, min, max, step = 1) => `<div class="field"><label for="s-${k}">${label}</label><input type="number" id="s-${k}" data-s="${k}" value="${s[k]}" min="${min}" max="${max}" step="${step}"><span class="help">${help}</span></div>`;
   const tf = (k, label, help) => `<div class="field"><label for="s-${k}">${label}</label><input type="time" id="s-${k}" data-s="${k}" value="${s[k]}"><span class="help">${help}</span></div>`;
+  if (!nameReview) nameReview = findDupNames().unsure;
+  // kept name → other names merged into it (spellings that differ only in capitals, spaces, dots or accents are always covered)
+  const keptMap = new Map();
+  Object.entries(nameFixes).forEach(([k, v]) => { if (!keptMap.has(v)) keptMap.set(v, []); if (nameKey(v) !== k) keptMap.get(v).push(k); });
+  const fixed = [...keptMap].sort((a, b) => a[0].localeCompare(b[0]));
   $('#v-rules').innerHTML = `
+  ${nameReview.length || fixed.length ? `<div class="panel" id="namesPanel"><div class="panel-h"><h2>Picker names</h2><span class="hint">The same name typed with other capitals, spaces, dots or accents is fixed by itself, everywhere. These look alike but may be different people: you decide.</span></div>
+    ${nameReview.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Looks like</th><th></th></tr></thead><tbody>${nameReview.map(u => `<tr><td><b>${esc(u.a.name)}</b> <small class="muted">${plural(u.a.n, 'use')}</small></td><td><b>${esc(u.b.name)}</b> <small class="muted">${plural(u.b.n, 'use')}</small></td>
+      <td style="white-space:nowrap"><button class="btn small" type="button" data-namemerge="${esc(u.pair)}" data-to="${esc(u.a.name)}">Keep ${esc(u.a.name)}</button> <button class="btn small" type="button" data-namemerge="${esc(u.pair)}" data-to="${esc(u.b.name)}">Keep ${esc(u.b.name)}</button> <button class="btn small" type="button" data-notsame="${esc(u.pair)}">Different people</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">Nothing to check.</p>'}
+    ${fixed.length ? `<details style="margin-top:10px"><summary class="muted">${plural(fixed.length, 'name')} corrected. New imports typed another way get the kept name.</summary><ul class="log" style="margin-top:6px">${fixed.map(([v, ks]) => `<li><b>${esc(v)}</b><span class="muted">${ks.length ? ' ← ' + ks.map(esc).join(', ') + ',' : ' ←'} any capitals, spaces or dots</span></li>`).join('')}</ul></details>` : ''}
+  </div>` : ''}
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''}><label for="s-autoSchedule"><b>Schedule pickers automatically</b><div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
@@ -1562,6 +1653,10 @@ document.querySelector('nav.tabs').addEventListener('click', e => { const b = e.
 const rerenderKeepScroll = () => { const y = window.scrollY; renderDash(); renderTickets(); window.scrollTo(0, y); };
 document.addEventListener('click', e => {
   const sm = e.target.closest('[data-smode]'); if (sm) { scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); scanCur = null; scanMsg = null; renderScan(); return; }
+  const nm = e.target.closest('[data-namemerge]');
+  if (nm) { const u = (nameReview || []).find(x => x.pair === nm.dataset.namemerge); if (u) { const to = nm.dataset.to, from = [u.a.name, u.b.name].filter(n => n !== to); nameReview = nameReview.filter(x => x !== u); mergeNames(from, to).then(() => { nameReview = null; renderAll(); }); } return; }
+  const ns = e.target.closest('[data-notsame]');
+  if (ns) { const l = store.get('opp.notsame', []) || []; l.push(ns.dataset.notsame); store.set('opp.notsame', l); nameReview = null; renderRules(); return; }
   const dj = e.target.closest('[data-drvjump]'); if (dj) { const g = document.getElementById('drv-' + dj.dataset.drvjump); if (g) g.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
   const dv = e.target.closest('[data-driver]');
   if (dv && scanCur) { const t = plan.tasks.find(x => x.id === scanCur); if (t) { setListStatus(t.id, 'picking', { driver: dv.dataset.driver }); pushIntakePicker([t.order.orderNumber], dv.dataset.driver); scanDone(`${t.pl} assigned to ${dv.dataset.driver}`); } return; }
