@@ -662,7 +662,9 @@ const laneLabel = (o, t) => {
 
 function makePlan() {
   const arranged = new Set(data.arranged || []);
-  const orders = data.orders.filter(o => inPlan(o, arranged) && hasCarrier(o)).map(prepOrder);
+  // a picklist scanned at the Scan Station is in the plan even without a carrier
+  const scanned = new Set((data.runs || []).filter(r => r.scanned).flatMap(r => r.added || []));
+  const orders = data.orders.filter(o => inPlan(o, arranged) && (hasCarrier(o) || scanned.has(o.orderNumber))).map(prepOrder);
   const shift0 = toMin(settings.shiftStart), shift1 = toMin(settings.shiftEnd);
   // roster: configured pickers plus anyone CS assigned who isn't on it yet
   const ps = pickers.filter(p => p.name.trim()).map(p => ({ ...p }));
@@ -903,7 +905,7 @@ function renderIntake() {
     </div>
     <div class="panel">
       <div class="panel-h"><h2>Arrangement runs</h2>${runs.length ? `<div class="right"><button class="btn small" type="button" id="undoRunBtn" >Undo ${runs[runs.length - 1].manual ? 'assignment' : 'run'} ${runs[runs.length - 1].n}</button></div>` : ''}</div>
-      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div><b>${r.manual ? 'Assigned by hand' : r.pasted ? 'Run on pasted list' : 'Run'} ${r.n}</b>${r.manual && r.picker ? ` to ${esc(r.picker)}` : ''}: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.${r.left ? ` ${plural(r.left, 'order')} left for the next batch.` : ''}${r.noCarrier ? ` ${plural(r.noCarrier, 'order')} left out: no carrier.` : ''}</div></li>`).join('')}</ul>`
+      ${runs.length ? `<ul class="log">${runs.slice().reverse().map(r => `<li><time>${r.at}</time><div>${r.scanned ? `<b>Scanned ${r.n}</b>: ${esc((r.added || [])[0] || '')} added to the plan from the Scan Station (${r.total} in plan).</div></li>` : `<b>${r.manual ? 'Assigned by hand' : r.pasted ? 'Run on pasted list' : 'Run'} ${r.n}</b>${r.manual && r.picker ? ` to ${esc(r.picker)}` : ''}: added ${plural(r.pulled, 'order')} (${r.total} in plan) as ${plural(r.tasks, 'pick ticket')}. Picking done by ${r.finish}. ${r.miss ? `<span class="down">${r.miss} miss pickup</span>` : '<span class="up">All of today’s shipments ready in time</span>'}${r.carry ? `, ${r.carry} carry to tomorrow` : ''}.${r.left ? ` ${plural(r.left, 'order')} left for the next batch.` : ''}${r.noCarrier ? ` ${plural(r.noCarrier, 'order')} left out: no carrier.` : ''}</div></li>`}`).join('')}</ul>`
         : `<p class="muted" style="margin:0">No runs yet. ${plural(os.length, 'order')} are released${data.source === 'sample' ? ": yesterday's leftovers plus the 8:30am-10:00am window" : ''}. Click <b>Run picking arrangement</b> to sequence them by release time and ship deadline and hand out pick tickets.</p>`}
     </div>
   </div>`;
@@ -1199,7 +1201,7 @@ const SCAN_MODES = {
   finish: ['Finish picking', 'Driver scans the picklist when picking is done'],
   pack: ['Packing', 'Packer scans the picklist and enters the pallet qty'],
 };
-function findList(code) {
+function findList(code, again) {
   const c = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
   if (!c) return { err: 'Scan or type a picklist number.' };
   const t = plan.tasks.find(x => x.pl.toUpperCase() === c || x.id.toUpperCase() === c);
@@ -1207,8 +1209,21 @@ function findList(code) {
   const parts = plan.tasks.filter(x => x.order.orderNumber.toUpperCase() === c);
   if (parts.length === 1) return { t: parts[0] };
   if (parts.length > 1) return { err: `Order ${code} is split into ${parts.length} picklists (${parts.map(x => x.pl).join(', ')}). Scan the picklist number.` };
-  if ((data.orders || []).some(o => String(o.orderNumber).toUpperCase() === c)) return { err: `${code} is in Order Intake but has no picklist yet. Run the picking arrangement on the Order Intake tab first.` };
-  return { err: `No picklist ${code} in today's plan.` };
+  // released in Order Intake but not arranged yet: scanning it puts it in the plan (pick list # = order #, DN-2 part = its order)
+  const o = (data.orders || []).find(x => String(x.orderNumber).trim().toUpperCase().replace(/\s+/g, '') === c)
+    || (data.orders || []).find(x => String(x.orderNumber).trim().toUpperCase().replace(/\s+/g, '') === c.replace(/-\d{1,2}$/, ''));
+  if (o && !again) {
+    const n = o.orderNumber;
+    if (!(data.arranged || []).includes(n)) data.arranged = [...(data.arranged || []), n];
+    data.runs = data.runs || [];
+    data.runs.push({ n: data.runs.length + 1, at: clock(new Date().toISOString()), manual: true, scanned: true, added: [n], pulled: 1, total: data.arranged.length, tasks: 0, finish: '—', miss: 0, carry: 0 });
+    plan = makePlan(); data.runs[data.runs.length - 1].tasks = plan.tasks.filter(t => t.order.orderNumber === n).length; saveData(); pushPlan();
+    logScan(`${n} added to the plan from a scan`);
+    const r = findList(code, true);
+    if (r.t) r.added = true;
+    return r;
+  }
+  return { err: `No picklist ${code} in today's plan, and no released order ${code} in Order Intake. Check the number, or refresh if it was just released.` };
 }
 function logScan(text) { scanLog.unshift({ at: new Date(), text }); scanLog = scanLog.slice(0, 12); }
 function renderScan(keepFocus) {
@@ -1258,7 +1273,10 @@ function renderScan(keepFocus) {
 function scanLookup(code) {
   const r = findList(code);
   if (r.err) { scanCur = null; scanMsg = { ok: false, text: r.err }; renderScan(); return; }
-  scanCur = r.t.id; scanMsg = null; renderScan();
+  scanCur = r.t.id;
+  if (r.added) { scanMsg = { ok: true, text: `${r.t.order.orderNumber} wasn't in the plan yet, so it was added. Carry on.` }; renderAllKeep(); }
+  else scanMsg = null;
+  renderScan();
 }
 function scanDone(text) { logScan(text); scanMsg = { ok: true, text }; scanCur = null; renderAllKeep(); renderScan(); toast(text); }
 function renderAllKeep() { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
