@@ -501,6 +501,21 @@ async def main():
         record('Released: Last 3 weeks by default; an order released 25 days ago is hidden (even though imported today), shown with Last 30 days', hid and back, (hid, back))
         t_all = await tiles()
         want_ns = await pg.evaluate("inReleaseWindow(orders).filter(o => !String(o.shipDate || '').trim() && ['waiting','partial','staged','dock'].includes(floorState(o).key)).map(o => o.orderNumber).sort()")
+        # Shipped today: the card counts only orders that shipped today (here: by their Shipped date)
+        days = await pg.evaluate("[localDay(Date.now()), localDay(Date.now() - 86400000)]")
+        req({'fn': 'upsertOrders', 'warehouse': 'ONT', 'key': 'cs-e2e', 'args': [[{'orderNumber': 'DN-SHIP-TODAY', 'customer': 'Acme', 'shippedDate': days[0]},
+             {'orderNumber': 'DN-SHIP-YDAY', 'customer': 'Acme', 'shippedDate': days[1]}], {'enteredBy': 'Amy'}]})
+        await pg.click('#refresh-btn'); await pg.wait_for_timeout(1500)
+        t_all = await tiles()
+        want_st = await pg.evaluate("searchedOrders().filter(o => shippedToday(o)).map(o => o.orderNumber).sort()")
+        labels = await pg.evaluate("[...document.querySelectorAll('#tiles .tile .t')].map(t => t.textContent)")
+        await pg.click('.tile.shippedtoday'); await pg.wait_for_timeout(300)
+        rows_st = sorted(await pg.evaluate("[...document.querySelectorAll('#orders-body tr[data-order]')].map(r => r.dataset.order)"))
+        record('Shipped today card: counts only orders shipped today (not the total shipped), click lists them',
+               'Shipped today' in labels and 'Shipped' not in labels and 'DN-SHIP-TODAY' in want_st and 'DN-SHIP-YDAY' not in want_st
+               and t_all.get('shippedtoday') == len(want_st) and rows_st == want_st and await pg.input_value('#status-filter') == 'shippedtoday', (t_all.get('shippedtoday'), want_st, rows_st, labels))
+        await pg.select_option('#status-filter', 'open'); await pg.wait_for_timeout(300)
+        t_all = await tiles()
         record('Missing ship date tile counts open orders with no ship date', t_all.get('noship') == len(want_ns) and len(want_ns) > 0 and 'DN-NOCAR-1' in want_ns, (t_all.get('noship'), want_ns))
         await pg.click('.tile.noship'); await pg.wait_for_timeout(200)
         rows_ns = sorted(await pg.evaluate("[...document.querySelectorAll('#orders-body tr[data-order]')].map(r => r.dataset.order)"))
@@ -511,7 +526,7 @@ async def main():
         await pg.fill('#search', 'amazon'); await pg.wait_for_timeout(200)
         t_amz = await tiles()
         note = await pg.text_content('#tiles-note') or ''
-        record('tiles update to the search result', t_amz.get('waiting') == 3 and t_amz.get('nocarrier') == 0 and t_amz.get('shipped') == 0
+        record('tiles update to the search result', t_amz.get('waiting') == 3 and t_amz.get('nocarrier') == 0 and t_amz.get('shippedtoday') == 0
                and t_all.get('waiting', 0) > 3 and 'amazon' in note and '3 of' in note, (t_amz, note))
         await pg.screenshot(path=f'{OUT}/intake_tiles.png', full_page=False)
         await pg.fill('#search', ''); await pg.wait_for_timeout(200)

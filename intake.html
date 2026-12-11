@@ -141,7 +141,7 @@
     .tile.waiting { border-top-color: var(--amber); }
     .tile.floor { border-top-color: var(--teal); }
     .tile.dock { border-top-color: var(--sky); }
-    .tile.shipped { border-top-color: var(--good); }
+    .tile.shipped, .tile.shippedtoday { border-top-color: var(--good); }
     .tile.nocarrier { border-top-color: var(--bad); }
     .tile.nocarrier.has .n { color: var(--bad); }
     .tile.noship { border-top-color: #d97706; }
@@ -478,6 +478,7 @@
                         <option value="floor">On the floor</option>
                         <option value="dock">At dock</option>
                         <option value="shipped">Shipped</option>
+                        <option value="shippedtoday">Shipped today</option>
                         <option value="cancelled">Cancelled</option>
                         <option value="nocarrier">Missing carrier</option>
                         <option value="noship">Missing pickup date</option>
@@ -970,7 +971,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.68';
+    const APP_VERSION = '1.69';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1256,6 +1257,19 @@
         if (staged > 0) return { key: 'partial', label: 'Partly staged' };
         return { key: 'waiting', label: 'Waiting' };
     }
+    /** Day an order shipped (YYYY-MM-DD, this PC's date), '' if it isn't shipped: when its last pallet left
+     *  the staging board, else its Shipped date, else when "Check WMS shipped" first saw it shipped. */
+    const localDay = ms => { const d = new Date(ms); return isNaN(d) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    function shippedDay(o) {
+        if (floorState(o).key !== 'shipped') return '';
+        const p = progress[norm(o.orderNumber)] || {};
+        if (p.shipped > 0 && p.lastShippedAt) return localDay(p.lastShippedAt);
+        if (o.shippedDate) return String(o.shippedDate).slice(0, 10);
+        if (o.wmsShippedAt) return localDay(Date.parse(o.wmsShippedAt));
+        return '';
+    }
+    const shippedToday = o => shippedDay(o) === localDay(Date.now());
+
     /** Stage lanes of an order: live from the board, else the last lanes saved in the sheet. */
     function stageLanesOf(o) {
         const p = progress[norm(o.orderNumber)];
@@ -1270,6 +1284,7 @@
         floor: ['partial', 'staged', 'dock'],
         dock: ['dock'],
         shipped: ['shipped'],
+        shippedtoday: ['shipped'],                              // shipped today only
         cancelled: ['cancelled'],
         nocarrier: ['waiting', 'partial', 'staged', 'dock'],   // open orders with no carrier yet
         noship: ['waiting', 'partial', 'staged', 'dock'],      // open orders with no ship / appt date yet
@@ -1368,7 +1383,7 @@
         const days = Number($('days-filter').value);
         if (!days) return list;
         const from = Date.now() - days * 86400000;
-        return list.filter(o => Date.parse(o.releasedAt) >= from || ['partial', 'staged', 'dock'].includes(floorState(o).key));
+        return list.filter(o => Date.parse(o.releasedAt) >= from || ['partial', 'staged', 'dock'].includes(floorState(o).key) || shippedToday(o));
     }
 
     /** Orders that match the search box (the status filter is not applied, so every tile keeps its count). */
@@ -1382,7 +1397,7 @@
 
     function renderTiles() {
         const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
-        const counts = { today: 0, waiting: 0, floor: 0, dock: 0, shipped: 0, nocarrier: 0, noship: 0 };
+        const counts = { today: 0, waiting: 0, floor: 0, dock: 0, shipped: 0, shippedtoday: 0, nocarrier: 0, noship: 0 };
         const list = searchedOrders();
         list.forEach(o => {
             const st = floorState(o).key;
@@ -1391,13 +1406,14 @@
             if (st === 'partial' || st === 'staged') counts.floor++;
             if (st === 'dock') counts.dock++;
             if (st === 'shipped') counts.shipped++;
+            if (st === 'shipped' && shippedToday(o)) counts.shippedtoday++;
             if (missingCarrier(o)) counts.nocarrier++;
             if (missingShipDate(o)) counts.noship++;
         });
         const sel = $('status-filter').value;
         const tile = (k, n, t, extra = '') => `<button type="button" class="tile ${k}${sel === k ? ' selected' : ''}${extra}" data-tile="${k}"><div class="n">${n}<span class="u">${n === 1 ? 'order' : 'orders'}</span></div><div class="t">${t}</div></button>`;
         $('tiles').innerHTML = tile('today', counts.today, 'Released today') + tile('waiting', counts.waiting, 'Waiting for floor')
-            + tile('floor', counts.floor, 'Staged on floor') + tile('dock', counts.dock, 'At dock') + tile('shipped', counts.shipped, 'Shipped')
+            + tile('floor', counts.floor, 'Staged on floor') + tile('dock', counts.dock, 'At dock') + tile('shippedtoday', counts.shippedtoday, 'Shipped today')
             + tile('nocarrier', counts.nocarrier, 'Missing carrier', counts.nocarrier ? ' has' : '')
             + tile('noship', counts.noship, 'Missing pickup date', counts.noship ? ' has' : '');
         const q = $('search').value.trim();
@@ -1416,7 +1432,7 @@
     function filteredOrders() {
         const sel = $('status-filter').value;
         const keys = FILTER_KEYS[sel];
-        return searchedOrders().filter(o => (!keys || keys.includes(floorState(o).key)) && (sel !== 'nocarrier' || missingCarrier(o)) && (sel !== 'noship' || missingShipDate(o)));
+        return searchedOrders().filter(o => (!keys || keys.includes(floorState(o).key)) && (sel !== 'nocarrier' || missingCarrier(o)) && (sel !== 'noship' || missingShipDate(o)) && (sel !== 'shippedtoday' || shippedToday(o)));
     }
 
     function renderOrders() {
