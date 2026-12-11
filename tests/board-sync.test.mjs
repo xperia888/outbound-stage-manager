@@ -8,7 +8,7 @@ import vm from 'node:vm';
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const scriptStart = html.lastIndexOf('<script>');
-const scriptEnd = html.lastIndexOf('</script>');
+const scriptEnd = html.indexOf('</script>', scriptStart);   // the app script's own end (help.js is loaded after it)
 const appScript = html.slice(scriptStart + '<script>'.length, scriptEnd);
 
 function decodeHtmlAttr(str) {
