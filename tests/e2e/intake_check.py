@@ -556,6 +556,15 @@ async def main():
                {'id': 'r8', 'time': tnow - 2000, 'action': 'SCAN', 'slp': 'DN-E2E-1-09', 'orderNumber': 'DN-E2E-1', 'toLane': 'S52'},
                {'id': 'r9', 'time': tnow - 1000, 'action': 'SCAN', 'slp': 'DN-GHOST-5-01', 'orderNumber': 'DN-GHOST-5', 'toLane': 'W06.74'}]
         record('seed scan log', req({'fn': 'logScanEvents', 'key': 'ont-e2e', 'warehouse': 'ONT', 'args': [evs]}).get('ok'))
+        # Orders shipped outside the board (Shipped date), one with a future "Shipped date"
+        dd = await pg.evaluate("[localDay(Date.now() - 86400000), localDay(Date.now()), localDay(Date.now() + 3 * 86400000), new Date(Date.now() - 3 * 86400000).toISOString()]")
+        req({'fn': 'upsertOrders', 'warehouse': 'ONT', 'key': 'cs-e2e', 'args': [[
+            {'orderNumber': 'DN-SHIPD-PAST', 'customer': 'Acme', 'releasedAt': dd[3], 'shippedDate': dd[0]},
+            {'orderNumber': 'DN-SHIPD-TODAY', 'customer': 'Acme', 'releasedAt': dd[3], 'shippedDate': dd[1]},
+            {'orderNumber': 'DN-SHIPD-FUT', 'customer': 'Acme', 'releasedAt': dd[3], 'shippedDate': dd[2]}], {'enteredBy': 'Amy'}]})
+        await pg.click('#tabs button[data-view="orders"]'); await pg.click('#refresh-btn'); await pg.wait_for_timeout(1500)
+        fut_state = await pg.evaluate("floorState(orders.find(o => o.orderNumber === 'DN-SHIPD-FUT')).label + '/' + floorState(orders.find(o => o.orderNumber === 'DN-SHIPD-PAST')).label")
+        record('a future "Shipped date" does not make an order shipped (it stays open); a past one does', fut_state == 'Waiting/Shipped', fut_state)
         await pg.click('#tabs button[data-view="reports"]'); await pg.wait_for_timeout(1800)
         out = await pg.text_content('#report-out') or ''
         record('EOD report builds for today', 'End of Day' in out and 'Pallets shipped' in out, out[:200])
@@ -567,6 +576,15 @@ async def main():
         record('EOD exceptions include a floor order missing from intake', 'DN-GHOST-5' in exc and 'not in Order Intake' in exc, exc[:200])
         open_sec = await pg.evaluate("[...document.querySelectorAll('#report-out .rep-sec')].find(s => s.textContent.includes('Open at end of day'))?.textContent || ''")
         record('EOD open orders include DN-E2E-1 with its lanes', 'DN-E2E-1' in open_sec and 'S51' in open_sec, open_sec[:200])
+        record('EOD open at end of today: not orders shipped by Shipped date (yesterday / today); a future Shipped date is still open',
+               'DN-SHIPD-FUT' in open_sec and 'DN-SHIPD-PAST' not in open_sec and 'DN-SHIPD-TODAY' not in open_sec, open_sec[:300])
+        open_n = await pg.evaluate("+[...document.querySelectorAll('#report-out .kpi')].find(k => k.querySelector('.t').textContent === 'Open at end of day').querySelector('.n').textContent")
+        record('EOD "Open at end of day" number matches its list', open_n == await pg.evaluate("[...document.querySelectorAll('#report-out .rep-sec')].find(s => s.textContent.includes('Open at end of day')).querySelectorAll('tbody tr').length"), open_n)
+        await pg.fill('#rep-day', dd[0]); await pg.dispatch_event('#rep-day', 'change'); await pg.wait_for_timeout(1800)
+        y_sec = await pg.evaluate("[...document.querySelectorAll('#report-out .rep-sec')].find(s => s.textContent.includes('Open at end of day'))?.textContent || ''")
+        record('EOD for yesterday: an order shipped today was still open at the end of yesterday; one shipped yesterday was not',
+               'DN-SHIPD-TODAY' in y_sec and 'DN-SHIPD-FUT' in y_sec and 'DN-SHIPD-PAST' not in y_sec, y_sec[:300])
+        await pg.fill('#rep-day', dd[1]); await pg.dispatch_event('#rep-day', 'change'); await pg.wait_for_timeout(1800)
         by_user = await pg.evaluate("[...document.querySelectorAll('#rep-by-user tbody tr')].map(r => [...r.cells].map(c => c.textContent.trim()))")
         amy = next((r for r in by_user if r[0] == 'Amy'), None)
         win_rows = await pg.evaluate("[...document.querySelectorAll('#rep-by-window tbody tr')].map(r => r.cells[0].textContent.trim())")
