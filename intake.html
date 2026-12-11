@@ -971,7 +971,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.69';
+    const APP_VERSION = '1.70';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1241,6 +1241,10 @@
     let progress = {};
     let lastLoadedAt = 0;
 
+    /** Has the order's Shipped date come (today or earlier)? A future "Shipped date" (e.g. a ship-by date imported
+     *  into that field) doesn't make the order shipped. */
+    const shippedDateReached = o => /^\d{4}-\d{2}-\d{2}/.test(String(o.shippedDate || '')) && String(o.shippedDate).slice(0, 10) <= localDay(Date.now());
+
     /** Floor status of an order, from the staging board's progress. */
     function floorState(o) {
         if (o.status === 'Cancelled') return { key: 'cancelled', label: 'Cancelled' };
@@ -1250,8 +1254,8 @@
         if (shipped > 0 && staged === 0) return { key: 'shipped', label: 'Shipped' };
         // Shipped in the WMS ("Check WMS shipped") and nothing of it on the board: shipped
         if (o.wmsShippedAt && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped (WMS)' };
-        // Shipped date entered in the portal (orders that never went over the board)
-        if (o.shippedDate && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped' };
+        // Shipped date entered in the portal (orders that never went over the board) — only once that date has come
+        if (shippedDateReached(o) && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped' };
         if (atDock > 0) return { key: 'dock', label: `At ${String((p.docks || [])[0] || 'dock').replace(/^DOCK-?0*/i, 'D')}` };
         if (staged > 0 && (!expected || staged + shipped >= expected)) return { key: 'staged', label: shipped ? 'Part shipped' : 'Staged' };
         if (staged > 0) return { key: 'partial', label: 'Partly staged' };
@@ -2572,15 +2576,24 @@
         const firstStaged = f.firstScanAt || p.firstStagedAt || null;
         const lastShip = f.lastShipAt || p.lastShippedAt || null;
         let status;
+        // Shipped without the board (Shipped date on the order, or "Check WMS shipped") counts too — as in the order list
+        const offBoard = !onFloor && !(p.atDock > 0) && !(shipped > 0) && (shippedDateReached(o) || o.wmsShippedAt);
         if (o.status === 'Cancelled') status = 'Cancelled';
         else if (shipped > 0 && onFloor === 0) status = 'Shipped';
+        else if (offBoard) status = 'Shipped';
         else if (p.atDock > 0) status = 'At dock';
         else if (onFloor > 0) status = Number(o.pallets) && onFloor + shipped < Number(o.pallets) ? 'Partly staged' : 'Staged';
         else status = 'Waiting';
         const expected = o.pallets == null ? null : Number(o.pallets);
         const creator = o.createdBy || o.enteredBy || (o.source ? `(${o.source})` : '—');
+        // When it was done: last pallet shipped from the board, else the start of its Shipped date, else when the WMS
+        // check first saw it shipped; cancelled orders at their last change. Used for "open at the end of a day".
+        const shippedDateMs = /^\d{4}-\d{2}-\d{2}/.test(String(o.shippedDate || '')) ? parseDay(String(o.shippedDate).slice(0, 10)).getTime() : null;
+        const doneAt = status === 'Cancelled' ? (Date.parse(o.updatedAt) || null)
+            : status !== 'Shipped' ? null
+            : shipped > 0 ? lastShip : (shippedDateMs || Date.parse(o.wmsShippedAt) || null);
         return {
-            o, ord, creator, created: Date.parse(o.createdAt) || null, updated: Date.parse(o.updatedAt) || null, released, firstStaged, firstDock: f.firstDockAt || null, lastShip, onFloor, shipped,
+            o, ord, creator, doneAt, created: Date.parse(o.createdAt) || null, updated: Date.parse(o.updatedAt) || null, released, firstStaged, firstDock: f.firstDockAt || null, lastShip, onFloor, shipped,
             staged: Math.max(f.scanned || 0, onFloor + shipped), expected, status,
             lanes: (p.lanes && p.lanes.length ? p.lanes : f.lanes) || (o.stageLanes ? String(o.stageLanes).split(/,\s*/) : []),
             docks: (f.docks && f.docks.length ? f.docks : p.docks || []).map(d => String(d).replace(/^DOCK-?0*(?=\d)/i, 'D')),
@@ -2653,7 +2666,10 @@
         const completed = shippedToday.filter(v => v.status === 'Shipped' && inDay(v.lastShip));
         const isToday = from.toDateString() === new Date().toDateString();
         const endRef = isToday ? Date.now() : to.getTime();
-        const open = views.filter(v => v.status !== 'Shipped' && v.status !== 'Cancelled' && v.released && v.released < to.getTime())
+        // Open at the end of the day: released by then and not yet shipped / cancelled by then (a past day counts
+        // orders that were finished later as still open that night)
+        const open = views.filter(v => v.released && v.released < to.getTime() && !(v.doneAt && v.doneAt < to.getTime())
+            && (v.status !== 'Shipped' && v.status !== 'Cancelled' || v.doneAt))
             .sort((a, b) => a.released - b.released);
         const exceptions = [];
         open.filter(v => v.status === 'Waiting' && endRef - v.released > 24 * HOUR)
