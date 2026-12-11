@@ -819,6 +819,8 @@ const taskDone = t => packed[t.id] != null;
 const tKey = t => settings.autoSchedule ? (t.start ?? Infinity) : (Date.parse((pickInfo[t.id] || {}).assignedAt || '') || Infinity);
 // where a pick list is: waiting (no driver), picking, picked (waiting for the packer), packed
 const listStage = t => taskDone(t) ? ['packed', 'Packed', 'ok'] : boardStatus[t.id] === 'picked' ? ['picked', 'Picked · to pack', 'warn'] : boardStatus[t.id] === 'picking' ? ['picking', 'Picking', 'info'] : ['waiting', 'Not assigned', 'mute'];
+// date + time, e.g. "Dec 11, 9:42 AM" (Picklists tab: Assigned / Picked / Packed)
+const stamp = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; };
 const clock = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''; };
 const packedPallets = ts => ts.reduce((s, t) => s + (packed[t.id] || 0), 0);
 function aggDone(ts) { const n = ts.filter(taskDone).length; const w = ts.reduce((s, t) => s + t.work, 0); const wd = ts.filter(taskDone).reduce((s, t) => s + t.work, 0); return { n, total: ts.length, pct: w ? wd / w : 0 }; }
@@ -952,7 +954,7 @@ function renderAll() {
   const li = $('#liveInfo'); if (li) li.textContent = live ? `Signed in to ${PC.warehouseName()} as ${PC.userName() || '—'}.` : PC.signedIn() ? 'Signed in on this device. Click to switch from offline data.' : 'Uses the Order Intake access code.';
   const bad = plan.orders.filter(o => o.state === 'miss' || o.state === 'past').length;
   const lb = $('#lateBadge'); lb.hidden = !bad; lb.textContent = bad;
-  if (!selPicker || (selPicker !== 'all' && !pickerById(selPicker))) selPicker = plan.pickers[0]?.id;
+  if (!selPicker || (selPicker !== 'all' && !pickerById(selPicker))) selPicker = [...plan.pickers].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }))[0]?.id;
   const dt = document.querySelector('nav.tabs [data-view="dash"]'); if (dt) dt.firstChild.textContent = settings.autoSchedule ? 'Plan' : 'Picklists';
   if (!settings.autoSchedule) $('#simBtn').hidden = true;
   renderIntake(); renderDash(); renderTickets(); renderRules(); renderScan(true);
@@ -1307,8 +1309,8 @@ function renderListBoard() {
         <td><b class="mono">${esc(t.pl)}</b></td><td class="mono">${esc(t.order.orderNumber)}</td><td class="r">${t.cartons}</td>
         <td>${esc(groupOf(t.order.group).name)}</td><td><span class="pill ${st[2]}">${st[1]}</span></td>
         <td>${esc(st[0] === 'waiting' ? '—' : i.driver || '—')}</td>
-        <td class="mono">${st[0] !== 'waiting' ? clock(i.assignedAt) : ''}</td><td class="mono">${st[0] === 'picked' || st[0] === 'packed' ? clock(i.pickedAt) : ''}</td>
-        <td class="mono">${st[0] === 'packed' ? clock(i.packedAt) : ''}</td><td class="r">${taskDone(t) ? packed[t.id] : ''}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No picklists here.</td></tr>'}</tbody>
+        <td class="mono">${st[0] !== 'waiting' ? stamp(i.assignedAt) : ''}</td><td class="mono">${st[0] === 'picked' || st[0] === 'packed' ? stamp(i.pickedAt) : ''}</td>
+        <td class="mono">${st[0] === 'packed' ? stamp(i.packedAt) : ''}</td><td class="r">${taskDone(t) ? packed[t.id] : ''}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No picklists here.</td></tr>'}</tbody>
     </table></div>
   </div>`;
 }
@@ -1452,7 +1454,7 @@ function renderTickets() {
     <div class="right" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end"><div class="seg" role="group" aria-label="Order tickets by"><button type="button" data-tsort="time" aria-pressed="${!byPrio}">By time</button><button type="button" data-tsort="prio" aria-pressed="${byPrio}">By priority</button></div><input type="search" id="ticketQ" class="qbox" placeholder="Search order #, reference, customer, carrier…" aria-label="Search pick tickets" autocomplete="off" value="${esc(ticketQuery)}"></div></div>
     ${tq ? `<p class="muted" style="margin:0 0 10px">${ts.length ? `${plural(ts.length, 'ticket')} match "${esc(ticketQuery.trim())}" across all pickers.` : `No ticket matches "${esc(ticketQuery.trim())}". Orders not in the plan yet are on the Order Intake tab.`}</p>` : ''}
     ${byPrio ? `<p class="muted" style="margin:0 0 10px">Sorted by the Picker Group Board rules and grouped under each group's numbered priority (Etek: 1 VCDF cut-in, 2 Previous orders, 3 LTL, 4 Drop). R = Rush and H = On hold, set with Adjust.</p>` : ''}
-    <div class="picker-tabs"><button type="button" data-sel="all" aria-pressed="${all}"><b>All tickets</b><small>${plural(p.tasks.length, 'ticket')} · every picker</small></button>${p.pickers.map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
+    <div class="picker-tabs"><button type="button" data-sel="all" aria-pressed="${all}"><b>All tickets</b><small>${plural(p.tasks.length, 'ticket')} · every picker</small></button>${[...p.pickers].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map(x => { const xs = p.tasks.filter(t => t.picker === x.id); const d = aggDone(xs); return `<button type="button" data-sel="${x.id}" aria-pressed="${x.id === selPicker}"><b>${esc(x.name)}</b><small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) + ' · ' : ''}${plural(xs.length, 'ticket')} · ${(d.pct * 100).toFixed(0)}% packed</small></button>`; }).join('')}</div>
   </div>
   ${ts.length ? ts.map((t, i) => { const o = t.order; const dn = taskDone(t); const editing = packing === t.id; return `${tierHead(t, i)}<div class="ticket ${dn ? 'done' : ''}" id="tk-${esc(t.id)}">
     <div class="seq" ${byPrio ? `title="Priority ${t.rank} in ${esc(groupOf(o.group).name)}"` : ''}>${byPrio ? t.rank || '—' : showWho ? (p.tasks.filter(x => x.picker === t.picker).sort(tOrd).indexOf(t) + 1 || '—') : i + 1}<small>${isFinite(t.start) ? fmt12(t.start) : settings.autoSchedule ? 'not planned' : listStage(t)[1]}</small>${showWho ? `<small class="who">${esc(pickerById(t.picker)?.name || 'No picker')}</small>` : ''}</div>

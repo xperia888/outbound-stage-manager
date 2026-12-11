@@ -120,6 +120,8 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.click('#liveBtn'); await sleep(1200);
     await planner.click('nav.tabs button[data-view="tickets"]');
     const picker = await planner.$$eval('.picker-tabs button', bs => bs.map(b => b.textContent));
+    const names = await planner.$$eval('.picker-tabs button:not([data-sel="all"]) b', bs => bs.map(b => b.textContent));
+    ok(names.length > 1 && names.join('|') === [...names].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' })).join('|'), 'picker tickets list pickers A to Z: ' + names.join(', '));
     console.log('  pickers:', picker.join(' / '));
     // find ticket DN-A3
     const sel = await planner.evaluate(() => { const n = document.querySelectorAll('.picker-tabs button').length; for (let i = 0; i < n; i++) { const b = document.querySelectorAll('.picker-tabs button')[i]; const t = b.textContent; b.click(); if (document.getElementById('tk-DN-A3')) return t; } return ''; });   // each click re-renders the tabs
@@ -369,8 +371,11 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     } else ok(false, 'no unplanned order left to test the scan-to-add');
     await planner.click('nav.tabs button[data-view="dash"]');
     ok(/DN-C1[\s\S]*Packed[\s\S]*David L\./.test(await planner.textContent('#v-dash tbody')), 'Picklists board shows DN-C1 packed by David L.');
+    const mon = new Date().toLocaleString('en-US', { month: 'short' });
+    const c1 = await planner.evaluate(() => { const r = [...document.querySelectorAll('#v-dash tbody tr')].find(x => /DN-C1/.test(x.textContent)); return r ? [...r.cells].slice(6, 9).map(c => c.textContent) : []; });
+    ok(c1.length === 3 && c1.every(t => new RegExp('^' + mon + ' \\d{1,2}, \\d{1,2}:\\d{2}\\s?[AP]M$').test(t)), 'Picklists times show the date too: ' + c1.join(' / '));
     await planner.screenshot({ path: path.join(OUT, 'planner-picklists.png') });
-    ok(await planner.evaluate(() => { const r = document.querySelector('header.top').getBoundingClientRect(); return r.left === 0 && r.top === 0 && r.width === innerWidth - (innerWidth - document.documentElement.clientWidth); }), 'planner header runs edge to edge (no gap at the top or side)');
+    ok(await planner.evaluate(() => { const r = document.querySelector('header.top').getBoundingClientRect(); const help = document.getElementById('ohelp-bar'); const above = help ? help.getBoundingClientRect().bottom : 0; return r.left === 0 && Math.abs(r.top - above) < 0.5 && r.width === innerWidth - (innerWidth - document.documentElement.clientWidth); }), 'planner header runs edge to edge (no gap at the top or side; the How to use bar may sit above it)');
     // picker names typed several ways: same name (case / dots / spaces) is merged by itself, look-alikes wait in Rules
     {
       const cur = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).settings || {};
