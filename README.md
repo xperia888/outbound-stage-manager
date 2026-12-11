@@ -28,6 +28,13 @@ Outbound pallet management app: ONUS-ONT Outbound Pallet Staging Manager (v2). A
 | `pick-dash.js` | Dashboard numbers for the board (from the plan, Scan Station times and Rules); tested in `tests/pick-dash.test.mjs` |
 | `pick-rules.js`, `pick-cloud.js`, `pick-theme.css` | Shared by the two pick pages: priority rules, backend connection, theme |
 
+## How to use this page (built-in help)
+
+Every page has short instructions with screenshots at the top:
+- **Staging, Order Intake, Pick Planner, Picker Group Board:** a slim **? How to use this page** bar above the header. It's collapsed until clicked, and each device remembers whether it was left open. Opened, it shows numbered steps, and clicking a screenshot shows it full size (Esc closes it).
+- **TV dashboard:** a **? Help** button next to **3D** opens the same steps over the screen, so the 1920×1080 layout doesn't move.
+- **Files:** the text is in `help.js` (one section per page); the screenshots are in `help/`. They're taken on a test board, never real data. After changing a page, run `python3 tests/e2e/help_shots.py` to retake them, then `python3 tests/e2e/help_check.py` to check the help on every page.
+
 ## One board on every link
 
 Both links show the same board, stored in one Google Sheet:

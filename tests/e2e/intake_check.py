@@ -849,9 +849,9 @@ async def main():
         d = dump(); hdr = d['Orders'][0]
         rowsd = {r[0]: dict(zip(hdr, r)) for r in d['Orders'][1:]}
         record('Batch ship / appt date: only the selected orders get the date; Entered By unchanged',
-               is_date and rowsd['DN-PDA-7']['Ship / Appt Date'] == '2026-12-03' and rowsd['DN-PDA-8']['Ship / Appt Date'] == '2026-12-03'
-               and rowsd['DN-PDA-7']['Entered By'] == 'Amy' and sum(1 for r in rowsd.values() if r['Ship / Appt Date'] == '2026-12-03') == 2,
-               [rowsd['DN-PDA-7'].get('Ship / Appt Date'), rowsd['DN-PDA-7'].get('Entered By')])
+               is_date and rowsd['DN-PDA-7']['Schedule Pickup Date'] == '2026-12-03' and rowsd['DN-PDA-8']['Schedule Pickup Date'] == '2026-12-03'
+               and rowsd['DN-PDA-7']['Entered By'] == 'Amy' and sum(1 for r in rowsd.values() if r['Schedule Pickup Date'] == '2026-12-03') == 2,
+               [rowsd['DN-PDA-7'].get('Schedule Pickup Date'), rowsd['DN-PDA-7'].get('Entered By')])
         await pg.click('#select-btn')
 
         await pg.click('#signout-btn'); await pg.wait_for_timeout(150); await pg.click('#confirm-yes'); await pg.wait_for_timeout(300)
