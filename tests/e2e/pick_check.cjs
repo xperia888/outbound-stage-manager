@@ -348,6 +348,22 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
         const sp = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status[preId] || {};
         ok(/assigned to/.test(await planner.textContent('#v-scan .msg')) && sp.s === 'picking' && sp.driver, 'auto: 1st scan of a pre-assigned list assigns its picker: ' + sp.driver);
       } else ok(false, 'DN-P1 not on the Picklists board as Not assigned');
+      // Many lists, one driver: tap the driver once, then every scan goes to them; a packed list is left alone
+      await planner.click('[data-smode="many"]');
+      await planner.fill('#scanIn', 'DN-C1'); await planner.press('#scanIn', 'Enter'); await sleep(200);
+      ok(/Tap the driver first/.test(await planner.textContent('#v-scan .msg')), 'many lists: scanning before choosing a driver asks for the driver');
+      const many = await planner.evaluate(() => [...document.querySelectorAll('#v-dash tbody tr')].filter(tr => /Not assigned|Picking/.test(tr.textContent)).map(tr => tr.querySelector('td').textContent.trim()).slice(0, 2));
+      await planner.evaluate(() => [...document.querySelectorAll('[data-batchdriver]')].find(b => /^Maria G\./.test(b.textContent)).click()); await sleep(200);
+      ok(/Maria G\./.test(await planner.textContent('#batchName')) && await planner.evaluate(() => document.activeElement.id === 'scanIn'), 'many lists: driver chosen, scan box ready');
+      for (const id of many) { await planner.fill('#scanIn', id); await planner.press('#scanIn', 'Enter'); await sleep(900); }
+      await planner.fill('#scanIn', 'DN-C1'); await planner.press('#scanIn', 'Enter'); await sleep(600);
+      ok(/already packed/.test(await planner.textContent('#v-scan .msg')), 'many lists: a packed picklist is not changed');
+      const sm = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status;
+      ok(many.length === 2 && many.every(id => (sm[id] || {}).s === 'picking' && sm[id].driver === 'Maria G.') && (sm['DN-C1'] || {}).s === 'packed' && /2 picklists in this batch/.test(await planner.textContent('#batchCard')),
+        'many lists: ' + many.join(', ') + ' both assigned to Maria G. in one go');
+      await planner.screenshot({ path: path.join(OUT, 'scan-many.png') });
+      await planner.click('#batchDone'); await sleep(200);
+      ok(/Done: 2 picklists assigned to Maria G\./.test(await planner.textContent('#v-scan .msg')) && !(await planner.$('#batchName')), 'many lists: Done ends the batch');
     } else ok(false, 'no unassigned picklist left for the auto scan test');
     await sleep(800); await board.click('#tLive'); await sleep(1000);
     const savedC1 = (((await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).plan || {}).lists || []).find(l => l.id === 'DN-C1') || {};
