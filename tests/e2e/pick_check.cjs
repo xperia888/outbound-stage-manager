@@ -349,6 +349,8 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       const letters = await planner.$$eval('.drv-letter', els => els.map(e => [e.querySelector('b').textContent, [...e.querySelectorAll('[data-driver]')].map(b => b.dataset.driver)]));
       ok(letters.length > 1 && letters.every(([l, ns]) => ns.length && ns.every(n => n.trim()[0].toUpperCase() === l)) && letters.map(x => x[0]).join('') === letters.map(x => x[0]).sort().join(''), 'drivers grouped A-Z by first letter: ' + letters.map(([l, ns]) => l + ':' + ns.join('/')).join(' '));
       await planner.screenshot({ path: path.join(OUT, 'scan-drivers.png') });
+      const drvFit = await planner.evaluate(() => { const bs = [...document.querySelectorAll('.drivers button')]; return { cols: new Set(bs.map(b => Math.round(b.getBoundingClientRect().left))).size, bottom: Math.max(...bs.map(b => b.getBoundingClientRect().bottom + scrollY)), vh: innerHeight }; });
+      ok(drvFit.cols > 1 && drvFit.bottom <= drvFit.vh, 'every driver fits on one screen in columns: ' + JSON.stringify(drvFit));
       await planner.fill('#scanIn', autoId); await planner.press('#scanIn', 'Enter'); await sleep(300);
       ok(await planner.$('.drivers button') && /stays on this step/.test(await planner.textContent('.scan-card')) && (((await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status[autoId] || {}).s || 'waiting') === 'waiting', 'auto: scanning again without choosing a driver stays on the 1st step');
       await planner.evaluate(() => [...document.querySelectorAll('.drivers button')].find(b => /^David L\./.test(b.textContent)).click()); await sleep(800);
