@@ -62,11 +62,11 @@ const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -190,6 +190,7 @@ function runRequest_(req, role) {
     case 'deleteOrders': return deleteOrders_(args[0], args[1]);
     case 'setShipDates': return setShipDates_(args[0], args[1], args[2]);
     case 'setShippedDates': return setShippedDates_(args[0], args[1]);
+    case 'setPicklistBack': return setPicklistBack_(args[0], args[1], args[2]);
     case 'orderProgress': return orderProgress_();
     case 'intakeStatus': return intakeStatus_(role);
     case 'listImportTemplates': return listImportTemplates_();
@@ -2569,6 +2570,43 @@ function setPickStatus_(listId, status, by, pallets, driver) {
     writePickDoc_(sheet, rows, 'status', map);
     SpreadsheetApp.flush();
     return { ok: true, status: map };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Paperwork: the printed picklist came back to the office. The Scan Station's driver assignment is the "sent out" scan
+ * (assignedAt); this stamps paperBackAt / paperBackBy on the same status entry. undo: true takes the stamp off.
+ */
+function setPicklistBack_(listId, by, undo) {
+  const want = pickText_(listId).trim().toUpperCase().replace(/\s+/g, '');
+  const who = pickText_(by).trim();
+  if (!want) return { ok: false, error: 'Scan or type a picklist number' };
+  if (!who && !undo) return { ok: false, error: 'Enter your name first' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getPickSheet_();
+    const rows = readPickRows_(sheet);
+    const doc = readPickDoc_(rows, 'status');
+    const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
+    const id = Object.keys(map).find(k => k.toUpperCase() === want);
+    if (!id) {
+      const parts = Object.keys(map).filter(k => k.toUpperCase().replace(/-\d{1,2}$/, '') === want);
+      if (parts.length) return { ok: false, error: 'Order ' + want + ' has ' + parts.length + ' picklists (' + parts.join(', ') + '). Scan the picklist number.', parts: parts };
+      return { ok: false, notAssigned: true, error: want + ' was never assigned to a driver at the Scan Station, so it was not sent out yet.' };
+    }
+    const e = Object.assign({}, map[id]);
+    if (undo) { delete e.paperBackAt; delete e.paperBackBy; }
+    else if (e.paperBackAt) return { ok: true, id: id, already: true, entry: e };
+    else { e.paperBackAt = new Date().toISOString(); e.paperBackBy = who.slice(0, 80); }
+    map[id] = e;
+    writePickDoc_(sheet, rows, 'status', map);
+    SpreadsheetApp.flush();
+    return { ok: true, id: id, entry: e };
   } catch (err) {
     return { ok: false, error: String(err) };
   } finally {

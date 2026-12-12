@@ -258,6 +258,13 @@
     .stat.new { border-top: 3px solid var(--teal); } .stat.update { border-top: 3px solid var(--sky); }
     .stat.skip { border-top: 3px solid var(--line-strong); } .stat.error { border-top: 3px solid var(--bad); }
     .preview-wrap { max-height: 440px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+    .paper-form { display: flex; gap: 10px; }
+    .paper-form input { flex: 1; font-size: 20px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 10px; font-family: ui-monospace, monospace; }
+    .paper-form input:focus { outline: none; border-color: var(--slate-900); }
+    .paper-note { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-weight: 700; font-size: 13px; }
+    .paper-note.ok { background: var(--good-soft); color: var(--good); } .paper-note.bad { background: var(--bad-soft, #fee2e2); color: var(--bad); }
+    .paper-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    @media (max-width: 900px) { .paper-grid { grid-template-columns: 1fr; } }
     .err-text { color: var(--bad); font-size: 12px; font-weight: 600; }
 
     /* Drag-and-match */
@@ -458,6 +465,7 @@
         <button type="button" data-view="orders" class="active">Orders</button>
         <button type="button" data-view="form">+ New Order</button>
         <button type="button" data-view="import">Import from WMS</button>
+        <button type="button" data-view="paper">Picklists Back</button>
         <button type="button" data-view="reports">Reports</button>
         <button type="button" data-view="api">API Connector</button>
     </nav>
@@ -742,6 +750,24 @@
     </section>
 
     <!-- ============================== REPORTS ============================== -->
+    <section id="view-paper" class="hidden">
+        <div class="card" style="margin-bottom:16px">
+            <div class="card-head"><div><h2>Picklist back in the office</h2>
+                <p>Scan each printed picklist when it comes back. Sent out = the driver was assigned at the Pick Planner's Scan Station; this scan marks it back, with the time and your name.</p></div>
+                <button type="button" class="btn" id="paper-refresh">Refresh</button></div>
+            <div class="card-body">
+                <form id="paper-form" class="paper-form" autocomplete="off"><input type="text" id="paper-in" placeholder="Scan picklist #" aria-label="Picklist number" autocapitalize="characters" spellcheck="false"><button type="submit" class="btn dark">Mark back</button></form>
+                <div id="paper-msg" class="paper-msg" aria-live="polite"></div>
+            </div>
+        </div>
+        <div class="paper-grid">
+            <div class="card"><div class="card-head"><div><h2>Still out <span class="chip waiting" id="paper-out-n">0</span></h2><p>Assigned to a driver, not back yet. Oldest first.</p></div></div>
+                <div class="card-body" id="paper-out"></div></div>
+            <div class="card"><div class="card-head"><div><h2>Back today <span class="chip shipped" id="paper-back-n">0</span></h2><p>Newest first. Undo if one was scanned by mistake.</p></div></div>
+                <div class="card-body" id="paper-back"></div></div>
+        </div>
+    </section>
+
     <section id="view-reports" class="hidden">
         <div class="card">
             <div class="card-head" id="report-controls">
@@ -971,7 +997,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.70';
+    const APP_VERSION = '1.71';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1216,7 +1242,7 @@
     let currentView = 'orders';
     function showView(view) {
         currentView = view;
-        ['orders', 'form', 'import', 'reports', 'api'].forEach(v => $('view-' + v).classList.toggle('hidden', v !== view));
+        ['orders', 'form', 'import', 'paper', 'reports', 'api'].forEach(v => $('view-' + v).classList.toggle('hidden', v !== view));
         document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
         window.scrollTo(0, 0);
     }
@@ -1232,6 +1258,62 @@
         else showView(b.dataset.view);
         if (b.dataset.view === 'import' && currentKey()) loadImportTemplates();
         if (b.dataset.view === 'reports' && currentKey() && !reportData) runReport();
+        if (b.dataset.view === 'paper') { if (currentKey()) loadPaper(); setTimeout(() => $('paper-in').focus(), 0); }
+    });
+
+    // ===================================================================================
+    // Picklists back: the printed picklist returns to the office (2nd scan; the Scan Station's driver assignment is the 1st)
+    // ===================================================================================
+    let paper = { status: {}, lists: {}, loaded: false };
+    async function loadPaper() {
+        if (!currentKey()) { showSignIn(); return; }
+        $('paper-refresh').disabled = true;
+        const r = await cloud('loadPickPlan');
+        $('paper-refresh').disabled = false;
+        if (!r.ok) { paperMsg(r.error || 'Could not load the pick plan', false); return; }
+        const lists = {};
+        ((r.plan && r.plan.lists) || []).forEach(l => { lists[String(l.id).toUpperCase()] = l; });
+        paper = { status: r.status || {}, lists, loaded: true };
+        renderPaper();
+    }
+    function paperMsg(text, ok) { $('paper-msg').innerHTML = text ? `<div class="paper-note ${ok ? 'ok' : 'bad'}">${esc(text)}</div>` : ''; }
+    function renderPaper() {
+        const rows = Object.keys(paper.status).map(id => Object.assign({ id }, paper.status[id] || {})).filter(e => e.assignedAt);
+        const out = rows.filter(e => !e.paperBackAt).sort((a, b) => Date.parse(a.assignedAt) - Date.parse(b.assignedAt));
+        const today = new Date().toDateString();
+        const back = rows.filter(e => e.paperBackAt && new Date(e.paperBackAt).toDateString() === today).sort((a, b) => Date.parse(b.paperBackAt) - Date.parse(a.paperBackAt));
+        const stLabel = { picking: 'Picking', picked: 'Picked', packed: 'Packed' };
+        const ctn = id => { const l = paper.lists[String(id).toUpperCase()]; return l && l.cartons != null ? l.cartons : ''; };
+        $('paper-out-n').textContent = out.length; $('paper-back-n').textContent = back.length;
+        $('paper-out').innerHTML = out.length ? `<div class="table-wrap"><table class="fit"><thead><tr><th>Picklist #</th><th>Driver</th><th>Sent out</th><th>Out for</th><th>Status</th><th class="num">Ctn</th></tr></thead><tbody>${out.map(e =>
+            `<tr data-paper-out="${esc(e.id)}"><td><b class="mono">${esc(e.id)}</b></td><td>${esc(e.driver || '—')}</td><td>${esc(fmtShort(Date.parse(e.assignedAt)))}</td><td>${esc(ageText(Date.parse(e.assignedAt)))}</td><td><span class="chip ${e.s === 'picking' ? 'waiting' : e.s === 'packed' ? 'shipped' : 'staged'}">${esc(stLabel[e.s] || e.s || '')}</span></td><td class="num">${esc(ctn(e.id))}</td></tr>`).join('')}</tbody></table></div>`
+            : `<p class="sub2">${paper.loaded ? 'Every assigned picklist is back.' : 'Loading…'}</p>`;
+        $('paper-back').innerHTML = back.length ? `<div class="table-wrap"><table class="fit"><thead><tr><th>Picklist #</th><th>Driver</th><th>Back</th><th>By</th><th></th></tr></thead><tbody>${back.map(e =>
+            `<tr data-paper-back="${esc(e.id)}"><td><b class="mono">${esc(e.id)}</b></td><td>${esc(e.driver || '—')}</td><td>${esc(fmtShort(Date.parse(e.paperBackAt)))}</td><td>${esc(e.paperBackBy || '')}</td><td><button type="button" class="btn" data-paper-undo="${esc(e.id)}">Undo</button></td></tr>`).join('')}</tbody></table></div>`
+            : '<p class="sub2">None yet today.</p>';
+    }
+    $('paper-refresh').addEventListener('click', loadPaper);
+    $('paper-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const code = $('paper-in').value.trim();
+        $('paper-in').value = ''; $('paper-in').focus();
+        if (!code) return;
+        if (!(await ensureName())) return;
+        paperMsg('Saving ' + code + '…', true);
+        const r = await cloud('setPicklistBack', [code, userName]);
+        if (!r.ok) { paperMsg(r.error || 'Could not save', false); return; }
+        if (r.entry) paper.status[r.id] = r.entry;
+        paperMsg(r.already ? `${r.id} was already back (${fmtShort(Date.parse(r.entry.paperBackAt))}${r.entry.paperBackBy ? ' · ' + r.entry.paperBackBy : ''}).` : `${r.id} is back in the office${r.entry.driver ? ' · driver ' + r.entry.driver : ''}.`, true);
+        renderPaper();
+    });
+    $('paper-back').addEventListener('click', async e => {
+        const b = e.target.closest('[data-paper-undo]'); if (!b) return;
+        b.disabled = true;
+        const r = await cloud('setPicklistBack', [b.dataset.paperUndo, userName, true]);
+        if (!r.ok) { paperMsg(r.error || 'Could not undo', false); b.disabled = false; return; }
+        if (r.entry) paper.status[r.id] = r.entry;
+        paperMsg(`${r.id} is marked out again.`, true);
+        renderPaper();
     });
 
     // ===================================================================================
