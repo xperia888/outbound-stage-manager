@@ -169,8 +169,10 @@ tr.done td.ord { text-decoration: line-through; }
 .batch-bar small { color: var(--muted); font-size: 12px; }
 .batch-bar .right { margin-left: auto; display: flex; gap: 8px; }
 .batch-list { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: 14px; }
-.picker-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-.picker-tabs button { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 8px 12px; cursor: pointer; text-align: left; display: grid; gap: 2px; min-width: 120px; }
+.picker-tabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.picker-tabs button { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 5px 9px; cursor: pointer; text-align: left; display: grid; gap: 1px; min-width: 0; font-size: 13px; }
+.picker-tabs button b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-tabs small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .picker-tabs button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--accent); }
 .picker-tabs small { color: var(--muted); font-size: 11px; }
 .ticket { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 14px; padding: 12px 16px; align-items: center; }
@@ -246,23 +248,30 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 .scan-form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .scan-form input { flex: 1 1 260px; min-width: 0; padding: 12px 14px; border: 2px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--ink); font-family: var(--f-mono); font-size: 20px; }
 .scan-card { display: grid; gap: 14px; }
+/* while the driver grid is open, the rest of the Scan Station tightens up so every driver fits on one screen */
+#v-scan.drv-open .scan-modes button { padding: 6px 10px; }
+#v-scan.drv-open .scan-modes button small { display: none; }
+#v-scan.drv-open .scan-form { margin-top: 8px; }
+#v-scan.drv-open .scan-form input { padding: 7px 12px; font-size: 18px; }
+#v-scan.drv-open .panel { padding-top: 10px; padding-bottom: 10px; }
+#v-scan.drv-open .panel-h { margin-bottom: 6px; }
+#v-scan.drv-open .scan-card { gap: 8px; }
+#v-scan.drv-open .scan-fields b.big { font-size: 22px; }
 .scan-fields { display: flex; flex-wrap: wrap; gap: 10px 36px; }
 .scan-fields div { display: grid; gap: 2px; }
 .scan-fields span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .scan-fields b { font-family: var(--f-mono); font-size: 20px; }
 .scan-fields b.big { font-size: 30px; }
-.drivers { display: flex; flex-wrap: wrap; gap: 8px; }
-.drivers button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 10px 16px; font: inherit; font-weight: 700; font-size: 15px; cursor: pointer; min-width: 110px; text-align: left; }
-.drivers button small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+.drivers { display: grid; gap: 3px; }
+.drivers button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 6px; padding: 4px 8px; font: inherit; font-weight: 700; font-size: 13.5px; line-height: 1.2; cursor: pointer; text-align: left; display: flex; align-items: baseline; gap: 6px; width: 100%; min-width: 0; }
+.drivers button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drivers button small { margin-left: auto; font-weight: 400; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .drivers button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 .drivers button[aria-pressed="true"] small { color: var(--surface); }
-.drv-groups { display: grid; gap: 10px; }
-.fix-name { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.fix-name > b { flex-basis: 100%; } .fix-name .field { min-width: 200px; } .fix-name .help { flex-basis: 100%; }
-.drv-letter { display: grid; grid-template-columns: 34px 1fr; gap: 10px; align-items: start; }
-.drv-letter > b { font-family: var(--f-mono); font-size: 20px; line-height: 1; padding-top: 10px; color: var(--accent-ink); text-align: center; }
-.drv-jump { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.drv-jump button { background: var(--surface); cursor: pointer; font-family: var(--f-mono); font-weight: 800; font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); text-decoration: none; }
+/* every driver on one screen: A–Z letter blocks flow down newspaper-style columns */
+.drv-groups { columns: 128px auto; column-gap: 10px; }
+.drv-letter { break-inside: avoid; margin: 0 0 6px; }
+.drv-letter > b { display: block; font-family: var(--f-mono); font-size: 12px; line-height: 1; padding: 0 0 2px 2px; color: var(--accent-ink); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .drivers button.mine { border-color: var(--accent); }
 .pal-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .pal-form input { width: 120px; padding: 10px 12px; border: 2px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--ink); font-family: var(--f-mono); font-size: 22px; }
@@ -1371,9 +1380,9 @@ function renderScan(keepFocus) {
     const letterOf = x => (String(x.name || '').trim().charAt(0) || '#').toUpperCase();
     const byLetter = new Map();
     roster.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' })).forEach(x => { const l = letterOf(x); if (!byLetter.has(l)) byLetter.set(l, []); byLetter.get(l).push(x); });
-    const btn = x => `<button type="button" class="${mine.includes(x) ? 'mine' : ''}" ${attr}="${esc(x.name)}" aria-pressed="${!!pressed && key(pressed) === key(x.name)}">${esc(x.name)}<small>${PR.groupsOf(x).length ? esc(groupsLabel(x)) : 'Any group'} · ${p.tasks.filter(y => y.picker === x.id && listStage(y)[0] === 'picking').length} picking</small></button>`;
-    return `${byLetter.size > 4 ? `<nav class="drv-jump" aria-label="Jump to letter">${[...byLetter.keys()].map(l => `<button type="button" data-drvjump="${esc(l)}">${esc(l)}</button>`).join('')}</nav>` : ''}
-      <div class="drv-groups">${[...byLetter].map(([l, xs]) => `<div class="drv-letter" id="drv-${esc(l)}"><b>${esc(l)}</b><div class="drivers">${xs.map(btn).join('')}</div></div>`).join('')}</div>`;
+    const btn = x => { const n = p.tasks.filter(y => y.picker === x.id && listStage(y)[0] === 'picking').length;
+      return `<button type="button" class="${mine.includes(x) ? 'mine' : ''}" ${attr}="${esc(x.name)}" aria-pressed="${!!pressed && key(pressed) === key(x.name)}" title="${esc(x.name)} · ${PR.groupsOf(x).length ? esc(groupsLabel(x)) : 'Any group'} · ${n} picking"><span>${esc(x.name)}</span>${n ? `<small title="lists picking now">${n}</small>` : ''}</button>`; };
+    return `<div class="drv-groups">${[...byLetter].map(([l, xs]) => `<div class="drv-letter" id="drv-${esc(l)}"><b>${esc(l)}</b><div class="drivers">${xs.map(btn).join('')}</div></div>`).join('')}</div>`;
   };
   if (scanMode === 'many') {
     body = batchDriver
@@ -1411,6 +1420,7 @@ function renderScan(keepFocus) {
   <div class="panel"><div class="panel-h"><h2>Recent scans</h2><span class="hint">On this device</span></div>
     ${scanLog.length ? `<ul class="scan-log">${scanLog.map(l => `<li><time>${l.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time><span>${esc(l.text)}</span></li>`).join('')}</ul>` : '<p class="muted" style="margin:0">Nothing scanned yet.</p>'}
   </div>`;
+  el.classList.toggle('drv-open', !!el.querySelector('.drv-groups'));
   if (!keepFocus || !el.hidden) {
     const f = t && mode === 'pack' ? $('#palIn') : t && mode === 'finish' ? $('#confirmPickBtn') : $('#scanIn');
     if (f && !el.hidden) { f.focus(); if (f.id === 'palIn') f.select(); }   // a pallet count already there is replaced by what is typed or scanned
@@ -1698,7 +1708,6 @@ document.addEventListener('click', e => {
   if (nm) { const u = (nameReview || []).find(x => x.pair === nm.dataset.namemerge); if (u) { const to = nm.dataset.to, from = [u.a.name, u.b.name].filter(n => n !== to); nameReview = nameReview.filter(x => x !== u); mergeNames(from, to).then(() => { nameReview = null; renderAll(); }); } return; }
   const ns = e.target.closest('[data-notsame]');
   if (ns) { const l = store.get('opp.notsame', []) || []; l.push(ns.dataset.notsame); store.set('opp.notsame', l); nameReview = null; renderRules(); return; }
-  const dj = e.target.closest('[data-drvjump]'); if (dj) { const g = document.getElementById('drv-' + dj.dataset.drvjump); if (g) g.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
   const bd = e.target.closest('[data-batchdriver]'); if (bd) { batchDriver = bd.dataset.batchdriver; batchLists = []; scanMsg = { ok: true, text: `Scan each picklist for ${batchDriver}.` }; renderScan(); return; }
   if (e.target.closest('#batchChange')) { batchDriver = ''; batchLists = []; scanMsg = null; renderScan(); return; }
   if (e.target.closest('#batchDone')) { const n = batchLists.length, d = batchDriver; batchDriver = ''; batchLists = []; scanMsg = n ? { ok: true, text: `Done: ${plural(n, 'picklist')} assigned to ${d}.` } : null; if (n) logScan(scanMsg.text); renderScan(); return; }
