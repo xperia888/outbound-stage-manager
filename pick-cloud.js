@@ -171,7 +171,8 @@
       if (e.s === 'packed') packed[id] = Number(e.pallets) || 0;
       else if (e.s === 'picking' || e.s === 'picked') status[id] = e.s;
       if (e.s === 'picking' || e.s === 'picked' || e.s === 'packed') info[id] = { driver: e.driver || '', assignedAt: e.assignedAt || '', assignedBy: e.assignedBy || '',
-        pickedAt: e.pickedAt || '', pickedBy: e.pickedBy || '', packedAt: e.packedAt || '', packedBy: e.packedBy || '' };
+        pickedAt: e.pickedAt || '', pickedBy: e.pickedBy || '', packedAt: e.packedAt || '', packedBy: e.packedBy || '',
+        paperBackAt: e.paperBackAt || '', paperBackBy: e.paperBackBy || '' };
     });
     return { status, packed, info };
   }

@@ -317,6 +317,28 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await planner.fill('#palIn', '3'); await planner.press('#palIn', 'Enter'); await sleep(1200);
     const st = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
     ok(st.s === 'packed' && st.pallets === 3 && st.driver === 'David L.' && st.assignedAt && st.pickedAt && st.packedAt, 'Sheet has driver, pallets and every step: ' + JSON.stringify(st).slice(0, 160));
+    // Order Intake → Picklists Back: the driver assignment is the "sent out" scan, the office scan marks it back
+    {
+      const ip = await mk('Office Kim'); await ip.goto('http://pick.test/intake.html'); await sleep(1500);
+      await ip.click('#tabs button[data-view="paper"]'); await sleep(1500);
+      ok(/DN-C1/.test(await ip.textContent('#paper-out')) && /David L\./.test(await ip.textContent('#paper-out')), 'Picklists Back: DN-C1 (assigned to David L.) is listed as still out');
+      ok(await ip.evaluate(() => document.activeElement.id === 'paper-in'), 'Picklists Back: scan box is ready');
+      await ip.fill('#paper-in', 'dn-c1'); await ip.press('#paper-in', 'Enter'); await sleep(1200);
+      const pb = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
+      ok(/DN-C1 is back in the office/.test(await ip.textContent('#paper-msg')) && /DN-C1/.test(await ip.textContent('#paper-back')) && !/DN-C1/.test(await ip.textContent('#paper-out'))
+        && pb.paperBackAt && pb.paperBackBy === 'Office Kim' && pb.s === 'packed' && pb.driver === 'David L.', 'Picklists Back: scan marks DN-C1 back (time + who saved, status and driver kept): ' + JSON.stringify(pb).slice(0, 140));
+      await ip.fill('#paper-in', 'DN-C1'); await ip.press('#paper-in', 'Enter'); await sleep(1000);
+      ok(/already back/.test(await ip.textContent('#paper-msg')), 'Picklists Back: scanning it again says it is already back');
+      await ip.fill('#paper-in', 'NOPE-9'); await ip.press('#paper-in', 'Enter'); await sleep(1000);
+      ok(/never assigned/.test(await ip.textContent('#paper-msg')), 'Picklists Back: a picklist never assigned is refused');
+      await ip.screenshot({ path: path.join(OUT, 'intake-paper.png') });
+      await ip.click('[data-paper-undo="DN-C1"]'); await sleep(1200);
+      const pu = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status['DN-C1'] || {};
+      ok(!pu.paperBackAt && pu.s === 'packed' && /DN-C1/.test(await ip.textContent('#paper-out')), 'Picklists Back: Undo marks it out again');
+      await ip.fill('#paper-in', 'DN-C1'); await ip.press('#paper-in', 'Enter'); await sleep(1000);
+      ok(ip.errs.length === 0, 'no page errors on Order Intake ' + ip.errs.join(' | '));
+      await ip.context().close();
+    }
     // a released order that was never arranged gets its picklist on the first scan
     // Auto (scanner left ready, nobody clicks a tab): the number of scans picks the step
     await planner.click('[data-smode="auto"]');
