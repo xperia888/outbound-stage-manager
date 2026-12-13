@@ -1,0 +1,10 @@
+// Cloudflare Workers static-assets config. Lets Cloudflare host this site
+// behind Cloudflare Access instead of GitHub Pages. There is no server code:
+// the Worker only serves the files in this folder.
+{
+  "name": "outbound-stage-manager",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./"
+  }
+}

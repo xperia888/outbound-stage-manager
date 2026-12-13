@@ -1,0 +1,11 @@
+# Repo files Cloudflare should not serve to the browser
+.git
+.github
+.gitignore
+.assetsignore
+wrangler.jsonc
+node_modules
+tests
+tools
+Code.gs
+*.md
