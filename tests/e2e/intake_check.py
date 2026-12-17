@@ -956,6 +956,39 @@ async def main():
         req({'fn': 'saveBoardState', 'args': [json.dumps(board), st_r.get('updatedAt', '')], 'key': 'ont-e2e', 'warehouse': 'ONT'})
         await pg.select_option('#status-filter', 'open')
 
+        # --- Import: a pick list with two carriers comes as one row per carrier ------------------
+        mc_csv = os.path.join(OUT, 'wms_multicarrier.csv')
+        td = time.strftime('%Y-%m-%d')
+        with open(mc_csv, 'w', newline='') as f:
+            f.write('Delivery No,Ship To Name,Ctns,Plts,ARN,Ship Via,Created Date,Remarks,Picked By,VRID,Order Ready\r\n'
+                    f'SPK-IMP-9,Parcel Co,12,1,,UPS,{td},,,,\r\n'
+                    f'SPK-IMP-9,Parcel Co,8,1,,FedEx,{td},,,,\r\n'
+                    f'SPK-IMP-8,Dup Co,5,1,,UPS,{td},,,,\r\n'
+                    f'SPK-IMP-8,Dup Co,6,1,,UPS,{td},,,,\r\n'
+                    f'SPK-MC-1,Parcel Co,20,,,UPS,{td},,,,\r\n')
+        await pg.click('#tabs button[data-view="import"]'); await pg.wait_for_timeout(200)
+        if await pg.is_visible('#imp-back-btn'): await pg.click('#imp-back-btn'); await pg.wait_for_timeout(150)
+        await pg.set_input_files('#imp-file', mc_csv); await pg.wait_for_timeout(500)
+        await pg.check('input[name=imp-mode][value=upsert]')
+        await pg.click('#imp-preview-btn'); await pg.wait_for_timeout(300)
+        counts = await pg.get_attribute('#imp-counts', 'data-summary') or ''
+        record('import: two rows of one pick list (UPS, FedEx) = 1 new order; same carrier twice = the 2nd row is a problem', counts == '2 new · 1 update · 0 skip · 1 with problems', counts)
+        pv_rows = await pg.evaluate("Object.fromEntries(imp.parsed.map(p => [p.o.orderNumber + (p.result === 'error' ? '!' : ''), [p.line, p.result, p.o.carrier || '', p.o.carrierSplit || '', p.o.cartons, p.o.pallets, p.problems.join('; '), p.note]]))")
+        record('preview combines them: UPS + FedEx, split UPS: 12; FedEx: 8, 20 cartons, 2 pallets', pv_rows.get('SPK-IMP-9', [])[2:6] == ['UPS + FedEx', 'UPS: 12; FedEx: 8', 20, 2], pv_rows.get('SPK-IMP-9'))
+        record('same Order # and same carrier: 2nd row flagged', 'Same Order # and carrier as row' in pv_rows.get('SPK-IMP-8!', [''] * 7)[6] and pv_rows.get('SPK-IMP-8', [''] * 2)[1] == 'new', (pv_rows.get('SPK-IMP-8'), pv_rows.get('SPK-IMP-8!')))
+        record('updating a split pick list with a one-carrier row keeps its carriers', pv_rows.get('SPK-MC-1', [''] * 8)[1] == 'update' and pv_rows['SPK-MC-1'][2] == '' and 'Keeps its carriers' in (pv_rows['SPK-MC-1'][7] or ''), pv_rows.get('SPK-MC-1'))
+        prev_txt = await pg.text_content('#imp-preview-body') or ''
+        record('preview shows "2 carriers" and the split', '2 carriers' in prev_txt and 'UPS: 12 · FedEx: 8' in prev_txt, prev_txt[:300])
+        await pg.screenshot(path=f'{OUT}/intake_import_multicarrier.png', full_page=True)
+        await pg.click('#imp-go-btn'); await pg.wait_for_timeout(2000)
+        rows = {x['Order #']: x for x in orders_rows()}
+        i9 = rows.get('SPK-IMP-9', {})
+        record('saved: Carrier Split, carrier, totals', i9.get('Carrier Split') == 'UPS: 12; FedEx: 8' and i9.get('Carrier') == 'UPS + FedEx' and i9.get('Cartons') == 20 and i9.get('Pallets') == 2, i9)
+        m1 = rows.get('SPK-MC-1', {})
+        record('re-import kept SPK-MC-1 carriers and split', m1.get('Carrier Split') == 'UPS: 12; FedEx: 8; USPS: 0' and m1.get('Carrier') == 'UPS + FedEx + USPS', m1)
+        record('the duplicate row was not imported (first one was)', rows.get('SPK-IMP-8', {}).get('Cartons') == 5, rows.get('SPK-IMP-8'))
+        await pg.evaluate("showView('orders')"); await pg.wait_for_timeout(200)
+
         await pg.click('#signout-btn'); await pg.wait_for_timeout(150); await pg.click('#confirm-yes'); await pg.wait_for_timeout(300)
         record('sign out clears the name for the next person', await pg.is_visible('#signin') and await pg.input_value('#signin-name') == '')
         record('no page errors', not errs, errs)
