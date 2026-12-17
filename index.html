@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.69</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.70</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -413,6 +413,9 @@
                     >
                     <datalist id="existing-orders-datalist"></datalist>
                 </div>
+
+                <!-- A pick list with more than one carrier: choose which carrier these pallets are for -->
+                <div id="quick-carrier-row" class="hidden items-center gap-1 flex-wrap" role="group" aria-label="Carrier for these pallets"></div>
 
                 <span id="quick-auto-suggest-badge" class="hidden sm:inline-flex items-center gap-1 font-mono-code text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-1 rounded-lg shrink-0" title="Auto-suggested lane (co-locates same order or picks empty lane first)">
                     <i data-lucide="sparkles" class="w-3 h-3 text-emerald-600"></i>
@@ -1081,6 +1084,16 @@
                         >
                             <i data-lucide="truck" class="w-3.5 h-3.5"></i>
                             <span id="detail-ship-whole-order-label">Ship Whole Order</span>
+                        </button>
+                        <button
+                            type="button"
+                            id="detail-ship-carrier-btn"
+                            onclick="handleShipCarrierFromDetailModal()"
+                            class="hidden inline-flex items-center gap-1 text-xs font-extrabold bg-violet-700 hover:bg-violet-600 text-white px-3 py-1.5 rounded-lg shadow-sm transition-colors cursor-pointer"
+                            title="Ship only this carrier's pallets of the pick list"
+                        >
+                            <i data-lucide="truck" class="w-3.5 h-3.5"></i>
+                            <span id="detail-ship-carrier-label">Ship carrier</span>
                         </button>
                         <button
                             type="button"
@@ -1987,7 +2000,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.69';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.70';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4163,6 +4176,30 @@
         /** A parcel lane already holding another carrier's pallets (putting this carrier there would mix them). */
         const parcelLaneHasOtherCarrier = (col, carrier) => Boolean(carrier) && isParcelLaneCol(col) && laneParcelCarriers(col).some(c => c !== carrier && c !== 'Parcel');
         /** S lanes and N09 sit next to the parcel lanes: overflow goes there first. */
+        // ---- Pick lists with more than one carrier (Order Intake "Carrier Split": "UPS: 12; FedEx: 8") ----
+        // Each carrier's pallets are staged in their own lanes; every pallet keeps its carrier.
+        function parseCarrierSplit(text) {
+            return String(text || '').split(/[;\n]+/).map(part => {
+                const m = /^\s*(.*?)\s*(?::\s*(\d+)\s*(?:ctn|cartons?)?)?\s*$/i.exec(part);
+                return m && m[1] ? { carrier: m[1].trim(), cartons: m[2] === undefined ? null : Number(m[2]) } : null;
+            }).filter(Boolean);
+        }
+        const sameCarrierName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+        /** The carriers of an order: its Carrier Split in Order Intake, plus any the floor added (on its pallets). */
+        function orderCarriers(ord) {
+            const intake = ord && ord !== 'UNASSIGNED' && typeof findIntakeOrder === 'function' ? findIntakeOrder(ord) : null;
+            const split = parseCarrierSplit(intake && intake.carrierSplit);
+            const list = split.length > 1 ? split.map(x => ({ carrier: x.carrier, cartons: x.cartons, fromIntake: true })) : [];
+            const onBoard = [...appState.pallets, ...(appState.shippedPallets || [])]
+                .filter(p => normalizeOrderNumber(p.orderNumber) === ord && String(p.carrier || '').trim() && !/\s\+\s/.test(p.carrier));
+            if (list.length || new Set(onBoard.map(p => String(p.carrier).trim().toLowerCase())).size > 1) {
+                onBoard.forEach(p => { if (!list.some(x => sameCarrierName(x.carrier, p.carrier))) list.push({ carrier: String(p.carrier).trim(), cartons: null, fromIntake: false }); });
+            }
+            return list;
+        }
+        const isMultiCarrierOrder = ord => orderCarriers(ord).length > 1;
+        /** A usable single carrier for a pallet of a multi-carrier pick list (not empty, not "UPS + FedEx"). */
+        const isSingleCarrier = c => Boolean(String(c || '').trim()) && !/\s\+\s/.test(String(c));
         const nearParcelLanes = col => /^S\d/i.test(String(col.name || '')) || /^N0?9[.\-]/i.test(String(col.name || ''));
 
         /**
@@ -4190,8 +4227,9 @@
                 const usedSpots = computeFloorSpotsUsed(colPallets);
                 const freeSpots = Math.max(0, cap - usedSpots);
                 const room = palletRoomInLane(col, is2x);
+                const byCarrierOnly = isSingleCarrier(carrierHint) && isMultiCarrierOrder(normOrd);
                 const sameOrderPeers = normOrd !== 'UNASSIGNED'
-                    ? colPallets.filter(p => normalizeOrderNumber(p.orderNumber) === normOrd).length
+                    ? colPallets.filter(p => normalizeOrderNumber(p.orderNumber) === normOrd && (!byCarrierOnly || sameCarrierName(p.carrier, carrierHint))).length
                     : 0;
                 return {
                     col,
@@ -4266,9 +4304,83 @@
             return (intake && intakeRemaining(intake)) || 1;
         }
 
+        // Carrier chosen in the quick bar for a multi-carrier pick list ('' = none / not needed)
+        let quickCarrier = '';
+        let quickCarrierOrder = '';
+        function renderQuickCarriers(raw) {
+            const row = document.getElementById('quick-carrier-row');
+            if (!row) return;
+            const ord = normalizeOrderNumber(raw || '');
+            if (ord !== quickCarrierOrder) { quickCarrier = ''; quickCarrierOrder = ord; }
+            const list = raw ? orderCarriers(ord) : [];
+            if (list.length < 2) { row.classList.add('hidden'); row.classList.remove('flex'); row.innerHTML = ''; quickCarrier = ''; return; }
+            const staged = c => appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord && sameCarrierName(p.carrier, c)).length;
+            row.innerHTML = `<span class="text-[10px] font-extrabold text-violet-800 uppercase tracking-wide">Carrier:</span>` + list.map(x => {
+                const on = sameCarrierName(quickCarrier, x.carrier);
+                return `<button type="button" data-qc="${escapeHtml(x.carrier)}" aria-pressed="${on}" title="${x.cartons != null ? x.cartons + ' carton(s) · ' : ''}${staged(x.carrier)} pallet(s) staged${x.fromIntake ? '' : ' · added on the floor'}"
+                    class="font-mono-code text-[11px] font-extrabold px-2 py-1 rounded-lg border cursor-pointer ${on ? 'bg-violet-700 text-white border-violet-700' : 'bg-violet-50 text-violet-900 border-violet-300 hover:bg-violet-100'}">${escapeHtml(x.carrier)}<span class="opacity-70 font-bold"> ${x.cartons != null ? x.cartons + 'c' : ''}${staged(x.carrier) ? ' · ' + staged(x.carrier) + 'p' : ''}</span></button>`;
+            }).join('') + `<button type="button" data-qc-other="1" class="text-[11px] font-bold px-2 py-1 rounded-lg border border-dashed border-violet-400 text-violet-800 bg-white hover:bg-violet-50 cursor-pointer" title="A carrier that isn't listed">Other…</button>`;
+            row.classList.remove('hidden'); row.classList.add('flex');
+        }
+        document.addEventListener('click', e => {
+            const b = e.target.closest && e.target.closest('#quick-carrier-row button');
+            if (!b) return;
+            const raw = document.getElementById('quick-order-input')?.value || '';
+            const pickIt = c => { quickCarrier = c; renderQuickCarriers(raw); autoPickBestAvailableLocation(true); focusPalletCount('quick-pallet-count'); };
+            if (b.dataset.qcOther) chooseCarrierModal(normalizeOrderNumber(raw), 0, pickIt, null, true);
+            else pickIt(b.dataset.qc);
+        });
+
+        /**
+         * Which carrier are these pallets for? One button per carrier of the pick list, plus "Other" (the floor
+         * can add a carrier that isn't in Order Intake). cb(carrier) on a choice; onCancel() otherwise.
+         */
+        function chooseCarrierModal(ord, n, cb, onCancel = null, otherOnly = false) {
+            document.getElementById('carrier-choose-modal')?.remove();
+            const list = orderCarriers(ord);
+            const staged = c => appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord && sameCarrierName(p.carrier, c)).length;
+            const m = document.createElement('div');
+            m.id = 'carrier-choose-modal';
+            m.className = 'fixed inset-0 z-[80] bg-slate-900/60 flex items-center justify-center p-3';
+            m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'cc-title');
+            m.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+                <div class="bg-violet-700 text-white px-4 py-3"><h3 id="cc-title" class="font-extrabold text-base">${otherOnly ? 'Add a carrier' : `Which carrier ${n ? `are these ${n} pallet${n === 1 ? '' : 's'}` : 'is this'} for?`}</h3>
+                    <div class="text-xs text-violet-100 font-mono-code">${escapeHtml(ord)} · ships with ${list.length} carriers — each carrier is staged in its own lanes</div></div>
+                <div class="p-4 flex flex-col gap-2">
+                    ${otherOnly ? '' : list.map(x => `<button type="button" data-cc="${escapeHtml(x.carrier)}" class="flex items-center justify-between gap-2 w-full min-h-[48px] px-3 rounded-xl border-2 border-violet-200 hover:border-violet-600 hover:bg-violet-50 text-left cursor-pointer">
+                        <span class="font-extrabold text-slate-900">${escapeHtml(x.carrier)}</span>
+                        <span class="text-xs text-slate-600">${x.cartons != null ? x.cartons + ' carton(s) · ' : ''}${staged(x.carrier)} pallet(s) staged${x.fromIntake ? '' : ' · added on the floor'}</span></button>`).join('')}
+                    <form id="cc-other" class="flex items-center gap-2 mt-1">
+                        <label for="cc-other-input" class="text-xs font-bold text-slate-700 shrink-0">Other carrier</label>
+                        <input id="cc-other-input" type="text" list="cc-carrier-list" maxlength="40" placeholder="e.g. USPS" class="flex-1 min-w-0 px-2 py-2 border border-slate-300 rounded-lg text-sm">
+                        <datalist id="cc-carrier-list"><option>UPS</option><option>FedEx</option><option>USPS</option><option>DHL</option></datalist>
+                        <button type="submit" class="px-3 py-2 rounded-lg bg-violet-700 text-white text-sm font-extrabold cursor-pointer">Use</button>
+                    </form>
+                    <p class="text-[11px] text-slate-500">A carrier added here is saved on the pallets; Order Intake shows it as "added on floor".</p>
+                </div>
+                <div class="px-4 pb-4 flex justify-end"><button type="button" data-cc-cancel="1" class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-bold cursor-pointer">Cancel</button></div></div>`;
+            const close = () => { m.remove(); document.removeEventListener('keydown', onKey, true); };
+            const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); if (onCancel) onCancel(); } };
+            m.addEventListener('click', e => {
+                const b = e.target.closest('[data-cc]');
+                if (b) { close(); cb(b.dataset.cc); return; }
+                if (e.target === m || e.target.closest('[data-cc-cancel]')) { close(); if (onCancel) onCancel(); }
+            });
+            m.querySelector('#cc-other').addEventListener('submit', e => {
+                e.preventDefault();
+                const v = m.querySelector('#cc-other-input').value.trim();
+                if (!isSingleCarrier(v)) { m.querySelector('#cc-other-input').focus(); return; }
+                const known = list.find(x => sameCarrierName(x.carrier, v));
+                close(); cb(known ? known.carrier : v);
+            });
+            document.addEventListener('keydown', onKey, true);
+            document.body.appendChild(m);
+            (m.querySelector('[data-cc]') || m.querySelector('#cc-other-input')).focus();
+        }
+
         function updateAutoSuggestBadges(orderNumberRaw = '') {
             const is2x = Boolean(document.getElementById('quick-doublestack-chk')?.checked);
-            const rec = getBestAvailableLocationForOrder(orderNumberRaw, is2x, '', quickShipmentCount(orderNumberRaw));
+            const rec = getBestAvailableLocationForOrder(orderNumberRaw, is2x, quickCarrier, quickShipmentCount(orderNumberRaw));
             const quickBadge = document.getElementById('quick-auto-suggest-badge');
             const quickLabel = document.getElementById('quick-auto-suggest-label');
             if (quickBadge && quickLabel && rec) {
@@ -4283,7 +4395,7 @@
         function autoPickBestAvailableLocation(silent = false) {
             const ordRaw = document.getElementById('quick-order-input')?.value || '';
             const is2x = Boolean(document.getElementById('quick-doublestack-chk')?.checked);
-            const rec = getBestAvailableLocationForOrder(ordRaw, is2x, '', quickShipmentCount(ordRaw));
+            const rec = getBestAvailableLocationForOrder(ordRaw, is2x, quickCarrier, quickShipmentCount(ordRaw));
             if (rec && rec.col) {
                 const sel = document.getElementById('quick-scan-location');
                 if (!silent) quickLaneManual = false;
@@ -4304,6 +4416,7 @@
             if (!inp || !bar) return;
 
             const raw = inp.value.trim();
+            renderQuickCarriers(raw);
             updateAutoSuggestBadges(raw);
             const countInp = document.getElementById('quick-pallet-count');
             const intakeMatch = raw ? findIntakeOrder(normalizeOrderNumber(raw)) : null;
@@ -4313,7 +4426,7 @@
             }
             if (raw) {
                 const is2x = Boolean(document.getElementById('quick-doublestack-chk')?.checked);
-                const rec = getBestAvailableLocationForOrder(raw, is2x, '', quickShipmentCount(raw));
+                const rec = getBestAvailableLocationForOrder(raw, is2x, quickCarrier, quickShipmentCount(raw));
                 const sel = document.getElementById('quick-scan-location');
                 quickLaneManual = false;
                 if (rec && rec.col && sel) sel.value = rec.col.id;
@@ -4544,6 +4657,16 @@
                 return false;
             }
             const is2x = Boolean(doubleStacked);
+            // A pick list with more than one carrier: these pallets need one carrier (ask), and that carrier's lanes
+            if (!isSingleCarrier(carrier) && isMultiCarrierOrder(ord)) {
+                chooseCarrierModal(ord, n, chosen => {
+                    // The lane was picked without a carrier: if it holds this order's other-carrier pallets, use the suggestion
+                    const mixed = appState.pallets.some(p => p.columnId === col.id && normalizeOrderNumber(p.orderNumber) === ord && !sameCarrierName(p.carrier, chosen));
+                    const rec = mixed ? getBestAvailableLocationForOrder(ord, is2x, chosen, n) : null;
+                    requestAddShipment({ orderNumber, count, columnId: rec && rec.col ? rec.col.id : col.id, carrier: chosen, destination, notes, doubleStacked }, onDone, onCancel);
+                }, onCancel);
+                return true;
+            }
             // Carrier / destination from Order Intake when not given here
             const intake = findIntakeOrder(ord);
             const extras = {
@@ -4639,13 +4762,14 @@
                 focusPalletCount('quick-pallet-count');
                 return;
             }
-            requestAddShipment({ orderNumber: orderInp.value, count: countInp.value, columnId: colId, doubleStacked: is2x }, () => {
+            requestAddShipment({ orderNumber: orderInp.value, count: countInp.value, columnId: colId, doubleStacked: is2x, carrier: quickCarrier }, () => {
                 // Ready for the next shipment
                 if (countInp) countInp.value = '';
                 if (orderInp) {
                     orderInp.value = '';
                     orderInp.focus?.();
                 }
+                renderQuickCarriers('');
                 syncQuickOrderBanner();
             }, () => countInp?.focus?.());
         }
@@ -5371,6 +5495,14 @@
             setChk('detail-doublestack-chk', p.doubleStacked);
             setVal('detail-move-select', p.columnId);
             setTxt('detail-ship-whole-order-label', `Ship Whole Order (${peers.length})`);
+            // A pick list with more than one carrier on the floor: ship just this pallet's carrier
+            const carrierBtn = document.getElementById('detail-ship-carrier-btn');
+            const peerCarriers = new Set(peers.map(x => String(x.carrier || '').trim().toLowerCase()));
+            const showCarrier = isSingleCarrier(p.carrier) && peerCarriers.size > 1;
+            if (carrierBtn) {
+                carrierBtn.classList.toggle('hidden', !showCarrier);
+                setTxt('detail-ship-carrier-label', `Ship ${p.carrier} pallets (${peers.filter(x => sameCarrierName(x.carrier, p.carrier)).length})`);
+            }
 
             const histEl = document.getElementById('detail-history-list');
             if (histEl) {
@@ -5509,6 +5641,23 @@
             confirmShipWholeOrder(ord);
         }
 
+        function handleShipCarrierFromDetailModal() {
+            const p = appState.pallets.find(x => x.id === activeDetailPalletId);
+            if (!p) return;
+            const ord = normalizeOrderNumber(p.orderNumber);
+            const carrier = String(p.carrier || '').trim();
+            const mine = appState.pallets.filter(x => normalizeOrderNumber(x.orderNumber) === ord && sameCarrierName(x.carrier, carrier));
+            const rest = appState.pallets.filter(x => normalizeOrderNumber(x.orderNumber) === ord).length - mine.length;
+            closePalletDetailModal();
+            openConfirmModal(
+                `Ship ${carrier} pallets of ${ord}?`,
+                `Mark the ${mine.length} ${carrier} pallet(s) of ${ord} as loaded and shipped. The other ${rest} pallet(s) (other carriers) stay on the floor.`,
+                () => shipWholeOrder(ord, carrier),
+                `Ship ${carrier} (${mine.length})`,
+                'emerald'
+            );
+        }
+
         function confirmShipWholeOrder(orderNumber) {
             const ord = normalizeOrderNumber(orderNumber);
             const peers = appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord);
@@ -5575,13 +5724,15 @@
             confirmDeleteWholeOrder(p.orderNumber);
         }
 
-        function shipWholeOrder(orderNumber) {
+        /** Ship an order's pallets: all of them, or with `carrier` only that carrier's (multi-carrier pick lists). */
+        function shipWholeOrder(orderNumber, carrier = '') {
             const ord = normalizeOrderNumber(orderNumber);
-            const peers = appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord);
+            const isMine = p => normalizeOrderNumber(p.orderNumber) === ord && (!carrier || sameCarrierName(p.carrier, carrier));
+            const peers = appState.pallets.filter(isMine);
             if (peers.length === 0) return;
 
             peers.forEach(p => recordShippedSlp(p));
-            appState.pallets = appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) !== ord);
+            appState.pallets = appState.pallets.filter(p => !isMine(p));
             if (highlightedOrderNumber === ord) highlightedOrderNumber = '';
 
             saveState();
@@ -5593,7 +5744,7 @@
             const eodModal = document.getElementById('eod-report-modal');
             if (eodModal && !eodModal.classList.contains('hidden')) renderEodReportContent();
 
-            showToast(`Shipped whole order ${ord} (${peers.length} SLP pallet(s))!`, 'success');
+            showToast(carrier ? `Shipped ${carrier} pallets of ${ord} (${peers.length})` : `Shipped whole order ${ord} (${peers.length} SLP pallet(s))!`, 'success');
         }
 
         /**

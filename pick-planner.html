@@ -697,6 +697,12 @@ const pickupTimes = v => String(v || '').split(/[,;\n]+/).map(x => parseReleaseT
 const pickupRow = o => { const c = ((o.carrier || '') + ' ' + (o.scac || '')).toLowerCase(); return (settings.parcelPickups || []).find(r => String(r.carrier || '').trim() && c.includes(String(r.carrier).trim().toLowerCase())); };
 // The pickup a small parcel order must make: that carrier's first pickup at or after the order is released (the last one if it's released after all of them)
 function parcelPickupFor(o, rel) {
+  // A pick list that ships with several carriers ("UPS: 12; FedEx: 8"): it is planned as one pick list, by its earliest pickup
+  const split = String(o.carrierSplit || '').split(/[;\n]+/).map(x => x.replace(/:.*$/, '').trim()).filter(Boolean);
+  if (split.length > 1) {
+    const all = split.map(c => parcelPickupFor(Object.assign({}, o, { carrier: c, scac: '', carrierSplit: '' }), rel));
+    return all.reduce((a, b) => (b.at < a.at ? b : a));
+  }
   const row = pickupRow(o);
   let ts = pickupTimes(row ? row.times : settings.parcelReadyBy);
   if (!ts.length) ts = [toMin(settings.parcelReadyBy)];

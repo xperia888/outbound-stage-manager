@@ -177,7 +177,7 @@ async def main():
         await ctx.route('https://script.google.com/**', to_gas)
         await ctx.route('https://cdn.sheetjs.com/**', sheetjs)
         pg = await ctx.new_page(); errs = []
-        pg.on('pageerror', lambda e: errs.append(str(e)))
+        pg.on('pageerror', lambda e: (errs.append(str(e)), print('PAGEERROR', e)))
 
         # --- Sign in with the CS code -----------------------------------------------------------
         await pg.goto(f'http://127.0.0.1:{SITE_PORT}/intake.html'); await pg.wait_for_timeout(500)
@@ -190,6 +190,9 @@ async def main():
         await pg.fill('#signin-code', 'cs-e2e'); await pg.fill('#signin-name', 'Amy'); await pg.click('#signin-btn')
         await pg.wait_for_timeout(1200)
         record('version number shown in the header', (await pg.text_content('#app-ver') or '').startswith('v1.'), await pg.text_content('#app-ver'))
+        # The fixtures use fixed November dates: show all time so they don't fall out of "Last 3 weeks" as the calendar moves on
+        DEFAULT_DAYS = await pg.input_value('#days-filter')
+        await pg.select_option('#days-filter', '0'); await pg.wait_for_timeout(300)
         record('CS code signs in to ONT', not await pg.is_visible('#signin') and (await pg.text_content('#wh-chip')) == 'ONUS-ONT')
         record('name shown as Entered by', (await pg.text_content('#user-btn')) == 'Amy')
 
@@ -341,7 +344,7 @@ async def main():
         record('rows with problems not imported', 'DN-IMP-3' not in rows)
 
         # mapping remembered for the next file with the same columns
-        await pg.reload(); await pg.wait_for_timeout(1200)
+        await pg.reload(); await pg.wait_for_timeout(1200); await pg.select_option('#days-filter', '0'); await pg.wait_for_timeout(300)
         await pg.click('#tabs button[data-view="import"]')
         await pg.set_input_files('#imp-file', csv_path); await pg.wait_for_timeout(400)
         record('default value remembered for next import', (await pg.input_value('input[data-default="refType"]')) == 'ARN#')
@@ -426,7 +429,7 @@ async def main():
                and a1.get('Source') == 'Import: Amazon VRID report', a1)
 
         # A new device / later day: same report layout → template applied by itself
-        await pg.reload(); await pg.wait_for_timeout(1200)
+        await pg.reload(); await pg.wait_for_timeout(1200); await pg.select_option('#days-filter', '0'); await pg.wait_for_timeout(300)
         await pg.evaluate("localStorage.removeItem('outbound_intake_import_map_v1')")
         await pg.click('#tabs button[data-view="import"]'); await pg.wait_for_timeout(800)
         await pg.set_input_files('#imp-file', amz2); await pg.wait_for_timeout(1800)
@@ -494,11 +497,13 @@ async def main():
         req({'fn': 'upsertOrders', 'warehouse': 'ONT', 'key': 'wms-e2e', 'args': [[{'orderNumber': 'DN-OLD-25D', 'customer': 'Old Co', 'releasedAt': old_rel, 'pallets': 1}], {}]})
         await pg.click('#refresh-btn'); await pg.wait_for_timeout(1200)
         shown = lambda: pg.evaluate("[...document.querySelectorAll('#orders-body tr[data-order]')].map(r => r.dataset.order)")
-        hid = 'DN-OLD-25D' not in await shown() and await pg.input_value('#days-filter') == '21'
+        await pg.select_option('#days-filter', '21'); await pg.wait_for_timeout(1500)
+        hid = 'DN-OLD-25D' not in await shown() and DEFAULT_DAYS == '21'
         await pg.select_option('#days-filter', '30'); await pg.wait_for_timeout(1500)
         back = 'DN-OLD-25D' in await shown()
         await pg.select_option('#days-filter', '21'); await pg.wait_for_timeout(1500)
         record('Released: Last 3 weeks by default; an order released 25 days ago is hidden (even though imported today), shown with Last 30 days', hid and back, (hid, back))
+        await pg.select_option('#days-filter', '0'); await pg.wait_for_timeout(1200)
         t_all = await tiles()
         want_ns = await pg.evaluate("inReleaseWindow(orders).filter(o => !String(o.shipDate || '').trim() && ['waiting','partial','staged','dock'].includes(floorState(o).key)).map(o => o.orderNumber).sort()")
         # Shipped today: the card counts only orders that shipped today (here: by their Shipped date)
@@ -714,7 +719,7 @@ async def main():
         record('WMS login: Save settings keeps the username on this PC only, not on the server',
                ONUS_USER not in json.dumps(props_now) and await pg.evaluate("localStorage.getItem('outbound_intake_wms_user_v1')") == ONUS_USER,
                [k for k, v in props_now.items() if ONUS_USER in str(v)])
-        await pg.reload(); await pg.wait_for_timeout(1500)
+        await pg.reload(); await pg.wait_for_timeout(1500); await pg.select_option('#days-filter', '0'); await pg.wait_for_timeout(300)
         await pg.click('#tabs button[data-view="api"]'); await pg.wait_for_timeout(800)
         record('WMS login: after a reload the username comes back from this PC and it is still signed in',
                await pg.input_value('#wms-username') == ONUS_USER and ONUS_USER in (await pg.text_content('#wms-login-state') or ''),
@@ -778,7 +783,7 @@ async def main():
         record('WMS template: saved from a pull (marked as a WMS template)', mine['template'].get('fromWms') is True and mine['template']['mapping'].get('reference') == ['order_no'], mine['template'].get('mapping', {}).get('reference'))
         mine['template']['mapping']['notes'] = ['ghost_field', 'outbound_note']   # a field this pull won't have
         req({'fn': 'saveImportTemplate', 'key': 'cs-e2e', 'warehouse': 'ONT', 'args': ['ONUS custom', mine['template'], 'E2E']})
-        await pg.reload(); await pg.wait_for_timeout(1500)
+        await pg.reload(); await pg.wait_for_timeout(1500); await pg.select_option('#days-filter', '0'); await pg.wait_for_timeout(300)
         await pg.click('#tabs button[data-view="api"]'); await pg.wait_for_timeout(500)
         await pg.click('#wms-pull-btn'); await pg.wait_for_timeout(3500)
         again = await pg.evaluate("({ t: imp.template, ref: (imp.mapping.reference || []).map(i => imp.headers[i]), notes: (imp.mapping.notes || []).map(i => imp.headers[i]), ord: (imp.mapping.orderNumber || []).map(i => imp.headers[i]), msg: $('tpl-msg').textContent })")
@@ -886,6 +891,47 @@ async def main():
                and rowsd['DN-PDA-7']['Entered By'] == 'Amy' and sum(1 for r in rowsd.values() if r['Schedule Pickup Date'] == '2026-12-03') == 2,
                [rowsd['DN-PDA-7'].get('Schedule Pickup Date'), rowsd['DN-PDA-7'].get('Entered By')])
         await pg.click('#select-btn')
+
+        # --- Small parcel pick list with more than one carrier (Carrier Split) --------------------
+        await pg.evaluate("showView('orders')"); await pg.wait_for_timeout(200)
+        await pg.click('#new-btn'); await pg.wait_for_timeout(150)
+        await pg.fill('#f-orderNumber', 'SPK-MC-1'); await pg.fill('#f-customer', 'Parcel Co'); await pg.fill('#f-cartons', '20'); await pg.fill('#f-carrier', 'UPS'); await pg.select_option('#f-releaseTime', '8:30am-10:00am')
+        await pg.click('#split-add-btn'); await pg.wait_for_timeout(100)
+        rows0 = await pg.evaluate("[...document.querySelectorAll('#split-rows .sp-carrier')].map(i => i.value)")
+        record('Add carrier starts with the order carrier plus a blank row', rows0 == ['UPS', ''], rows0)
+        await pg.fill('#split-rows tr:nth-child(1) .sp-cartons', '12')
+        await pg.fill('#split-rows tr:nth-child(2) .sp-carrier', 'FedEx'); await pg.fill('#split-rows tr:nth-child(2) .sp-cartons', '5')
+        record('carton split that does not add up is flagged', 'doesn' in (await pg.text_content('#split-sum') or ''), await pg.text_content('#split-sum'))
+        await pg.fill('#split-rows tr:nth-child(2) .sp-cartons', '8'); await pg.wait_for_timeout(50)
+        await pg.screenshot(path=f'{OUT}/intake_carrier_split.png')
+        await pg.click('#save-btn'); await pg.wait_for_timeout(1500)
+        o = next((x for x in orders_rows() if x.get('Order #') == 'SPK-MC-1'), {})
+        record('Carrier Split saved; Carrier shows both', o.get('Carrier Split') == 'UPS: 12; FedEx: 8' and o.get('Carrier') == 'UPS + FedEx', o)
+        # The floor stages UPS pallets and adds USPS, then ships one UPS pallet
+        st_r = req({'fn': 'loadBoardState', 'key': 'ont-e2e', 'warehouse': 'ONT'}); st = json.loads(st_r['stateJson'])
+        st['pallets'] += [{'id': 'mc1', 'slp': 'SPK-MC-1-01', 'orderNumber': 'SPK-MC-1', 'carrier': 'UPS', 'columnId': 'c51', 'dockNumber': 'DOCK-03', 'createdAt': now - 1800_000},
+                          {'id': 'mc2', 'slp': 'SPK-MC-1-02', 'orderNumber': 'SPK-MC-1', 'carrier': 'USPS', 'columnId': 'c52', 'dockNumber': '', 'createdAt': now - 1700_000}]
+        st['shippedPallets'] += [{'id': 'mc3', 'slp': 'SPK-MC-1-03', 'orderNumber': 'SPK-MC-1', 'carrier': 'UPS', 'shippedAt': now - 600_000}]
+        record('board saved with carrier pallets', req({'fn': 'saveBoardState', 'args': [json.dumps(st), st_r.get('updatedAt', '')], 'key': 'ont-e2e', 'warehouse': 'ONT'})['ok'])
+        await pg.click('#refresh-btn'); await pg.wait_for_timeout(1500)
+        await pg.select_option('#status-filter', 'multicarrier'); await pg.wait_for_timeout(300)
+        mc_rows = await pg.evaluate("[...document.querySelectorAll('#orders-body tr[data-order]')].map(r => r.dataset.order)")
+        record('Multi-carrier filter shows the split pick list', 'SPK-MC-1' in mc_rows and 'DN-E2E-1' not in mc_rows, mc_rows)
+        rt = await pg.text_content('tr[data-order="SPK-MC-1"]') or ''
+        record('row shows each carrier on the floor and the one the floor added', '3 carriers' in rt and 'UPS 12 ctn' in rt and 'UPS 1 on floor' in rt and 'FedEx' in rt and 'USPS' in rt and 'added on floor' in rt, rt)
+        await pg.screenshot(path=f'{OUT}/intake_multicarrier.png')
+        await pg.click('tr[data-order="SPK-MC-1"]'); await pg.wait_for_timeout(300)
+        rows1 = await pg.evaluate("[...document.querySelectorAll('#split-rows .sp-carrier')].map(i => i.value)")
+        record('editing lists the floor-added carrier so CS can keep it', rows1 == ['UPS', 'FedEx', 'USPS'], rows1)
+        await pg.fill('#split-rows tr:nth-child(3) .sp-cartons', '0')
+        await pg.fill('#split-rows tr:nth-child(2) .sp-cartons', '8')
+        await pg.click('#save-btn'); await pg.wait_for_timeout(1500)
+        o = next((x for x in orders_rows() if x.get('Order #') == 'SPK-MC-1'), {})
+        record('floor-added carrier saved into the split', o.get('Carrier Split') == 'UPS: 12; FedEx: 8; USPS: 0' and o.get('Carrier') == 'UPS + FedEx + USPS', o)
+        # put the board back as it was
+        st_r = req({'fn': 'loadBoardState', 'key': 'ont-e2e', 'warehouse': 'ONT'})
+        req({'fn': 'saveBoardState', 'args': [json.dumps(board), st_r.get('updatedAt', '')], 'key': 'ont-e2e', 'warehouse': 'ONT'})
+        await pg.select_option('#status-filter', 'open')
 
         await pg.click('#signout-btn'); await pg.wait_for_timeout(150); await pg.click('#confirm-yes'); await pg.wait_for_timeout(300)
         record('sign out clears the name for the next person', await pg.is_visible('#signin') and await pg.input_value('#signin-name') == '')

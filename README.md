@@ -288,6 +288,11 @@ Open a lane's settings (the sliders icon) and tick **Small parcel lane**. The la
 - **Dashboard button** (top-right corner of the header): opens the live TV dashboard for the same warehouse in a new tab (`dashboard.html?wh=ONT` / `CHINO`). On phones it shows just the monitor icon.
 - **Version:** the header badge shows the app version (`APP_VERSION` in `index.html`).
 - **Staging page, small parcel:** suggestions keep carriers apart: a parcel lane already holding the same carrier, then an empty parcel lane (never one holding another carrier). When the parcel lanes are full, overflow goes next to that carrier's overflow, else an empty S or N09 lane first. Staging a parcel pallet outside the parcel lanes, or into a parcel lane holding another carrier, asks first ("Stage as overflow" / "Mix carriers here").
+- **Pick lists with more than one carrier:** some small parcel pick lists (SPK…) ship with two or more carriers. The WMS only gives one, so CS enters the split in Order Intake (**Carrier Split**, e.g. `UPS: 12; FedEx: 8`). The Pick Planner plans it as one pick list, by the earliest pickup of its carriers. On the staging page:
+  - typing the order shows **Carrier:** chips in the quick bar (cartons, pallets already staged) plus **Other…** for a carrier the floor adds;
+  - every way of adding pallets asks for the carrier if none was chosen; each pallet keeps its own carrier (ready for the carrier on the SLP label);
+  - suggestions put a carrier's pallets with that carrier's pallets of the order, in their own lanes;
+  - the pallet window has **Ship &lt;carrier&gt; pallets (n)** next to Ship Whole Order.
 - **Live dashboard:** parcel lanes have a violet top bar and a **PCL** tag in place of the count. **USPS**, **DHL** and all small parcel lanes share the **Parcel** block on the right of the S lanes. Add them in the staging app with exactly those names (and tick Small parcel lane); until then they show dimmed.
 
 ## Search by location
@@ -350,5 +355,6 @@ Browser click-through tests (two devices per warehouse, real `Code.gs` against a
 ```bash
 cd tests/e2e && npm install && npm test     # needs Python 3 + Playwright and Google Chrome
 python3 tests/e2e/intake_check.py           # Order Intake portal (also needs openpyxl)
+python3 tests/e2e/multicarrier_check.py     # Staging a pick list with more than one carrier
 node tests/e2e/pick_check.cjs               # Pick Planner + Picker Group Board (needs the playwright npm package)
 ```
