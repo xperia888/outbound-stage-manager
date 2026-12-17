@@ -1988,6 +1988,58 @@ test('orders: a new SUB… (LTL) order without a ship date gets one 72 hours aft
     assert.equal(ship('SUB2612090001'), '');
 });
 
+
+test('orders: small parcel orders without a schedule pickup date get one 36 hours after the release date', () => {
+    const { ctx, sheets } = intakeGs();
+    const call = (fn, args, key = 'cs-1') => JSON.parse(JSON.stringify(ctx.api({ fn, key, args })));
+    const la = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+    const rel = '2026-12-16T18:30:00.000Z';   // 10:30am in LA → +36 h = Dec 17, 10:30pm (LA)
+    const want = la(Date.parse(rel) + 36 * 3600000);
+    assert.equal(want, '2026-12-17');
+    assert.equal(call('upsertOrders', [[
+        { orderNumber: 'SPK100', customer: 'Acme', releasedAt: rel },
+        { orderNumber: 'DN201', customer: 'Acme', releasedAt: rel, carrier: 'UPS Ground' },
+        { orderNumber: 'DN202', customer: 'Acme', releasedAt: rel, orderType: 'Drop Ship' },
+        { orderNumber: 'DN203', customer: 'Acme', releasedAt: rel, carrier: 'FedEx', shipDate: '2026-12-20' },
+        { orderNumber: 'DN204', customer: 'Acme', releasedAt: rel, carrier: 'FedEx Freight' },
+        { orderNumber: 'DN205', customer: 'Acme', releasedAt: rel, carrier: 'Saia' },
+        { orderNumber: 'DN206', customer: 'Acme', releasedAt: rel }
+    ]]).inserted, 7);
+    const ship = no => call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === no).shipDate;
+    assert.equal(ship('SPK100'), want, 'pick list order #');
+    assert.equal(ship('DN201'), want, 'UPS carrier');
+    assert.equal(ship('DN202'), want, 'drop ship');
+    assert.equal(ship('DN203'), '2026-12-20', 'a given date is kept');
+    assert.equal(ship('DN204'), '', 'freight is not small parcel');
+    assert.equal(ship('DN205'), '', 'LTL carrier');
+    assert.equal(ship('DN206'), '', 'no carrier yet');
+    // The carrier is set later: the date follows
+    call('upsertOrders', [[{ orderNumber: 'DN206', carrier: 'USPS' }]]);
+    assert.equal(ship('DN206'), want);
+    // Cleared on purpose (date sent empty): stays empty
+    call('upsertOrders', [[{ orderNumber: 'DN201', shipDate: '' }]]);
+    assert.equal(ship('DN201'), '');
+
+    // Orders already in the sheet without a date (saved before this rule) are filled once, when the list is first read
+    // after the update; shipped / cancelled ones are not
+    ctx.PropertiesService.getScriptProperties().deleteProperty('PARCEL_PICKUP_BACKFILL_Orders');
+    const sheet = sheets.get('Orders');
+    const head = sheet.rows[0];
+    const c = k => head.indexOf({ orderNumber: 'Order #', shipDate: 'Schedule Pickup Date', status: 'Status', shippedDate: 'Shipped Date', carrier: 'Carrier' }[k]);
+    const rowOf = no => sheet.rows.find(r => r[c('orderNumber')] === no);
+    ['DN202', 'DN206', 'SPK100'].forEach(no => { rowOf(no)[c('shipDate')] = ''; });
+    rowOf('DN206')[c('status')] = 'Cancelled';
+    rowOf('SPK100')[c('shippedDate')] = '2026-12-17';
+    assert.equal(ship('DN202'), want, 'open order filled on read');
+    assert.equal(rowOf('DN202')[c('shipDate')], want, 'and saved to the sheet');
+    assert.equal(ship('DN206'), '', 'cancelled left alone');
+    assert.equal(ship('SPK100'), '', 'shipped left alone');
+    assert.equal(ship('DN204'), '', 'freight left alone');
+    assert.equal(ship('DN201'), want, 'the cleared one too (it was saved before the rule, as far as the backfill knows)');
+    // Only once: cleared later, it stays clear
+    call('setShipDates', [['DN202'], '', { by: 'Tester' }]);
+    assert.equal(ship('DN202'), '');
+});
 test('Check WMS shipped: orders the WMS shows shipped get WMS Shipped (DN, pick list when all DNs shipped, DN in Reference); nothing else changes', () => {
     const outbound = [
         { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', outbound_status: 'SHIPPED', outbound_type: 'regular', carrier_name: 'Saia' },
