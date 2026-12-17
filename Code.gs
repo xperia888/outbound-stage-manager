@@ -34,6 +34,11 @@ const WAREHOUSES_ = {
   // Test board: no access code, open only while TEST_MODE is "on". Delete TEST_MODE to close it.
   TEST: { codeProperty: null, stateSheet: 'StateChunks TEST', scanLogSheet: 'Scan Log TEST', legacySheet: null }
 };
+// Shipped pallets older than SHIPPED_KEEP_DAYS_ move off the board into this tab (the board stays small and fast)
+WAREHOUSES_.ONT.shippedArchiveSheet = 'Shipped Pallets';
+WAREHOUSES_.CHINO.shippedArchiveSheet = 'Shipped Pallets CHINO';
+WAREHOUSES_.TEST.shippedArchiveSheet = 'Shipped Pallets TEST';
+Object.keys(WAREHOUSES_).forEach(id => { WAREHOUSES_[id].id = id; });
 WAREHOUSES_.ONT.ordersSheet = 'Orders';
 WAREHOUSES_.ONT.csCodeProperty = 'CS_CODE';
 WAREHOUSES_.ONT.apiKeyProperty = 'WMS_API_KEY';
@@ -77,6 +82,11 @@ const SCAN_LOG_HEADERS = [
   'Carrier', 'Destination', 'Dock', 'Device', 'User', 'Event ID'
 ];
 const SCAN_LOG_MAX_BATCH = 500;
+const SHIPPED_KEEP_DAYS_ = 7;   // shipped pallets kept on the board (Scan Log, End of Day, Order Intake progress)
+const SHIPPED_ARCHIVE_HEADERS_ = [
+  'Shipped At', 'SLP', 'Order', 'From Lane', 'Dock', 'Carrier', 'Destination', 'Notes', 'Stack',
+  'Staged At', 'Pallet ID', 'Archived At', 'Key'
+];
 
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
@@ -166,6 +176,7 @@ function runRequest_(req, role) {
   const args = Array.isArray(req.args) ? req.args : [];
   switch (req.fn) {
     case 'loadBoardState': {
+      try { maybeArchiveShippedPallets_(); } catch (err) { console.log('Shipped pallet archive skipped: ' + err); }
       const r = loadBoardState_();
       if (r && r.ok) r.flash = readLaneFlash_();   // a search on the staging page, for the dashboard to flash
       return r;
@@ -322,6 +333,94 @@ function saveBoardState_(stateJson, baseUpdatedAt) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function getShippedArchiveSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(ACTIVE_WH_.shippedArchiveSheet);
+  if (!sheet) {
+    sheet = ss.insertSheet(ACTIVE_WH_.shippedArchiveSheet);
+    sheet.getRange(1, 1, 1, SHIPPED_ARCHIVE_HEADERS_.length).setValues([SHIPPED_ARCHIVE_HEADERS_]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    sheet.getRange('A:A').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    sheet.getRange('B:I').setNumberFormat('@');   // SLP / order codes stay text
+    sheet.getRange('J:L').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    sheet.getRange('M:M').setNumberFormat('@');
+  }
+  return sheet;
+}
+
+/**
+ * Moves shipped pallets older than `days` (default SHIPPED_KEEP_DAYS_) from the board into the
+ * "Shipped Pallets" tab. Nothing is deleted: rows are written to the tab first, and only then taken
+ * off the board (a retry never writes a row twice). Order Intake keeps each order's "Pallets Shipped"
+ * and "Shipped Date", which the board already wrote to the Orders tab.
+ */
+function archiveShippedPallets_(options) {
+  const opts = options || {};
+  const days = opts.days == null ? SHIPPED_KEEP_DAYS_ : Math.max(1, Number(opts.days) || SHIPPED_KEEP_DAYS_);
+  const cutoff = Date.now() - days * 86400000;
+  const keyOf = s => String(s.id) + '|' + String(s.shippedAt);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cur = loadBoardState_();
+    if (!cur.ok) return cur;
+    if (!cur.stateJson) return { ok: true, archived: 0, kept: 0 };
+    const state = JSON.parse(cur.stateJson);
+    const shipped = Array.isArray(state.shippedPallets) ? state.shippedPallets : [];
+    const old = shipped.filter(s => s && Number(s.shippedAt) > 0 && Number(s.shippedAt) < cutoff);
+    if (!old.length) return { ok: true, archived: 0, kept: shipped.length };
+
+    // Order Intake: make sure every order has its shipped count and date before the pallets leave the board
+    try { syncFloorToOrders_(boardProgress_(state)); } catch (err) { /* saved on earlier board saves too */ }
+
+    const sheet = getShippedArchiveSheet_();
+    const last = sheet.getLastRow();
+    const keyCol = SHIPPED_ARCHIVE_HEADERS_.length;
+    const have = {};
+    if (last > 1) sheet.getRange(2, keyCol, last - 1, 1).getValues().forEach(r => { have[String(r[0])] = true; });
+    const now = new Date();
+    const asDate = ms => (Number(ms) > 0 ? new Date(Number(ms)) : '');
+    const rows = old.filter(s => !have[keyOf(s)])
+      .sort((a, b) => Number(a.shippedAt) - Number(b.shippedAt))
+      .map(s => [asDate(s.shippedAt), String(s.slp || ''), String(s.orderNumber || ''), String(s.fromLocation || ''),
+        String(s.dockNumber || ''), String(s.carrier || ''), String(s.destination || ''), String(s.notes || ''),
+        s.doubleStacked ? '2x' : '', asDate(s.stagedAt), String(s.id || ''), now, keyOf(s)]);
+    if (rows.length) {
+      sheet.getRange(last + 1, 1, rows.length, keyCol).setValues(rows);
+      SpreadsheetApp.flush();
+    }
+
+    const gone = {};
+    old.forEach(s => { gone[keyOf(s)] = true; });
+    state.shippedPallets = shipped.filter(s => !(s && gone[keyOf(s)]));
+    const json = JSON.stringify(state);
+    const saved = saveBoardState_(json, cur.updatedAt || '');
+    if (saved.conflict) continue;   // a device saved just now: read again (rows already written are skipped)
+    if (!saved.ok) return saved;
+    return { ok: true, archived: old.length, written: rows.length, kept: state.shippedPallets.length, boardKB: Math.round(json.length / 1024) };
+  }
+  return { ok: false, error: 'The board kept changing — try again' };
+}
+
+/** Once a day per warehouse, on the first board load of the day. */
+function maybeArchiveShippedPallets_() {
+  if (!ACTIVE_WH_.shippedArchiveSheet) return null;
+  const props = PropertiesService.getScriptProperties();
+  const prop = 'SHIPPED_ARCHIVE_DAY_' + ACTIVE_WH_.id;
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  if (props.getProperty(prop) === today) return null;
+  props.setProperty(prop, today);   // first: other devices loading at the same moment don't run it again
+  const r = archiveShippedPallets_();
+  if (!r.ok) props.deleteProperty(prop);   // try again on the next load
+  return r;
+}
+
+/** Run from the Apps Script editor to archive now, for every warehouse. */
+function archiveShippedPalletsNow() {
+  return Object.keys(WAREHOUSES_).map(id => {
+    ACTIVE_WH_ = WAREHOUSES_[id];
+    try { return id + ': ' + JSON.stringify(archiveShippedPallets_()); } catch (err) { return id + ': ' + err; }
+  }).join('\n');
 }
 
 function getScanLogSheet_() {
