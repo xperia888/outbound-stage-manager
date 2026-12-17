@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.72</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.73</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1095,6 +1095,7 @@
                             <i data-lucide="truck" class="w-3.5 h-3.5"></i>
                             <span id="detail-ship-carrier-label">Ship carrier</span>
                         </button>
+                        <div id="detail-pcl-list" class="hidden w-full text-[11px] text-violet-900 bg-violet-50 border border-violet-200 rounded-lg px-2 py-1.5"></div>
                         <button
                             type="button"
                             onclick="handleShipActivePallet()"
@@ -2001,7 +2002,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.72';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.73';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4207,6 +4208,18 @@
             return list;
         }
         const isMultiCarrierOrder = ord => orderCarriers(ord).length > 1;
+        // ---- Combined parcel pallets (Pick Planner → Combine parcels): "PCL-UPS-1217-02" holds several pick lists ----
+        const isParcelPalletNo = n => /^PCL-/i.test(String(n || '').trim());
+        /** The PCL pallets a pick list was packed on ([] when none). */
+        function combinedPalletsOf(ord) {
+            const o = ord && typeof findIntakeOrder === 'function' ? findIntakeOrder(ord) : null;
+            return o && !isParcelPalletNo(o.orderNumber) ? String(o.combinedInto || '').split(/[;,]\s*/).map(x => x.trim()).filter(Boolean).map(x => normalizeOrderNumber(x)) : [];
+        }
+        /** The pick lists on a PCL pallet: [{ orderNumber, cartons }]. */
+        function palletPickLists(ord) {
+            const o = isParcelPalletNo(ord) && typeof findIntakeOrder === 'function' ? findIntakeOrder(ord) : null;
+            return o ? String(o.combinedOrders || '').split(/[;\n]+/).map(x => { const m = /^\s*(.*?)\s*(?::\s*(\d+))?\s*$/.exec(x); return m && m[1] ? { orderNumber: m[1], cartons: m[2] == null ? null : Number(m[2]) } : null; }).filter(Boolean) : [];
+        }
         /** A usable single carrier for a pallet of a multi-carrier pick list (not empty, not "UPS + FedEx"). */
         const isSingleCarrier = c => Boolean(String(c || '').trim()) && !/\s\+\s/.test(String(c));
         const nearParcelLanes = col => /^S\d/i.test(String(col.name || '')) || /^N0?9[.\-]/i.test(String(col.name || ''));
@@ -4321,6 +4334,14 @@
             if (!row) return;
             const ord = normalizeOrderNumber(raw || '');
             if (ord !== quickCarrierOrder) { quickCarrier = ''; quickCarrierOrder = ord; }
+            // A pick list packed on a combined parcel pallet: stage the pallet (PCL number) instead
+            const pcls = raw ? combinedPalletsOf(ord) : [];
+            if (pcls.length) {
+                row.innerHTML = `<span class="text-[11px] font-extrabold text-violet-900">${escapeHtml(ord)} is packed on</span>` + pcls.map(n =>
+                    `<button type="button" data-use-pcl="${escapeHtml(n)}" class="font-mono-code text-[11px] font-extrabold px-2 py-1 rounded-lg border bg-violet-700 text-white border-violet-700 cursor-pointer" title="Stage the combined pallet">Use ${escapeHtml(n)}</button>`).join('');
+                row.classList.remove('hidden'); row.classList.add('flex'); quickCarrier = '';
+                return;
+            }
             const list = raw ? orderCarriers(ord) : [];
             if (list.length < 2) { row.classList.add('hidden'); row.classList.remove('flex'); row.innerHTML = ''; quickCarrier = ''; return; }
             const staged = c => appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord && sameCarrierName(p.carrier, c)).length;
@@ -4334,6 +4355,13 @@
         document.addEventListener('click', e => {
             const b = e.target.closest && e.target.closest('#quick-carrier-row button');
             if (!b) return;
+            if (b.dataset.usePcl) {
+                const inp = document.getElementById('quick-order-input');
+                inp.value = b.dataset.usePcl;
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                focusPalletCount('quick-pallet-count');
+                return;
+            }
             const raw = document.getElementById('quick-order-input')?.value || '';
             const pickIt = c => { quickCarrier = c; renderQuickCarriers(raw); autoPickBestAvailableLocation(true); focusPalletCount('quick-pallet-count'); };
             if (b.dataset.qcOther) chooseCarrierModal(normalizeOrderNumber(raw), 0, pickIt, null, true);
@@ -4666,6 +4694,17 @@
                 return false;
             }
             const is2x = Boolean(doubleStacked);
+            // A pick list packed on a combined parcel pallet is staged as that pallet (PCL number)
+            const pcls = combinedPalletsOf(ord);
+            if (pcls.length) {
+                const next = pcls.find(n => !appState.pallets.some(p => normalizeOrderNumber(p.orderNumber) === n)
+                    && !(appState.shippedPallets || []).some(p => normalizeOrderNumber(p.orderNumber) === n)) || pcls[0];
+                openConfirmModal(`${ord} is on a combined pallet`,
+                    `${ord} was packed on ${pcls.join(' and ')} with other pick lists. Stage the combined pallet ${next} instead, so nothing is counted twice.`,
+                    () => requestAddShipment({ orderNumber: next, count: 1, columnId, carrier: '', destination, notes, doubleStacked }, onDone, onCancel),
+                    `Stage ${next}`, 'emerald', onCancel);
+                return true;
+            }
             // A pick list with more than one carrier: these pallets need one carrier (ask), and that carrier's lanes
             if (!isSingleCarrier(carrier) && isMultiCarrierOrder(ord)) {
                 chooseCarrierModal(ord, n, chosen => {
@@ -4866,6 +4905,7 @@
             const rows = [];
             intakeOrders.forEach(o => {
                 if (String(o.status || '').toLowerCase() === 'cancelled') return;
+                if (String(o.combinedInto || '').trim()) return;   // packed on a combined parcel pallet: the PCL is followed instead
                 const ono = normalizeOrderNumber(o.orderNumber);
                 const day = shipDayKey(o.shipDate);
                 if (!ono || !day || day > today) return;
@@ -5037,6 +5077,8 @@
                     return Object.assign({}, o, { orderNumber: normalizeOrderNumber(o.orderNumber), staged, shipped, remaining: intakeRemaining(o) });
                 })
                 .filter(o => !intakeOrderShipped(o, o.staged, o.shipped))
+                // pick lists packed on a combined parcel pallet are staged as the pallet; an open pallet is still being packed
+                .filter(o => !String(o.combinedInto || '').trim() && !(isParcelPalletNo(o.orderNumber) && o.combineStatus === 'open'))
                 .filter(o => (o.remaining == null ? o.staged + o.shipped === 0 : o.remaining > 0))
                 .sort((a, b) => (Date.parse(a.releasedAt) || 0) - (Date.parse(b.releasedAt) || 0));
         }
@@ -5524,6 +5566,12 @@
             setVal('detail-slp-input', p.slp);
             setVal('detail-order-input', ord);
             setVal('detail-carrier-input', p.carrier || '');
+            const pclBox = document.getElementById('detail-pcl-list');
+            if (pclBox) {
+                const lists = palletPickLists(normalizeOrderNumber(p.orderNumber));
+                pclBox.classList.toggle('hidden', !lists.length);
+                pclBox.innerHTML = lists.length ? `<b>Combined parcel pallet · ${lists.length} pick list(s):</b> <span class="font-mono-code">${lists.map(x => escapeHtml(x.orderNumber) + (x.cartons != null ? ` (${x.cartons} ctn)` : '')).join(', ')}</span>` : '';
+            }
             setVal('detail-dest-input', p.destination || '');
             setVal('detail-dock-input', p.dockNumber || '');
             setVal('detail-notes-input', p.notes || '');

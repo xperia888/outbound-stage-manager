@@ -805,7 +805,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.70';
+    const APP_VERSION = '1.71';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1081,6 +1081,7 @@
         let lateParcel = 0;
         intakeOrders.forEach(o => {
             if (String(o.status || '').toLowerCase() === 'cancelled') return;
+            if (String(o.combinedInto || '').trim()) return;   // packed on a combined parcel pallet: the PCL is followed instead
             const ono = norm(o.orderNumber);
             const d = dayKey(o.shipDate);
             if (!ono || !d || d > today) return;

@@ -67,11 +67,13 @@ const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
-    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack'],
+    'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -212,6 +214,10 @@ function runRequest_(req, role) {
     case 'savePickPlan': return savePickPlan_(args[0], args[1]);
     case 'savePickSettings': return savePickSettings_(args[0], args[1]);
     case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3], args[4]);
+    case 'combineParcel': return combineParcel_(args[0]);
+    case 'closeParcelPallet': return closeParcelPallet_(args[0], args[1]);
+    case 'removeFromParcelPallet': return removeFromParcelPallet_(args[0], args[1], args[2]);
+    case 'listParcelPallets': return listParcelPallets_();
     case 'clearPickStatus': return clearPickStatus_(args[0]);
     case 'setOrderPicker': return setOrderPicker_(args[0], args[1], args[2]);
     case 'mergePickerNames': return mergePickerNames_(args[0], args[1], args[2]);
@@ -603,7 +609,13 @@ const ORDER_FIELDS_ = [
   { key: 'shippedDate', header: 'Shipped Date', type: 'text' },
   // A small parcel pick list that ships with more than one carrier: cartons per carrier, "UPS: 12; FedEx: 8".
   // The Pick Planner picks it as one list; the staging board stages each carrier's pallets in their own lanes.
-  { key: 'carrierSplit', header: 'Carrier Split', type: 'text' }
+  { key: 'carrierSplit', header: 'Carrier Split', type: 'text' },
+  // Small parcel pick lists packed together on one pallet per carrier (Pick Planner → Combine parcels).
+  // The pallet is its own order "PCL-UPS-1217-02": Combined Orders lists its pick lists with their cartons,
+  // Combine Status is open / closed; each pick list on it has the pallet in Combined Into.
+  { key: 'combinedInto', header: 'Combined Into', type: 'text' },
+  { key: 'combinedOrders', header: 'Combined Orders', type: 'text' },
+  { key: 'combineStatus', header: 'Combine Status', type: 'text' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
@@ -646,6 +658,175 @@ function readOrderRows_(sheet) {
   const last = sheet.getLastRow();
   if (last < 2) return [];
   return sheet.getRange(2, 1, last - 1, ORDER_FIELDS_.length).getValues();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Combined parcel pallets: small parcel pick lists (P…, SUB…, SPK…) packed together, one pallet per carrier.
+// ---------------------------------------------------------------------------------------------
+const PCL_PREFIX_ = 'PCL-';
+const isParcelPalletNumber_ = n => String(n || '').toUpperCase().indexOf(PCL_PREFIX_) === 0;
+const parseCombined_ = text => String(text || '').split(/[;\n]+/).map(part => {
+  const m = /^\s*(.*?)\s*(?::\s*(\d+))?\s*$/.exec(part);
+  return m && m[1] ? { orderNumber: m[1], cartons: m[2] === undefined ? 0 : Number(m[2]) } : null;
+}).filter(Boolean);
+const formatCombined_ = list => list.map(x => x.orderNumber + ': ' + (Number(x.cartons) || 0)).join('; ');
+const listField_ = text => String(text || '').split(/[;,]\s*/).map(x => x.trim()).filter(Boolean);
+/** "UPS" → "UPS", "FedEx Ground" → "FEDEX", "Amazon Freight" → "AMAZO": letters and digits of the first word, at most 5. */
+const carrierCode_ = c => (String(c || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().split(/\s+/)[0] || 'PARCEL').slice(0, 5);
+
+function parcelPalletView_(o) {
+  return { orderNumber: o.orderNumber, carrier: o.carrier, cartons: Number(o.cartons) || 0, status: o.combineStatus || '',
+    orders: parseCombined_(o.combinedOrders), createdAt: o.createdAt, createdBy: o.createdBy, updatedAt: o.updatedAt, cancelled: o.status === 'Cancelled' };
+}
+
+/** Runs fn(ctx) with the Orders tab under the lock; ctx.save(i) marks a row changed, ctx.add(row) appends one. */
+function withOrdersLocked_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    const col = {};
+    ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+    const index = {};
+    rows.forEach((r, i) => { const k = normalizeOrderNumber_(r[0]); if (k) index[k] = i; });
+    const changed = {}, added = [];
+    const ctx = { rows, col, index, now: new Date(), save: i => { changed[i] = true; }, add: row => { index[normalizeOrderNumber_(row[0])] = rows.length; rows.push(row); added.push(row); } };
+    const result = fn(ctx);
+    Object.keys(changed).forEach(i => { if (Number(i) < rows.length - added.length) sheet.getRange(Number(i) + 2, 1, 1, ORDER_FIELDS_.length).setValues([rows[Number(i)]]); });
+    if (added.length) {
+      const start = Math.max(sheet.getLastRow(), 1) + 1;
+      formatOrderColumns_(sheet, start, added.length);
+      sheet.getRange(start, 1, added.length, ORDER_FIELDS_.length).setValues(added);
+    }
+    if (Object.keys(changed).length || added.length) SpreadsheetApp.flush();
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Puts a pick list on its carrier's open parcel pallet (making one when none is open).
+ * input: { orderNumber, carrier, cartons, by }. A pick list with two carriers is sent once per carrier.
+ */
+function combineParcel_(input) {
+  const inp = input || {};
+  const ord = normalizeOrderNumber_(inp.orderNumber);
+  const carrier = String(inp.carrier || '').trim().slice(0, 60);
+  const by = String(inp.by || '').trim().slice(0, 80);
+  const cartons = Math.max(0, Math.floor(Number(inp.cartons) || 0));
+  if (!ord) return { ok: false, error: 'Scan a pick list' };
+  if (!carrier) return { ok: false, needCarrier: true, error: 'Which carrier?' };
+  if (isParcelPalletNumber_(ord)) return { ok: false, error: ord + ' is a parcel pallet — scan the pick lists on it' };
+  return withOrdersLocked_(ctx => {
+    const { rows, col, index, now } = ctx;
+    const mi = index[ord];
+    if (mi == null) return { ok: false, error: 'No order ' + ord + ' in Order Intake' };
+    const member = rows[mi];
+    if (member[col.status] === 'Cancelled') return { ok: false, error: ord + ' is cancelled' };
+    const sameCarrier = r => String(r[col.carrier] || '').trim().toLowerCase() === carrier.toLowerCase();
+    // already on a pallet of this carrier?
+    const onPallets = listField_(member[col.combinedInto]);
+    const already = onPallets.map(n => index[normalizeOrderNumber_(n)]).filter(i => i != null && rows[i][col.status] !== 'Cancelled' && sameCarrier(rows[i]));
+    if (already.length) return { ok: true, already: true, pallet: parcelPalletView_(rowToOrder_(rows[already[0]])) };
+    // the open pallet of this carrier, else a new one: PCL-UPS-1217-02
+    let pi = rows.findIndex(r => isParcelPalletNumber_(r[0]) && r[col.combineStatus] === 'open' && r[col.status] !== 'Cancelled' && sameCarrier(r));
+    let created = false;
+    if (pi < 0) {
+      const day = Utilities.formatDate(now, Session.getScriptTimeZone(), 'yyyy-MM-dd').slice(5).replace('-', '');   // MMdd
+      const stem = PCL_PREFIX_ + carrierCode_(carrier) + '-' + day + '-';
+      let seq = 0;
+      rows.forEach(r => { const n = String(r[0] || '').toUpperCase(); if (n.indexOf(stem) === 0) seq = Math.max(seq, Number(n.slice(stem.length)) || 0); });
+      const row = ORDER_FIELDS_.map(() => '');
+      row[col.orderNumber] = stem + String(seq + 1).padStart(2, '0');
+      row[col.customer] = 'Parcel pallet';
+      row[col.carrier] = carrier;
+      row[col.orderType] = 'Parcel pallet';
+      row[col.pallets] = 1;
+      row[col.cartons] = 0;
+      row[col.status] = 'Released';
+      row[col.releasedAt] = now;
+      row[col.source] = 'Combine parcels';
+      row[col.createdAt] = now;
+      row[col.updatedAt] = now;
+      row[col.createdBy] = by;
+      row[col.enteredBy] = by;
+      row[col.combineStatus] = 'open';
+      row[col.combinedOrders] = '';
+      row[col.shipDate] = String(member[col.shipDate] || '');
+      ctx.add(row);
+      pi = rows.length - 1;
+      created = true;
+    }
+    const pallet = rows[pi];
+    const list = parseCombined_(pallet[col.combinedOrders]).filter(x => normalizeOrderNumber_(x.orderNumber) !== ord);
+    list.push({ orderNumber: ord, cartons });
+    pallet[col.combinedOrders] = formatCombined_(list);
+    pallet[col.cartons] = list.reduce((n, x) => n + (Number(x.cartons) || 0), 0);
+    // earliest pickup date of the pick lists on it
+    const sd = String(member[col.shipDate] || '');
+    if (sd && (!pallet[col.shipDate] || sd < String(pallet[col.shipDate]))) pallet[col.shipDate] = sd;
+    pallet[col.updatedAt] = now;
+    if (!created) ctx.save(pi);
+    member[col.combinedInto] = onPallets.concat(String(pallet[col.orderNumber])).join('; ');
+    member[col.updatedAt] = now;
+    ctx.save(mi);
+    return { ok: true, created, pallet: parcelPalletView_(rowToOrder_(pallet)) };
+  });
+}
+
+/** Closes a parcel pallet (the packer prints its label); the next scan for that carrier starts a new one. */
+function closeParcelPallet_(palletNumber, by) {
+  const pn = normalizeOrderNumber_(palletNumber);
+  return withOrdersLocked_(ctx => {
+    const i = ctx.index[pn];
+    if (i == null || !isParcelPalletNumber_(pn)) return { ok: false, error: 'No parcel pallet ' + pn };
+    const r = ctx.rows[i];
+    if (!parseCombined_(r[ctx.col.combinedOrders]).length) return { ok: false, error: pn + ' is empty' };
+    r[ctx.col.combineStatus] = 'closed';
+    r[ctx.col.updatedAt] = ctx.now;
+    if (by) r[ctx.col.enteredBy] = String(by).slice(0, 80);
+    ctx.save(i);
+    return { ok: true, pallet: parcelPalletView_(rowToOrder_(r)) };
+  });
+}
+
+/** Takes a pick list off a parcel pallet (undo). An open pallet left empty is cancelled. */
+function removeFromParcelPallet_(palletNumber, orderNumber, by) {
+  const pn = normalizeOrderNumber_(palletNumber), ord = normalizeOrderNumber_(orderNumber);
+  return withOrdersLocked_(ctx => {
+    const { rows, col, index, now } = ctx;
+    const pi = index[pn];
+    if (pi == null || !isParcelPalletNumber_(pn)) return { ok: false, error: 'No parcel pallet ' + pn };
+    const pallet = rows[pi];
+    const list = parseCombined_(pallet[col.combinedOrders]);
+    const left = list.filter(x => normalizeOrderNumber_(x.orderNumber) !== ord);
+    if (left.length === list.length) return { ok: false, error: ord + ' is not on ' + pn };
+    pallet[col.combinedOrders] = formatCombined_(left);
+    pallet[col.cartons] = left.reduce((n, x) => n + (Number(x.cartons) || 0), 0);
+    if (!left.length && pallet[col.combineStatus] === 'open') pallet[col.status] = 'Cancelled';
+    pallet[col.updatedAt] = now;
+    if (by) pallet[col.enteredBy] = String(by).slice(0, 80);
+    ctx.save(pi);
+    const mi = index[ord];
+    if (mi != null) {
+      rows[mi][col.combinedInto] = listField_(rows[mi][col.combinedInto]).filter(n => normalizeOrderNumber_(n) !== pn).join('; ');
+      rows[mi][col.updatedAt] = now;
+      ctx.save(mi);
+    }
+    return { ok: true, pallet: parcelPalletView_(rowToOrder_(pallet)) };
+  });
+}
+
+/** Open parcel pallets, and the ones closed in the last 2 days (for reprinting labels). */
+function listParcelPallets_() {
+  const sheet = getOrdersSheet_();
+  const since = Date.now() - 2 * 86400000;
+  const pallets = readOrderRows_(sheet).filter(r => isParcelPalletNumber_(r[0])).map(rowToOrder_)
+    .filter(o => o.status !== 'Cancelled' && (o.combineStatus === 'open' || (Date.parse(o.updatedAt) || 0) >= since))
+    .map(parcelPalletView_);
+  return { ok: true, pallets };
 }
 
 function rowToOrder_(row) {
@@ -1091,9 +1272,21 @@ function syncFloorToOrders_(progress) {
   // Shipped Date: the board is the record for orders shipped over it (local day of the last pallet shipped)
   const shippedCol = col.shippedDate;
   let shippedChanged = 0;
+  // A pick list packed on parcel pallets (Combined Into) shipped when every one of its pallets shipped
+  const palletDay = {};
+  rows.forEach(r => {
+    const ord = normalizeOrderNumber_(r[0]);
+    if (!isParcelPalletNumber_(ord) || r[col.status] === 'Cancelled') return;
+    palletDay[ord] = boardShippedDay_(progress[ord]) || String(r[shippedCol] || '');
+  });
+  const memberDay = r => {
+    const ps = listField_(r[col.combinedInto]).map(normalizeOrderNumber_).filter(n => Object.prototype.hasOwnProperty.call(palletDay, n));
+    if (!ps.length || ps.some(n => !palletDay[n])) return '';
+    return ps.map(n => palletDay[n]).sort().pop();
+  };
   const shippedBlock = rows.map(r => {
     const ord = normalizeOrderNumber_(r[0]);
-    const day = boardShippedDay_(ord ? progress[ord] : null);
+    const day = boardShippedDay_(ord ? progress[ord] : null) || memberDay(r);
     const cur = String(r[shippedCol] || '');
     if (!day || cur === day) return [r[shippedCol]];
     shippedChanged++;
