@@ -649,6 +649,66 @@ function pickerDisplayName_(value, names) {
 
 /** SUB… (LTL) orders without a ship date get one this long after they are imported. */
 const SUB_SHIP_AFTER_MS_ = 72 * 3600000;
+/** Small parcel orders without a schedule pickup date get one this long after their release date. */
+const PARCEL_SHIP_AFTER_MS_ = 36 * 3600000;
+
+/** Small parcel order row: pick list Order # (SPK… / P + digits), drop ship, or a UPS / FedEx / USPS / DHL carrier or SCAC. */
+function orderRowIsSmallParcel_(row, col) {
+  if (/^SPK|^P\d/i.test(normalizeOrderNumber_(row[col.orderNumber]))) return true;
+  return wmsIsSmallParcel_({ outbound_type: row[col.orderType], carrier_name: row[col.carrier], scac: row[col.scac] });
+}
+
+/** Schedule pickup date (warehouse date, YYYY-MM-DD) 36 hours after the row's release date; '' when it has none. */
+function parcelPickupDate_(row, col) {
+  const rel = row[col.releasedAt];
+  const d = rel instanceof Date ? rel : (rel ? new Date(String(rel)) : null);
+  if (!d || isNaN(d.getTime())) return '';
+  return Utilities.formatDate(new Date(d.getTime() + PARCEL_SHIP_AFTER_MS_), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+/** Small parcel + no schedule pickup date → 36 hours after release. Returns true when it set one. */
+function fillParcelPickupDate_(row, col) {
+  if (String(row[col.shipDate] || '').trim() || !orderRowIsSmallParcel_(row, col)) return false;
+  const v = parcelPickupDate_(row, col);
+  if (!v) return false;
+  row[col.shipDate] = v;
+  return true;
+}
+
+/**
+ * Once per warehouse: open small parcel orders saved before the 36-hour rule, with no schedule pickup date, get one.
+ * Cancelled and shipped orders are left alone. Writes only the cells it fills; tried again on the next read when the
+ * sheet is busy. After that, new and updated orders get the date when saved, and a date cleared on purpose stays clear.
+ */
+function backfillParcelPickupDates_(sheet, rows) {
+  const props = PropertiesService.getScriptProperties();
+  const doneKey = 'PARCEL_PICKUP_BACKFILL_' + ACTIVE_WH_.ordersSheet;
+  if (props.getProperty(doneKey)) return 0;
+  const col = {};
+  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+  const open = r => normalizeOrderNumber_(r[col.orderNumber]) && String(r[col.status] || '') !== 'Cancelled' &&
+    !String(r[col.shippedDate] || '').trim() && !r[col.wmsShippedAt];
+  const todo = rows.map((r, i) => i).filter(i => open(rows[i]) && !String(rows[i][col.shipDate] || '').trim() &&
+    orderRowIsSmallParcel_(rows[i], col) && parcelPickupDate_(rows[i], col));
+  if (!todo.length) { props.setProperty(doneKey, new Date().toISOString()); return 0; }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return 0;
+  try {
+    const now = new Date();
+    todo.forEach(i => {
+      if (!fillParcelPickupDate_(rows[i], col)) return;
+      rows[i][col.updatedAt] = now;
+      sheet.getRange(i + 2, col.shipDate + 1).setNumberFormat('@').setValue(rows[i][col.shipDate]);
+      sheet.getRange(i + 2, col.updatedAt + 1).setValue(now);
+    });
+    SpreadsheetApp.flush();
+    props.setProperty(doneKey, new Date().toISOString());
+    console.log('Filled the schedule pickup date on ' + todo.length + ' small parcel order(s) in ' + ACTIVE_WH_.ordersSheet);
+    return todo.length;
+  } finally {
+    lock.releaseLock();
+  }
+}
 
 function upsertOrders_(orders, options, role) {
   const list = Array.isArray(orders) ? orders : [];
@@ -711,6 +771,9 @@ function upsertOrders_(orders, options, role) {
           if (mode === 'insertOnly') { skipped++; return; }
           const row = rows[existing];
           Object.keys(values).forEach(key => { row[col[key]] = values[key]; });
+          // Small parcel still without a pickup date (e.g. its carrier was just set): 36 hours after release,
+          // unless this update sent the date itself (an empty date sent on purpose stays empty)
+          if (!Object.prototype.hasOwnProperty.call(values, 'shipDate')) fillParcelPickupDate_(row, col);
           row[col.updatedAt] = now;
           if (!row[col.source]) row[col.source] = source;
           changedRows[existing] = true;
@@ -725,6 +788,8 @@ function upsertOrders_(orders, options, role) {
             row[col.shipDate] = Utilities.formatDate(new Date(now.getTime() + SUB_SHIP_AFTER_MS_), Session.getScriptTimeZone(), 'yyyy-MM-dd');
           }
           if (!row[col.releasedAt]) row[col.releasedAt] = now;
+          // Small parcel without a schedule pickup date: 36 hours after the release date
+          fillParcelPickupDate_(row, col);
           if (!row[col.status]) row[col.status] = 'Released';
           row[col.source] = source;
           row[col.createdAt] = now;
@@ -774,7 +839,10 @@ function listOrders_(options) {
     const days = opts.days == null ? 30 : Number(opts.days) || 0;
     const fromMs = days > 0 ? Date.now() - days * 86400000 : 0;
     const sinceMs = opts.since ? Date.parse(String(opts.since)) : NaN;
-    const orders = readOrderRows_(getOrdersSheet_())
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    try { backfillParcelPickupDates_(sheet, rows); } catch (err) { console.log('Pickup date backfill skipped: ' + err); }
+    const orders = rows
       .filter(r => normalizeOrderNumber_(r[0]))
       .map(rowToOrder_)
       .filter(o => {
