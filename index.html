@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.70</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.71</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -2000,7 +2000,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.70';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.71';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4994,7 +4994,32 @@
             return Math.max(0, expected - staged - shipped);
         }
 
-        /** Released orders with pallets still to stage (or no count and nothing staged yet), oldest first. */
+        const localDayStr = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+        /**
+         * Shipped pick list, so it is not offered in Select Order: nothing of it is on the floor and it shipped,
+         * on this board, in the WMS ("Check WMS shipped" in Order Intake), by its Shipped date (once that day has
+         * come) or by the board's write-back to Order Intake (Pallets Shipped). A pick list with more than one
+         * carrier stays while one of its carriers has no pallets yet.
+         */
+        function intakeOrderShipped(o, staged, shipped) {
+            if (staged > 0) return false;
+            const ord = normalizeOrderNumber(o.orderNumber);
+            const shippedDate = String(o.shippedDate || '');
+            const isShipped = shipped > 0 || Boolean(o.wmsShippedAt) || /^shipped/i.test(String(o.wmsStatus || ''))
+                || (/^\d{4}-\d{2}-\d{2}/.test(shippedDate) && shippedDate.slice(0, 10) <= localDayStr(Date.now()))
+                || (Number(o.palletsShipped) > 0 && !(Number(o.palletsOnFloor) > 0));
+            if (!isShipped) return false;
+            // Only some carriers shipped from this board (no WMS / Shipped date for the whole pick list): keep it
+            const wholeShipped = Boolean(o.wmsShippedAt) || /^shipped/i.test(String(o.wmsStatus || '')) || Boolean(shippedDate);
+            const split = parseCarrierSplit(o.carrierSplit);
+            if (split.length > 1 && !wholeShipped) {
+                const done = (appState.shippedPallets || []).filter(p => normalizeOrderNumber(p.orderNumber) === ord);
+                if (split.some(x => !done.some(p => sameCarrierName(p.carrier, x.carrier)))) return false;
+            }
+            return true;
+        }
+
+        /** Released orders with pallets still to stage (or no count and nothing staged yet), oldest first. Shipped ones are left out. */
         function availableIntakeOrders() {
             return intakeOrders
                 .filter(o => o && o.status !== 'Cancelled' && String(o.orderNumber || '').trim())
@@ -5002,6 +5027,7 @@
                     const { staged, shipped } = boardCountsForOrder(o.orderNumber);
                     return Object.assign({}, o, { orderNumber: normalizeOrderNumber(o.orderNumber), staged, shipped, remaining: intakeRemaining(o) });
                 })
+                .filter(o => !intakeOrderShipped(o, o.staged, o.shipped))
                 .filter(o => (o.remaining == null ? o.staged + o.shipped === 0 : o.remaining > 0))
                 .sort((a, b) => (Date.parse(a.releasedAt) || 0) - (Date.parse(b.releasedAt) || 0));
         }

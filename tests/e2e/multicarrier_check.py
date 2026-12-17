@@ -13,6 +13,9 @@ REPO = Path(__file__).resolve().parents[2]
 E2E = Path(__file__).resolve().parent
 OUT = E2E / 'out'; OUT.mkdir(exist_ok=True)
 SITE_PORT, GAS_PORT = 8766, 8790
+import datetime as _dt
+YESTERDAY = (_dt.date.today() - _dt.timedelta(days=1)).isoformat()
+TOMORROW = (_dt.date.today() + _dt.timedelta(days=1)).isoformat()
 results = []
 
 
@@ -74,7 +77,11 @@ async def main():
     try:
         r = gas_call({'fn': 'upsertOrders', 'warehouse': 'ONT', 'key': 'wms-e2e', 'args': [[
             {'orderNumber': 'SPK-MC-9', 'customer': 'Parcel Co', 'cartons': 20, 'carrier': 'UPS + FedEx', 'carrierSplit': 'UPS: 12; FedEx: 8'},
-            {'orderNumber': 'SPK-ONE-1', 'customer': 'Solo Co', 'cartons': 4, 'carrier': 'UPS'}], {}]})
+            {'orderNumber': 'SPK-ONE-1', 'customer': 'Solo Co', 'cartons': 4, 'carrier': 'UPS'},
+            {'orderNumber': 'SHIP-DATE-1', 'customer': 'Done Co', 'pallets': 2, 'carrier': 'Saia', 'shippedDate': YESTERDAY},
+            {'orderNumber': 'SHIP-FUT-1', 'customer': 'Later Co', 'pallets': 2, 'carrier': 'Saia', 'shippedDate': TOMORROW},
+            {'orderNumber': 'SHIP-BRD-1', 'customer': 'Board Co', 'pallets': 3, 'carrier': 'Saia'},
+            {'orderNumber': 'SPK-MC-8', 'customer': 'Parcel Co', 'pallets': 2, 'carrier': 'UPS + FedEx', 'carrierSplit': 'UPS: 3; FedEx: 2'}], {}]})
         record('seed a split pick list in Order Intake', r.get('ok'), r)
         async with async_playwright() as p:
             browser = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
@@ -148,6 +155,21 @@ async def main():
             prog = gas_call({'fn': 'orderProgress', 'warehouse': 'ONT', 'key': 'cs-e2e', 'args': [['SPK-MC-9']]})
             bc = (((prog.get('progress') or {}).get('SPK-MC-9')) or {}).get('byCarrier', {})
             record('saved board gives Order Intake the pallets per carrier', bc.get('UPS', {}).get('shipped') == 2 and bc.get('FedEx', {}).get('staged') == 1 and bc.get('USPS', {}).get('staged') == 1, prog)
+            # Select Order leaves shipped pick lists out
+            await pg.evaluate("new Promise(res => loadIntakeOrders({ force: true, onDone: res }))"); await pg.wait_for_timeout(300)
+            avail = lambda: pg.evaluate("availableIntakeOrders().map(o => o.orderNumber)")
+            a0 = await avail()
+            record('Select Order: a pick list whose Shipped date has come is left out; a future one stays', 'SHIP-DATE-1' not in a0 and 'SHIP-FUT-1' in a0 and 'SHIP-BRD-1' in a0 and 'SPK-MC-8' in a0, a0)
+            for ord, carrier in (('SHIP-BRD-1', ''), ('SPK-MC-8', 'UPS')):
+                await pg.evaluate(f"requestAddShipment({{ orderNumber: '{ord}', count: 1, columnId: appState.columns[5].id, carrier: '{carrier}' }})"); await confirm_if_asked(pg)
+                await pg.evaluate(f"shipWholeOrder('{ord}')"); await pg.wait_for_timeout(200)
+            a1 = await avail()
+            record('Select Order: shipped from the board → left out (even if fewer pallets than expected)', 'SHIP-BRD-1' not in a1, a1)
+            record('Select Order: a multi-carrier pick list stays while a carrier is not shipped yet', 'SPK-MC-8' in a1, a1)
+            await pg.click('button:has-text("Select Order")'); await pg.wait_for_timeout(400)
+            listed = await pg.evaluate("[...document.querySelectorAll('#order-picker-list button')].map(b => b.textContent.trim().split(/\\s+/)[0])")
+            record('Select Order window lists no shipped pick list', 'SHIP-DATE-1' not in listed and 'SHIP-BRD-1' not in listed and 'SHIP-FUT-1' in listed, listed)
+            await pg.screenshot(path=str(OUT / 'select_order_no_shipped.png'))
             record('no page errors', not errs, errs)
             await browser.close()
     finally:
