@@ -1020,7 +1020,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.75';
+    const APP_VERSION = '1.76';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -2638,24 +2638,75 @@
         return { o, problems };
     }
 
+    /** Rows of one pick list, one per carrier → one order: "UPS + FedEx", Carrier Split "UPS: 12; FedEx: 8", cartons and pallets added up. */
+    function combineCarrierRows(list) {
+        const o = {};
+        list.forEach(x => Object.keys(x).forEach(k => { if ((o[k] == null || o[k] === '') && x[k] != null && x[k] !== '') o[k] = x[k]; }));
+        const total = key => (list.some(x => x[key] != null && x[key] !== '') ? list.reduce((n, x) => n + (Number(x[key]) || 0), 0) : undefined);
+        o.carrierSplit = formatSplit(list.map(x => ({ carrier: String(x.carrier).trim(), cartons: x.cartons })));
+        o.carrier = list.map(x => String(x.carrier).trim()).join(' + ');
+        const cartons = total('cartons'), pallets = total('pallets');
+        if (cartons !== undefined) o.cartons = cartons;
+        if (pallets !== undefined) o.pallets = pallets;
+        const scacs = [...new Set(list.map(x => x.scac).filter(Boolean))];
+        if (scacs.length > 1) delete o.scac;   // one SCAC per carrier: none for the pick list
+        const pros = [...new Set(list.map(x => x.proBol).filter(Boolean))];
+        if (pros.length > 1) o.proBol = pros.join(', ');
+        return o;
+    }
+
     function buildPreview() {
         if (!(imp.mapping.orderNumber || []).length) { toast('Drag the column that holds the Order # onto “Order #”.', true); return false; }
         const mode = imp.fromWms ? 'insertOnly' : document.querySelector('input[name=imp-mode]:checked').value;
         // A WMS pull checks against every order in Order Intake, not just the ones listed on screen
         const existing = imp.fromWms && imp.allOrderNumbers ? imp.allOrderNumbers : new Set(orders.map(o => o.orderNumber));
-        const seen = new Map();
-        imp.parsed = imp.rows.map((r, i) => {
-            const { o, problems } = rowToOrder(r.cells);
-            let result = '';
+        const byNum = new Map(orders.map(x => [x.orderNumber, x]));
+        const rows = imp.rows.map(r => Object.assign({ line: r.line }, rowToOrder(r.cells)));
+        // A pick list that ships with more than one carrier comes as one row per carrier (same Order #, each row
+        // its own carrier and cartons): those rows become one order with a Carrier Split.
+        const groups = new Map();
+        rows.forEach(r => { if (r.o.orderNumber) { if (!groups.has(r.o.orderNumber)) groups.set(r.o.orderNumber, []); groups.get(r.o.orderNumber).push(r); } });
+        const used = new Set();
+        const firstRow = new Map();   // Order # → line of its first row (rows that can't be combined)
+        imp.parsed = [];
+        rows.forEach(r => {
+            if (used.has(r)) return;
+            let { o, problems } = r;
+            problems = problems.slice();
+            let lines = [r.line], note = '';
+            const group = o.orderNumber ? groups.get(o.orderNumber) : [r];
+            const carriers = group.map(g => String(g.o.carrier || '').trim());
+            const combinable = group.length > 1 && carriers.every(Boolean)
+                && new Set(carriers.map(c => c.toLowerCase())).size === carriers.length
+                && new Set(group.map(g => String(g.o.customer || '').trim().toLowerCase()).filter(Boolean)).size <= 1
+                && group.every(g => !g.problems.length);
+            if (combinable) {
+                group.forEach(g => used.add(g));
+                lines = group.map(g => g.line);
+                o = combineCarrierRows(group.map(g => g.o));
+            } else if (o.orderNumber) {
+                // Not one row per carrier: the first row counts, the others are flagged
+                if (firstRow.has(o.orderNumber)) {
+                    const first = group[0];
+                    problems.unshift(sameCarrier(first.o.carrier, o.carrier) && o.carrier
+                        ? `Same Order # and carrier as row ${firstRow.get(o.orderNumber)}`
+                        : `Same Order # as row ${firstRow.get(o.orderNumber)}`);
+                } else firstRow.set(o.orderNumber, r.line);
+            }
             if (!o.orderNumber) problems.unshift('No Order #');
-            else if (seen.has(o.orderNumber)) problems.unshift(`Same Order # as row ${imp.rows[seen.get(o.orderNumber)].line}`);
-            else seen.set(o.orderNumber, i);
             const isExisting = o.orderNumber && existing.has(o.orderNumber);
             if (!problems.length && !isExisting && !o.customer) problems.push('No customer');
+            // Updating a pick list that already has a Carrier Split with a one-carrier row: keep its carriers
+            const cur = isExisting ? byNum.get(o.orderNumber) : null;
+            if (cur && !o.carrierSplit && splitOf(cur).length > 1 && (o.carrier != null || o.scac != null)) {
+                o = Object.assign({}, o); delete o.carrier; delete o.scac;
+                note = `Keeps its carriers (${cur.carrier || formatSplit(splitOf(cur))})`;
+            }
+            let result;
             if (problems.length) result = 'error';
             else if (isExisting) result = mode === 'insertOnly' ? 'skip' : 'update';
             else result = 'new';
-            return { line: r.line, o, problems, result };
+            imp.parsed.push({ line: lines.join(', '), o, problems, result, note });
         });
         // Remember the matching (by column name) for the next file from this WMS
         const last = templateFromCurrent();
@@ -2681,7 +2732,7 @@
             <td class="num nw">${p.o.pallets == null ? '' : `<b>${esc(p.o.pallets)}</b>`}${p.o.cartons == null ? '' : `<div class="sub2">${esc(p.o.cartons)} ctn</div>`}</td>
             <td class="w-mid">${esc([p.o.refType, p.o.reference].filter(Boolean).join(' '))}</td>
             <td>${esc(p.o.orderType || '')}</td>
-            <td class="w-mid">${esc(p.o.carrier || '')}${p.o.vrid ? `<div class="sub2 mono">${esc(p.o.vrid)}</div>` : ''}</td>
+            <td class="w-mid">${esc(p.o.carrier || '')}${p.o.carrierSplit ? ` <span class="mc-tag">${splitOf(p.o).length} carriers</span><div class="mc-split">${esc(p.o.carrierSplit.replace(/;\s*/g, ' · '))}</div>` : ''}${p.note ? `<div class="sub2">${esc(p.note)}</div>` : ''}${p.o.vrid ? `<div class="sub2 mono">${esc(p.o.vrid)}</div>` : ''}</td>
             <td class="w-mid">${pickerCell(p.o.picker)}</td>
             <td class="nw">${releasedCell(p.o)}</td>
         </tr>`).join('') + (imp.parsed.length > show.length ? `<tr><td colspan="10" class="sub2">…and ${imp.parsed.length - show.length} more row(s)</td></tr>` : '');
