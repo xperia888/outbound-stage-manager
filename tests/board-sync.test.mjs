@@ -977,7 +977,7 @@ test('orders: stage lanes from the board are written into the Orders tab by Orde
     call('upsertOrders', [[{ orderNumber: 'DN9', customer: 'Late entry' }]]);
     o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
     assert.equal(o.DN9.stageLanes, 'S51');
-    assert.deepEqual(sheets.get('Orders').rows[0].slice(-12), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split']);
+    assert.deepEqual(sheets.get('Orders').rows[0].slice(-15), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status']);
 });
 
 test('reports: floor history from the Scan Log per order, activity in range, floor orders missing from intake', () => {
@@ -2158,4 +2158,56 @@ test('merge without a base (just after a reload) does not bring back shipped pal
     const remote = { columns: [], pallets: [], shippedPallets: [{ id: 'kept', shippedAt: now - 8 * D }] };
     const merged = run(`mergeBoardStates(null, ${JSON.stringify(local)}, ${JSON.stringify(remote)})`);
     assert.deepEqual(merged.shippedPallets.map(s => s.id), ['new', 'kept'], 'archived "old" stays out; just shipped "new" is added');
+});
+
+test('parcel pallets: pick lists combined one pallet per carrier, closed, undone, and shipped with the pallet', () => {
+    const { ctx, sheets } = intakeGs();
+    const call = (fn, ...args) => JSON.parse(JSON.stringify(ctx.api({ fn, key: 'secret-1', args })));
+    const cs = (fn, ...args) => JSON.parse(JSON.stringify(ctx.api({ fn, key: 'cs-1', args })));
+    cs('upsertOrders', [
+        { orderNumber: 'P100', customer: 'A', carrier: 'UPS', cartons: 30 },
+        { orderNumber: 'SUB200', customer: 'B', carrier: 'UPS', cartons: 12 },
+        { orderNumber: 'SPK300', customer: 'C', carrier: 'UPS + FedEx', carrierSplit: 'UPS: 5; FedEx: 8', cartons: 13 },
+        { orderNumber: 'P400', customer: 'D', cartons: 3 }
+    ], { enteredBy: 'Amy' });
+    const a = call('combineParcel', { orderNumber: 'P100', carrier: 'UPS', cartons: 30, by: 'Lee' });
+    assert.equal(a.ok, true); assert.equal(a.created, true);
+    assert.match(a.pallet.orderNumber, /^PCL-UPS-\d{4}-01$/);
+    const pcl = a.pallet.orderNumber;
+    const b = call('combineParcel', { orderNumber: 'SUB200', carrier: 'UPS', cartons: 12, by: 'Lee' });
+    assert.deepEqual([b.created, b.pallet.orderNumber, b.pallet.cartons], [false, pcl, 42], 'same open UPS pallet');
+    assert.equal(call('combineParcel', { orderNumber: 'SUB200', carrier: 'UPS', cartons: 12 }).already, true, 'scanned twice: not added again');
+    const c1 = call('combineParcel', { orderNumber: 'SPK300', carrier: 'UPS', cartons: 5 });
+    const c2 = call('combineParcel', { orderNumber: 'SPK300', carrier: 'FedEx', cartons: 8 });
+    assert.equal(c1.pallet.orderNumber, pcl);
+    assert.match(c2.pallet.orderNumber, /^PCL-FEDEX-\d{4}-01$/, 'FedEx gets its own pallet');
+    assert.equal(call('combineParcel', { orderNumber: 'P400', cartons: 3 }).needCarrier, true);
+    assert.equal(call('combineParcel', { orderNumber: 'NOPE', carrier: 'UPS' }).ok, false);
+
+    const orders = () => Object.fromEntries(cs('listOrders', { days: 0 }).orders.map(o => [o.orderNumber, o]));
+    let o = orders();
+    assert.equal(o[pcl].combinedOrders, 'P100: 30; SUB200: 12; SPK300: 5');
+    assert.deepEqual([o[pcl].customer, o[pcl].carrier, o[pcl].cartons, o[pcl].pallets, o[pcl].combineStatus, o[pcl].createdBy], ['Parcel pallet', 'UPS', 47, 1, 'open', 'Lee']);
+    assert.equal(o.SPK300.combinedInto, `${pcl}; ${c2.pallet.orderNumber}`);
+
+    // undo, close, next scan starts pallet 02
+    assert.equal(call('removeFromParcelPallet', pcl, 'SUB200', 'Lee').pallet.cartons, 35);
+    assert.equal(orders().SUB200.combinedInto, '');
+    const closed = call('closeParcelPallet', pcl, 'Lee');
+    assert.equal(closed.pallet.status, 'closed');
+    assert.match(call('combineParcel', { orderNumber: 'SUB200', carrier: 'UPS', cartons: 12 }).pallet.orderNumber, /-02$/);
+    const list = call('listParcelPallets').pallets.map(p => [p.orderNumber.replace(/\d{4}/, 'D'), p.status]);
+    assert.deepEqual(list, [['PCL-UPS-D-01', 'closed'], ['PCL-FEDEX-D-01', 'open'], ['PCL-UPS-D-02', 'open']]);
+
+    // the floor stages and ships the UPS pallet: P100 shipped; SPK300 waits for its FedEx pallet
+    const now = Date.now();
+    call('saveBoardState', JSON.stringify({ columns: [], pallets: [], shippedPallets: [{ id: 'x1', orderNumber: pcl, carrier: 'UPS', shippedAt: now - 60000 }] }), null);
+    o = orders();
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(o.P100.shippedDate), 'pick list shipped with its pallet');
+    assert.equal(o[pcl].shippedDate, o.P100.shippedDate);
+    assert.equal(o.SPK300.shippedDate, '', 'still on an unshipped FedEx pallet');
+    const fdx = c2.pallet.orderNumber;
+    call('saveBoardState', JSON.stringify({ columns: [], pallets: [], shippedPallets: [{ id: 'x1', orderNumber: pcl, carrier: 'UPS', shippedAt: now - 60000 }, { id: 'x2', orderNumber: fdx, carrier: 'FedEx', shippedAt: now - 30000 }] }), JSON.parse(call('loadBoardState').updatedAt ? JSON.stringify(call('loadBoardState').updatedAt) : 'null'));
+    assert.equal(orders().SPK300.shippedDate, o.P100.shippedDate, 'both pallets shipped');
+    assert.equal(cs('combineParcel', { orderNumber: 'P400', carrier: 'UPS' }).ok, true, 'CS code may combine too');
 });

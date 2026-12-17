@@ -504,6 +504,7 @@
                         <option value="nocarrier">Missing carrier</option>
                         <option value="noship">Missing pickup date</option>
                         <option value="multicarrier">Multi-carrier pick lists</option>
+                        <option value="pclpallets">Parcel pallets (combined pick lists)</option>
                         <option value="all">All</option>
                     </select>
                     <select id="days-filter" aria-label="Released">
@@ -1020,7 +1021,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.76';
+    const APP_VERSION = '1.77';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1352,8 +1353,23 @@
     const shippedDateReached = o => /^\d{4}-\d{2}-\d{2}/.test(String(o.shippedDate || '')) && String(o.shippedDate).slice(0, 10) <= localDay(Date.now());
 
     /** Floor status of an order, from the staging board's progress. */
+    // ---- Combined parcel pallets (Pick Planner → Combine parcels): "PCL-UPS-1217-02" carries several pick lists ----
+    const isParcelPallet = o => /^PCL-/i.test(String((o && o.orderNumber) || '').trim());
+    const combinedOf = o => (isParcelPallet(o) ? [] : String((o && o.combinedInto) || '').split(/[;,]\s*/).map(x => x.trim()).filter(Boolean).map(norm));
+    const orderByNum = n => orders.find(x => norm(x.orderNumber) === n);
+    const pickListsOn = o => String((o && o.combinedOrders) || '').split(/[;\n]+/).map(x => x.replace(/:.*$/, '').trim()).filter(Boolean);
     function floorState(o) {
         if (o.status === 'Cancelled') return { key: 'cancelled', label: 'Cancelled' };
+        // A pick list packed on combined parcel pallets is where its pallets are; shipped when all of them shipped
+        const pcls = combinedOf(o);
+        if (pcls.length && !(shippedDateReached(o) || o.wmsShippedAt)) {
+            const sts = pcls.map(orderByNum).filter(x => x && x.status !== 'Cancelled').map(floorState);
+            if (sts.length && sts.every(x => x.key === 'shipped')) return { key: 'shipped', label: 'Shipped' };
+            const dock = sts.find(x => x.key === 'dock');
+            if (dock) return { key: 'dock', label: dock.label };
+            if (sts.some(x => x.key === 'staged' || x.key === 'partial')) return { key: 'staged', label: 'Staged (PCL)' };
+            return { key: 'waiting', label: 'Packed (PCL)' };
+        }
         const p = progress[norm(o.orderNumber)] || {};
         const staged = p.staged || 0, shipped = p.shipped || 0, atDock = p.atDock || 0;
         const expected = Number(o.pallets) || 0;
@@ -1399,6 +1415,7 @@
         nocarrier: ['waiting', 'partial', 'staged', 'dock'],   // open orders with no carrier yet
         noship: ['waiting', 'partial', 'staged', 'dock'],      // open orders with no ship / appt date yet
         multicarrier: ['waiting', 'partial', 'staged', 'dock'], // open pick lists with more than one carrier
+        pclpallets: null,   // combined parcel pallets "PCL-…" (left out of every other view and count)
         all: null
     };
 
@@ -1546,7 +1563,9 @@
     /** Orders that match the search box (the status filter is not applied, so every tile keeps its count). */
     function searchedOrders() {
         const q = $('search').value.trim().toLowerCase();
-        const list = inReleaseWindow(orders);
+        // Combined parcel pallets are only listed under their own filter: their pick lists are the orders
+        const pclView = $('status-filter').value === 'pclpallets';
+        const list = inReleaseWindow(orders).filter(o => pclView === isParcelPallet(o));
         if (!q) return list;
         return list.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, stageLanesOf(o).lanes.join(' ')]
             .some(v => String(v || '').toLowerCase().includes(q)));
@@ -1611,7 +1630,9 @@
                     : '';
                 const floorText = o.status === 'Cancelled' ? '' : ((staged || shipped)
                     ? `<div class="sub2">${staged + shipped}${expected ? '/' + expected : ''} plt${shipped ? ` · ${shipped} shipped` : ''}</div>`
-                    : '') + carrierFloorHtml(o);
+                    : '') + carrierFloorHtml(o)
+                    + (combinedOf(o).length ? `<div class="sub2" title="Packed on a combined parcel pallet">On <span class="mono">${esc(combinedOf(o).join(', '))}</span></div>` : '')
+                    + (isParcelPallet(o) ? `<div class="sub2">${pickListsOn(o).length} pick list(s)${o.combineStatus === 'open' ? ' · still packing' : ''}</div>` : '');
                 // When it shipped (last pallet out); "last shipped" while some pallets are still on the floor
                 const shippedAt = shipped && p.lastShippedAt && o.status !== 'Cancelled'
                     ? `<div class="sub2 shipped-at" title="${esc(new Date(p.lastShippedAt).toLocaleString())}">${st.key === 'shipped' ? 'Shipped' : 'Last shipped'} ${esc(fmtShort(p.lastShippedAt))}</div>`
@@ -2997,12 +3018,15 @@
     }
 
     function renderEod(data, from, to) {
-        const views = data.orders.map(o => orderView(o, data));
+        // Combined parcel pallets are counted through their pick lists; they only show in "Shipped today" (what left)
+        const allViews = data.orders.map(o => orderView(o, data));
+        const views = allViews.filter(v => !isParcelPallet(v.o));
         const inDay = ms => ms && ms >= from.getTime() && ms < to.getTime();
         const released = views.filter(v => inDay(v.released) && v.status !== 'Cancelled');
         const cancelledToday = views.filter(v => v.status === 'Cancelled' && inDay(Date.parse(v.o.updatedAt)));
-        const shippedToday = views.filter(v => v.shippedInRange > 0).sort((a, b) => (a.lastShip || 0) - (b.lastShip || 0));
-        const completed = shippedToday.filter(v => v.status === 'Shipped' && inDay(v.lastShip));
+        const shippedToday = allViews.filter(v => v.shippedInRange > 0).sort((a, b) => (a.lastShip || 0) - (b.lastShip || 0));
+        const completed = shippedToday.filter(v => !isParcelPallet(v.o) && v.status === 'Shipped' && inDay(v.lastShip))
+            .concat(views.filter(v => combinedOf(v.o).length && v.status === 'Shipped' && inDay(v.doneAt)));
         const isToday = from.toDateString() === new Date().toDateString();
         const endRef = isToday ? Date.now() : to.getTime();
         // Open at the end of the day: released by then and not yet shipped / cancelled by then (a past day counts
@@ -3129,7 +3153,7 @@
 
     function renderLifecycle(data, from, to) {
         const inRange = ms => ms && ms >= from.getTime() && ms < to.getTime();
-        const views = data.orders.map(o => orderView(o, data)).filter(v => inRange(v.released)).sort((a, b) => a.released - b.released);
+        const views = data.orders.filter(o => !isParcelPallet(o)).map(o => orderView(o, data)).filter(v => inRange(v.released)).sort((a, b) => a.released - b.released);
         const active = views.filter(v => v.status !== 'Cancelled');
         const done = active.filter(v => v.status === 'Shipped');
         const notStarted = active.filter(v => v.status === 'Waiting');
