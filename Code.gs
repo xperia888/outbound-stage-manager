@@ -501,11 +501,14 @@ const ORDER_FIELDS_ = [
   { key: 'wmsShippedAt', header: 'WMS Shipped', type: 'datetime' },
   // The day the order actually shipped (YYYY-MM-DD). The staging board fills it when pallets ship;
   // CS can enter it for orders that never went over the board.
-  { key: 'shippedDate', header: 'Shipped Date', type: 'text' }
+  { key: 'shippedDate', header: 'Shipped Date', type: 'text' },
+  // A small parcel pick list that ships with more than one carrier: cartons per carrier, "UPS: 12; FedEx: 8".
+  // The Pick Planner picks it as one list; the staging board stages each carrier's pallets in their own lanes.
+  { key: 'carrierSplit', header: 'Carrier Split', type: 'text' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
-  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate'];
+  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate', 'carrierSplit'];
 const ORDER_STATUSES_ = ['Released', 'Cancelled'];
 const ORDERS_MAX_BATCH_ = 2000;
 
@@ -916,7 +919,9 @@ function boardProgress_(state) {
   const lanes = {};
   (Array.isArray(st.columns) ? st.columns : []).forEach(c => { if (c && c.id) lanes[c.id] = c.name; });
   const out = {};
-  const get = ord => (out[ord] = out[ord] || { staged: 0, atDock: 0, docks: [], lanes: [], shipped: 0, firstStagedAt: null, lastShippedAt: null });
+  const get = ord => (out[ord] = out[ord] || { staged: 0, atDock: 0, docks: [], lanes: [], shipped: 0, firstStagedAt: null, lastShippedAt: null, byCarrier: {} });
+  // Per carrier (each pallet keeps its own carrier): staged / at dock / shipped, for pick lists split by carrier
+  const byC = (e, carrier) => { const c = String(carrier || '').trim() || '—'; return (e.byCarrier[c] = e.byCarrier[c] || { staged: 0, atDock: 0, shipped: 0, lanes: [] }); };
   (Array.isArray(st.pallets) ? st.pallets : []).forEach(p => {
     const ord = normalizeOrderNumber_(p && p.orderNumber);
     if (!ord) return;
@@ -925,6 +930,10 @@ function boardProgress_(state) {
     if (p.dockNumber) { e.atDock++; if (e.docks.indexOf(p.dockNumber) === -1) e.docks.push(p.dockNumber); }
     const lane = lanes[p.columnId];
     if (lane && e.lanes.indexOf(lane) === -1) e.lanes.push(lane);
+    const c = byC(e, p.carrier);
+    c.staged++;
+    if (p.dockNumber) c.atDock++;
+    if (lane && c.lanes.indexOf(lane) === -1) c.lanes.push(lane);
     const t = Number(p.createdAt) || 0;
     if (t && (!e.firstStagedAt || t < e.firstStagedAt)) e.firstStagedAt = t;
   });
@@ -933,6 +942,7 @@ function boardProgress_(state) {
     if (!ord) return;
     const e = get(ord);
     e.shipped++;
+    byC(e, s.carrier).shipped++;
     const t = Number(s.shippedAt) || 0;
     if (t && (!e.lastShippedAt || t > e.lastShippedAt)) e.lastShippedAt = t;
   });

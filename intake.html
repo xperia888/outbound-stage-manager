@@ -131,6 +131,18 @@
     .tiles-note { font-size: 12px; color: var(--text-2); margin: -6px 0 10px; }
     .tiles-note b { font-family: var(--mono); }
     .tile.selected { box-shadow: 0 0 0 2px var(--slate-900); }
+    .mc-tag { display: inline-block; font-size: 11px; font-weight: 800; color: #5b21b6; background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 5px; padding: 1px 6px; margin-left: 4px; white-space: nowrap; }
+    .mc-split { font-size: 12px; color: var(--slate-600, #475569); }
+    .mc-split b { color: var(--slate-900, #0f172a); }
+    .mc-floor { font-size: 11.5px; color: var(--slate-600, #475569); line-height: 1.35; }
+    .mc-floor .add { color: #b45309; font-weight: 700; }
+    .split-box { grid-column: 1 / -1; border: 1px dashed #c4b5fd; background: #faf5ff; border-radius: 10px; padding: 10px 12px; }
+    .split-box h4 { margin: 0 0 4px; font-size: 13px; }
+    .split-box table { border-collapse: collapse; margin: 6px 0; }
+    .split-box td { padding: 3px 6px 3px 0; }
+    .split-box input.sp-carrier { width: 200px; } .split-box input.sp-cartons { width: 90px; }
+    .split-box .sp-sum { font-size: 12px; color: var(--slate-600, #475569); }
+    .split-box .sp-sum.warn { color: #b45309; font-weight: 700; }
     .no-carrier { display: inline-block; font-size: 11px; font-weight: 800; color: var(--bad); background: #fef2f2; border: 1px solid #fecaca; border-radius: 5px; padding: 1px 6px; }
     .tile { background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--line-strong); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); text-align: left; }
     .tile:hover { border-left-color: var(--line-strong); border-right-color: var(--line-strong); border-bottom-color: var(--line-strong); }
@@ -490,6 +502,7 @@
                         <option value="cancelled">Cancelled</option>
                         <option value="nocarrier">Missing carrier</option>
                         <option value="noship">Missing pickup date</option>
+                        <option value="multicarrier">Multi-carrier pick lists</option>
                         <option value="all">All</option>
                     </select>
                     <select id="days-filter" aria-label="Released">
@@ -606,6 +619,15 @@
                     <div class="field">
                         <label for="f-carrier">Carrier</label>
                         <input type="text" id="f-carrier" list="carrier-list" placeholder="e.g. Saia">
+                    </div>
+                    <div class="split-box" id="split-box">
+                        <h4>Carriers on this pick list <span class="sub2" style="font-weight:400">— only when one small parcel pick list ships with two or more carriers</span></h4>
+                        <div class="sub2">Cartons per carrier. The Pick Planner picks it as one list (timed to the earliest carrier's pickup); the staging board stages each carrier's pallets in its own lanes.</div>
+                        <table><tbody id="split-rows"></tbody></table>
+                        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                            <button type="button" class="btn" id="split-add-btn">+ Add carrier</button>
+                            <span class="sp-sum" id="split-sum"></span>
+                        </div>
                     </div>
                     <div class="field">
                         <label for="f-scac">SCAC</label>
@@ -997,7 +1019,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.71';
+    const APP_VERSION = '1.72';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1374,6 +1396,7 @@
         cancelled: ['cancelled'],
         nocarrier: ['waiting', 'partial', 'staged', 'dock'],   // open orders with no carrier yet
         noship: ['waiting', 'partial', 'staged', 'dock'],      // open orders with no ship / appt date yet
+        multicarrier: ['waiting', 'partial', 'staged', 'dock'], // open pick lists with more than one carrier
         all: null
     };
 
@@ -1457,7 +1480,45 @@
     }
 
     /** Open (not shipped, not cancelled) and no carrier entered. */
-    const missingCarrier = o => !String(o.carrier || '').trim() && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
+    const missingCarrier = o => !String(o.carrier || '').trim() && !splitOf(o).length && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
+
+    // ---- Pick lists with more than one carrier: "UPS: 12; FedEx: 8" (cartons per carrier) ----
+    /** [{ carrier, cartons }] from an order's Carrier Split; [] when it has none. */
+    function parseSplit(text) {
+        return String(text || '').split(/[;\n]+/).map(part => {
+            const m = /^\s*(.*?)\s*(?::\s*(\d+)\s*(?:ctn|cartons?)?)?\s*$/i.exec(part);
+            return m && m[1] ? { carrier: m[1].trim(), cartons: m[2] === undefined ? null : Number(m[2]) } : null;
+        }).filter(Boolean);
+    }
+    const formatSplit = rows => rows.filter(r => r.carrier).map(r => r.carrier + (r.cartons != null && r.cartons !== '' ? ': ' + Number(r.cartons) : '')).join('; ');
+    const splitOf = o => parseSplit(o && o.carrierSplit);
+    const sameCarrier = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    /** Carriers the floor staged pallets under that aren't in the split (the floor can add carriers). */
+    function floorOnlyCarriers(o) {
+        const p = progress[norm(o.orderNumber)] || {};
+        const split = splitOf(o);
+        return Object.keys(p.byCarrier || {}).filter(c => c !== '—' && !split.some(x => sameCarrier(x.carrier, c)) && !(split.length === 0 && sameCarrier(c, o.carrier)));
+    }
+    /** More than one carrier: a split in Order Intake, or pallets on the floor under more than one carrier. */
+    function isMultiCarrier(o) {
+        if (splitOf(o).length > 1) return true;
+        const p = progress[norm(o.orderNumber)] || {};
+        return Object.keys(p.byCarrier || {}).filter(c => c !== '—').length > 1;
+    }
+    /** "UPS 2 staged · 1 shipped" per carrier, for split pick lists. */
+    function carrierFloorHtml(o) {
+        if (!isMultiCarrier(o)) return '';
+        const p = progress[norm(o.orderNumber)] || {};
+        const by = p.byCarrier || {};
+        const names = [...splitOf(o).map(x => x.carrier), ...floorOnlyCarriers(o)];
+        return `<div class="mc-floor">${names.map(c => {
+            const k = Object.keys(by).find(x => sameCarrier(x, c));
+            const e = k ? by[k] : { staged: 0, shipped: 0, atDock: 0 };
+            const bits = [e.staged ? `${e.staged} on floor` : '', e.atDock ? `${e.atDock} at dock` : '', e.shipped ? `${e.shipped} shipped` : ''].filter(Boolean).join(' · ') || 'not staged';
+            const added = !splitOf(o).some(x => sameCarrier(x.carrier, c));
+            return `<div><b>${esc(c)}</b> ${esc(bits)}${added ? ' <span class="add" title="Staged under this carrier on the floor; not in the Carrier Split yet">+ added on floor</span>' : ''}</div>`;
+        }).join('')}${by['—'] && by['—'].staged ? `<div class="add">${by['—'].staged} plt without a carrier</div>` : ''}</div>`;
+    }
     /** Open (not shipped, not cancelled) and no Ship / Appt Date entered. */
     const missingShipDate = o => !String(o.shipDate || '').trim() && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
 
@@ -1518,7 +1579,7 @@
     function filteredOrders() {
         const sel = $('status-filter').value;
         const keys = FILTER_KEYS[sel];
-        return searchedOrders().filter(o => (!keys || keys.includes(floorState(o).key)) && (sel !== 'nocarrier' || missingCarrier(o)) && (sel !== 'noship' || missingShipDate(o)) && (sel !== 'shippedtoday' || shippedToday(o)));
+        return searchedOrders().filter(o => (!keys || keys.includes(floorState(o).key)) && (sel !== 'nocarrier' || missingCarrier(o)) && (sel !== 'noship' || missingShipDate(o)) && (sel !== 'shippedtoday' || shippedToday(o)) && (sel !== 'multicarrier' || isMultiCarrier(o)));
     }
 
     function renderOrders() {
@@ -1537,9 +1598,9 @@
                 const bar = (staged || shipped)
                     ? `<div class="bar" title="${shipped} shipped · ${staged} on floor"><i class="s" style="width:${shipped / total * 100}%"></i><i class="f" style="width:${staged / total * 100}%"></i></div>`
                     : '';
-                const floorText = o.status === 'Cancelled' ? '' : (staged || shipped)
+                const floorText = o.status === 'Cancelled' ? '' : ((staged || shipped)
                     ? `<div class="sub2">${staged + shipped}${expected ? '/' + expected : ''} plt${shipped ? ` · ${shipped} shipped` : ''}</div>`
-                    : '';
+                    : '') + carrierFloorHtml(o);
                 // When it shipped (last pallet out); "last shipped" while some pallets are still on the floor
                 const shippedAt = shipped && p.lastShippedAt && o.status !== 'Cancelled'
                     ? `<div class="sub2 shipped-at" title="${esc(new Date(p.lastShippedAt).toLocaleString())}">${st.key === 'shipped' ? 'Shipped' : 'Last shipped'} ${esc(fmtShort(p.lastShippedAt))}</div>`
@@ -1563,7 +1624,7 @@
                     <td class="nw"><span class="chip ${st.key}">${esc(st.label)}</span>${bar}${floorText}${since}${shippedAt}</td>
                     <td>${laneCell}</td>
                     <td class="w-mid">${pickerCell(o.picker)}</td>
-                    <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${o.vrid ? `<div class="sub2 mono">VRID ${esc(o.vrid)}</div>` : ''}</td>
+                    <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${isMultiCarrier(o) ? `<span class="mc-tag" title="More than one carrier on this pick list">${splitOf(o).length + floorOnlyCarriers(o).length || 2} carriers</span>` : ''}${splitOf(o).length > 1 ? `<div class="mc-split">${splitOf(o).map(x => `<b>${esc(x.carrier)}</b> ${x.cartons != null ? esc(x.cartons) + ' ctn' : ''}`).join(' · ')}</div>` : ''}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${o.vrid ? `<div class="sub2 mono">VRID ${esc(o.vrid)}</div>` : ''}</td>
                     <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Pickup</span> ${esc(shortDay(o.shipDate))}</span>` : $('status-filter').value === 'noship' ? '<span class="no-ship">No pickup date</span>' : ''}${o.shippedDate ? `<span class="two"><span class="sub2">Shipped</span> ${esc(shortDay(o.shippedDate))}</span>` : ''}</td>
                     <td class="w-mid sub2 src-cell">${esc(o.source || '—')}</td>
                 </tr>`;
@@ -1755,7 +1816,7 @@
     }
 
     $('export-btn').addEventListener('click', () => {
-        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes', 'status', 'source', 'enteredBy'];
+        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'carrierSplit', 'destination', 'notes', 'status', 'source', 'enteredBy'];
         const labels = cols.map(k => (FIELDS.find(f => f.key === k) || { label: k === 'source' ? 'Source' : 'Entered by' }).label);
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const list = filteredOrders();
@@ -1815,6 +1876,7 @@
             } else el.value = v == null ? '' : v;
             el.classList.remove('invalid');
         });
+        renderSplitRows(order ? splitOf(order) : [], order);
         $('f-orderNumber').readOnly = !isNew;
         $('form-error').textContent = '';
         $('save-btn').textContent = isNew ? 'Release order' : 'Save changes';
@@ -1856,8 +1918,58 @@
         else if (rt.startsWith('t:')) time = rt.slice(2);
         o.releaseWindow = w ? w.label : '';
         o.releasedAt = rd && time ? new Date(`${rd}T${time}`).toISOString() : '';
+        // Carrier split: saved only with two or more carriers; the Carrier field then lists them ("UPS + FedEx")
+        const rows = splitRows();
+        o.carrierSplit = rows.length > 1 ? formatSplit(rows) : '';
+        if (rows.length > 1) {
+            const joined = rows.map(r => r.carrier).join(' + ');
+            const was = editing ? splitOf(editing).map(r => r.carrier).join(' + ') : '';
+            if (!o.carrier || o.carrier === was || rows.some(r => sameCarrier(r.carrier, o.carrier))) o.carrier = joined;
+        } else if (editing && splitOf(editing).length > 1 && !rows.length) {
+            o.carrierSplit = '';   // split removed
+        }
         return o;
     }
+
+    // ---- The "Carriers on this pick list" rows on the form ----
+    const splitRowHtml = (c = '', n = '') => `<tr><td><input type="text" class="sp-carrier" list="carrier-list" placeholder="Carrier, e.g. UPS" value="${esc(c)}" aria-label="Carrier"></td>
+        <td><input type="number" class="sp-cartons" min="0" step="1" placeholder="Cartons" value="${n == null ? '' : esc(n)}" aria-label="Cartons for this carrier"></td>
+        <td><button type="button" class="btn sp-del" title="Remove this carrier" aria-label="Remove this carrier">✕</button></td></tr>`;
+    function renderSplitRows(rows, order) {
+        const extra = order ? floorOnlyCarriers(order) : [];
+        const list = rows.length ? rows.slice() : [];
+        // Carriers the floor added show up here so CS can keep them (cartons blank)
+        extra.forEach(c => list.push({ carrier: c, cartons: null, floor: true }));
+        $('split-rows').innerHTML = list.map(r => splitRowHtml(r.carrier, r.cartons)).join('');
+        updateSplitSum();
+    }
+    function splitRows() {
+        return [...document.querySelectorAll('#split-rows tr')].map(tr => ({ carrier: tr.querySelector('.sp-carrier').value.trim(), cartons: tr.querySelector('.sp-cartons').value.trim() }))
+            .filter(r => r.carrier).map(r => ({ carrier: r.carrier, cartons: r.cartons === '' ? null : r.cartons }));
+    }
+    function updateSplitSum() {
+        const rows = splitRows();
+        const total = rows.reduce((t, r) => t + (Number(r.cartons) || 0), 0);
+        const want = Number($('f-cartons').value) || 0;
+        const el = $('split-sum');
+        el.classList.toggle('warn', rows.length > 1 && want > 0 && total !== want);
+        el.textContent = rows.length === 1 ? 'Add a second carrier, or remove this one — one carrier goes in the Carrier field.'
+            : rows.length > 1 ? `${rows.length} carriers · ${total} carton(s) split${want ? ` of ${want} on the order${total !== want ? ' — doesn\'t add up' : ''}` : ''}` : '';
+    }
+    $('split-add-btn').addEventListener('click', () => {
+        if (!document.querySelector('#split-rows tr')) {
+            // Start with the order's carrier as the first row
+            const c = $('f-carrier').value.trim();
+            $('split-rows').insertAdjacentHTML('beforeend', splitRowHtml(c && !/\+/.test(c) ? c : '', ''));
+        }
+        $('split-rows').insertAdjacentHTML('beforeend', splitRowHtml());
+        const ins = document.querySelectorAll('#split-rows .sp-carrier');
+        ins[ins.length - 1].focus();
+        updateSplitSum();
+    });
+    $('split-rows').addEventListener('click', e => { const b = e.target.closest('.sp-del'); if (b) { b.closest('tr').remove(); updateSplitSum(); } });
+    $('split-rows').addEventListener('input', updateSplitSum);
+    $('f-cartons').addEventListener('input', updateSplitSum);
 
     function validateForm(o) {
         const bad = [];
@@ -1868,6 +1980,9 @@
         ['cartons', 'pallets'].forEach(k => {
             if (o[k] !== '' && !/^\d+$/.test(o[k])) bad.push([k, `${k === 'cartons' ? 'Cartons' : 'Pallets'} must be a whole number`]);
         });
+        const sr = splitRows();
+        if (sr.some(r => r.cartons != null && !/^\d+$/.test(String(r.cartons)))) bad.push(['split', 'Cartons per carrier must be whole numbers']);
+        if (new Set(sr.map(r => r.carrier.toLowerCase())).size !== sr.length) bad.push(['split', 'A carrier is listed twice']);
         FORM_KEYS.forEach(k => $('f-' + k).classList.toggle('invalid', bad.some(b => b[0] === k)));
         return bad.map(b => b[1]);
     }

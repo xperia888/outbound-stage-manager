@@ -977,7 +977,7 @@ test('orders: stage lanes from the board are written into the Orders tab by Orde
     call('upsertOrders', [[{ orderNumber: 'DN9', customer: 'Late entry' }]]);
     o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
     assert.equal(o.DN9.stageLanes, 'S51');
-    assert.deepEqual(sheets.get('Orders').rows[0].slice(-11), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date']);
+    assert.deepEqual(sheets.get('Orders').rows[0].slice(-12), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split']);
 });
 
 test('reports: floor history from the Scan Log per order, activity in range, floor orders missing from intake', () => {
@@ -1030,8 +1030,33 @@ test('orders: progress counts staged, at dock and shipped pallets per order from
     };
     ctx.api({ fn: 'saveBoardState', key: 'secret-1', args: [JSON.stringify(state), null] });
     const p = JSON.parse(JSON.stringify(ctx.api({ fn: 'orderProgress', key: 'cs-1' }))).progress;
-    assert.deepEqual(p.DN9, { staged: 2, atDock: 1, docks: ['DOCK-03'], lanes: ['S51', 'S52'], shipped: 1, firstStagedAt: 50, lastShippedAt: 500 });
+    const { byCarrier, ...dn9 } = p.DN9;
+    assert.deepEqual(dn9, { staged: 2, atDock: 1, docks: ['DOCK-03'], lanes: ['S51', 'S52'], shipped: 1, firstStagedAt: 50, lastShippedAt: 500 });
+    assert.deepEqual(byCarrier, { '—': { staged: 2, atDock: 1, shipped: 1, lanes: ['S51', 'S52'] } }, 'no carrier on the pallets');
     assert.equal(p.DN8.staged, 1);
+});
+
+test('multi-carrier pick list: Carrier Split is saved with the order; progress counts pallets per carrier', () => {
+    const { ctx } = intakeGs();
+    const call = (fn, args, key = 'cs-1') => JSON.parse(JSON.stringify(ctx.api({ fn, key, args })));
+    assert.equal(call('upsertOrders', [[{ orderNumber: 'SPK202612160007', customer: 'Acme', carrier: 'UPS + FedEx', carrierSplit: 'UPS: 12; FedEx: 8' }], { enteredBy: 'Amy' }]).inserted, 1);
+    const o = call('listOrders', [{ days: 0 }]).orders.find(x => x.orderNumber === 'SPK202612160007');
+    assert.equal(o.carrierSplit, 'UPS: 12; FedEx: 8');
+    // Edit later (e.g. the floor's extra carrier is added in Order Intake)
+    assert.equal(call('upsertOrders', [[{ orderNumber: 'SPK202612160007', carrierSplit: 'UPS: 12; FedEx: 6; USPS: 2' }], { enteredBy: 'Amy' }]).updated, 1);
+    assert.equal(call('listOrders', [{ days: 0 }]).orders.find(x => x.orderNumber === 'SPK202612160007').carrierSplit, 'UPS: 12; FedEx: 6; USPS: 2');
+    const state = {
+        columns: [{ id: 'c1', name: 'USPS' }, { id: 'c2', name: 'S60' }],
+        pallets: [
+            { id: 'p1', orderNumber: 'SPK202612160007', columnId: 'c2', carrier: 'UPS', createdAt: 100 },
+            { id: 'p2', orderNumber: 'SPK202612160007', columnId: 'c2', carrier: 'UPS', dockNumber: 'DOCK-02', createdAt: 100 },
+            { id: 'p3', orderNumber: 'SPK202612160007', columnId: 'c1', carrier: 'FedEx', createdAt: 100 }
+        ],
+        shippedPallets: [{ id: 's1', orderNumber: 'SPK202612160007', carrier: 'USPS', shippedAt: 500 }]
+    };
+    ctx.api({ fn: 'saveBoardState', key: 'secret-1', args: [JSON.stringify(state), null] });
+    const p = call('orderProgress', []).progress.SPK202612160007;
+    assert.deepEqual(p.byCarrier, { UPS: { staged: 2, atDock: 1, shipped: 0, lanes: ['S60'] }, FedEx: { staged: 1, atDock: 0, shipped: 0, lanes: ['USPS'] }, USPS: { staged: 0, atDock: 0, shipped: 1, lanes: [] } });
 });
 
 // ---------------------------------------------------------------------------------------------
