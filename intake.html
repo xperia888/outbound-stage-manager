@@ -1019,7 +1019,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.73';
+    const APP_VERSION = '1.74';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -2806,9 +2806,33 @@
             stageToShip: firstStaged && lastShip && status === 'Shipped' ? lastShip - firstStaged : null,
             total: released && lastShip && status === 'Shipped' ? lastShip - released : null,
             variance: status === 'Shipped' && expected ? shipped - expected : null,
-            scannedInRange: f.scannedInRange || 0, shippedInRange: f.shippedInRange || 0
+            scannedInRange: f.scannedInRange || 0, shippedInRange: f.shippedInRange || 0,
+            cartons: o.cartons == null || o.cartons === '' ? null : Number(o.cartons) || 0,
+            cartonsShipped: cartonsShippedOf(o, status, p)
         };
     }
+
+    /**
+     * Cartons shipped. Cartons are counted per order, not per pallet, so an order's cartons count as shipped when the
+     * order is shipped complete. A pick list split by carrier ("UPS: 12; FedEx: 8") counts each carrier's cartons
+     * once all of that carrier's pallets have left the floor.
+     */
+    function cartonsShippedOf(o, status, p) {
+        const total = Number(o.cartons) || 0;
+        if (status === 'Shipped') return total;
+        if (status === 'Cancelled') return 0;
+        const split = splitOf(o);
+        if (split.length < 2) return 0;
+        const by = (p && p.byCarrier) || {};
+        return split.reduce((n, x) => {
+            const k = Object.keys(by).find(c => sameCarrier(c, x.carrier));
+            const e = k ? by[k] : null;
+            return n + (e && e.shipped > 0 && !e.staged && !e.atDock ? Number(x.cartons) || 0 : 0);
+        }, 0);
+    }
+    /** Cartons of orders finished (shipped complete) within the range. */
+    const cartonsDoneIn = (v, fromMs, toMs) => (v.status === 'Shipped' && v.doneAt && v.doneAt >= fromMs && v.doneAt < toMs ? (v.cartons || 0) : 0);
+    const ctnCell = v => (v.cartons == null ? '–' : `${v.cartonsShipped}${v.cartonsShipped !== v.cartons ? ' / ' + v.cartons : ''}`);
 
     const statusChip = st => `<span class="chip ${{ 'Waiting': 'waiting', 'Partly staged': 'partial', 'Staged': 'staged', 'At dock': 'dock', 'Shipped': 'shipped', 'Cancelled': 'cancelled' }[st] || ''}">${esc(st)}</span>`;
     const kpi = (n, t, cls = '') => `<div class="kpi ${cls}"><div class="n">${n}</div><div class="t">${t}</div></div>`;
@@ -2883,23 +2907,27 @@
         views.filter(v => v.status === 'Cancelled' && v.onFloor > 0).forEach(v => exceptions.push({ ord: v.o.orderNumber, who: v.o.customer, why: `Cancelled but ${v.onFloor} plt still on floor` }));
         data.floorOnly.forEach(x => exceptions.push({ ord: x.orderNumber, who: (x.lanes || []).join(', '), why: `On the floor but not in Order Intake${x.onFloor ? ` (${x.onFloor} plt)` : ''}` }));
 
+        const F = from.getTime(), T = to.getTime();
+        const ctnToday = v => cartonsDoneIn(v, F, T);
+        // Cartons shipped this day: orders finished this day (from the board, or by their Shipped date / WMS)
+        const cartonsShippedDay = sum(views, ctnToday);
         const byCustomer = {};
         released.forEach(v => {
-            const c = byCustomer[v.o.customer || '—'] = byCustomer[v.o.customer || '—'] || { orders: 0, cartons: 0, pallets: 0, staged: 0, shipped: 0 };
-            c.orders++; c.cartons += Number(v.o.cartons) || 0; c.pallets += Number(v.o.pallets) || 0; c.staged += v.staged; c.shipped += v.shipped;
+            const c = byCustomer[v.o.customer || '—'] = byCustomer[v.o.customer || '—'] || { orders: 0, cartons: 0, pallets: 0, staged: 0, shipped: 0, ctnShipped: 0 };
+            c.orders++; c.cartons += Number(v.o.cartons) || 0; c.pallets += Number(v.o.pallets) || 0; c.staged += v.staged; c.shipped += v.shipped; c.ctnShipped += v.cartonsShipped;
         });
         const byPicker = {};
         views.filter(v => (inDay(v.released) || v.scannedInRange || v.shippedInRange) && v.o.picker).forEach(v => {
             const who = pickerShown(v.o.picker);
-            const p = byPicker[who] = byPicker[who] || { orders: 0, pallets: 0, shipped: 0 };
-            p.orders++; p.pallets += Number(v.o.pallets) || 0; p.shipped += v.shippedInRange;
+            const p = byPicker[who] = byPicker[who] || { orders: 0, pallets: 0, shipped: 0, ctnShipped: 0 };
+            p.orders++; p.pallets += Number(v.o.pallets) || 0; p.shipped += v.shippedInRange; p.ctnShipped += ctnToday(v);
         });
         const byUser = {};
-        const userRow = n => (byUser[n] = byUser[n] || { created: 0, pallets: 0, cartons: 0, edited: 0, cancelled: 0, shipped: 0 });
+        const userRow = n => (byUser[n] = byUser[n] || { created: 0, pallets: 0, cartons: 0, edited: 0, cancelled: 0, shipped: 0, ctnShipped: 0 });
         views.forEach(v => {
             if (inDay(v.created)) {
                 const u = userRow(v.creator);
-                u.created++; u.pallets += Number(v.o.pallets) || 0; u.cartons += Number(v.o.cartons) || 0; u.shipped += v.shippedInRange;
+                u.created++; u.pallets += Number(v.o.pallets) || 0; u.cartons += Number(v.o.cartons) || 0; u.shipped += v.shippedInRange; u.ctnShipped += ctnToday(v);
             } else if (inDay(v.updated) && v.o.enteredBy) {
                 userRow(v.o.enteredBy).edited++;
             }
@@ -2928,7 +2956,7 @@
                 ${kpi(released.length, 'Orders released')}
                 ${kpi(`${sum(released, v => v.o.pallets)} <small>plt · ${sum(released, v => v.o.cartons)} ctn</small>`, 'Released volume')}
                 ${kpi(act.SCAN || 0, 'Pallets staged')}
-                ${kpi(act.SHIP || 0, 'Pallets shipped')}
+                ${kpi(`${act.SHIP || 0} <small>plt · ${cartonsShippedDay} ctn</small>`, 'Shipped volume')}
                 ${kpi(completed.length, 'Orders completed')}
                 ${kpi(open.length, 'Open at end of day', open.length ? '' : '')}
             </div>
@@ -2945,10 +2973,10 @@
                 </div>
             </div>
             <div class="rep-sec">
-                <h3>Shipped today <span>${shippedToday.length} order(s) · ${act.SHIP || 0} pallet(s)</span></h3>
-                ${shippedToday.length ? `<div class="rep-table"><table><thead><tr><th>Order #</th><th>Customer</th><th>Carrier / VRID</th><th>Dock</th><th class="num">Shipped today</th><th class="num">Total / expected</th><th>Last pallet out</th><th>Release → shipped</th><th>Status</th></tr></thead><tbody>
+                <h3>Shipped today <span>${shippedToday.length} order(s) · ${act.SHIP || 0} pallet(s) · ${cartonsShippedDay} carton(s)</span></h3>
+                ${shippedToday.length ? `<div class="rep-table"><table id="rep-shipped-today"><thead><tr><th>Order #</th><th>Customer</th><th>Carrier / VRID</th><th>Dock</th><th class="num">Plt today</th><th class="num">Plt total / exp</th><th class="num" title="Cartons shipped / cartons on the order">Cartons shipped</th><th>Last pallet out</th><th>Release → shipped</th><th>Status</th></tr></thead><tbody>
                 ${shippedToday.map(v => `<tr><td class="ono">${esc(v.o.orderNumber)}</td><td>${esc(v.o.customer || '')}</td><td>${esc(v.o.carrier || '')}${v.o.vrid ? ` <span class="sub2 mono">${esc(v.o.vrid)}</span>` : ''}</td><td class="mono">${esc(v.docks.join(', '))}</td>
-                    <td class="num">${v.shippedInRange}</td><td class="num">${v.shipped}${v.expected != null ? ' / ' + v.expected : ''}</td><td>${esc(whenShort(v.lastShip, from))}</td>
+                    <td class="num">${v.shippedInRange}</td><td class="num">${v.shipped}${v.expected != null ? ' / ' + v.expected : ''}</td><td class="num">${ctnCell(v)}</td><td>${esc(whenShort(v.lastShip, from))}</td>
                     <td class="${durClass(v.total, 24, 48)}">${esc(dur(v.total))}</td><td>${statusChip(v.status)}</td></tr>`).join('')}
                 </tbody></table></div>` : empty('Nothing shipped this day.')}
             </div>
@@ -2962,9 +2990,9 @@
             </div>
             <div class="rep-sec">
                 <h3>By user <span>orders each person created or changed this day</span></h3>
-                ${Object.keys(byUser).length ? `<div class="rep-table"><table id="rep-by-user"><thead><tr><th>Entered by</th><th class="num">Orders created</th><th class="num">Pallets</th><th class="num">Cartons</th><th class="num">Other orders edited</th><th class="num">Cancelled</th><th class="num">Their pallets shipped today</th></tr></thead><tbody>
-                ${Object.entries(byUser).sort((a, b) => b[1].created - a[1].created || b[1].edited - a[1].edited).map(([n, x]) => `<tr><td><b>${esc(n)}</b></td><td class="num">${x.created}</td><td class="num">${x.pallets}</td><td class="num">${x.cartons}</td><td class="num">${x.edited}</td><td class="num">${x.cancelled}</td><td class="num">${x.shipped}</td></tr>`).join('')}
-                </tbody><tfoot><tr><td>Total</td>${['created', 'pallets', 'cartons', 'edited', 'cancelled', 'shipped'].map(k => `<td class="num">${Object.values(byUser).reduce((a, x) => a + x[k], 0)}</td>`).join('')}</tr></tfoot></table></div>` : empty('No orders created or changed this day.')}
+                ${Object.keys(byUser).length ? `<div class="rep-table"><table id="rep-by-user"><thead><tr><th>Entered by</th><th class="num">Orders created</th><th class="num">Pallets</th><th class="num">Cartons</th><th class="num">Other orders edited</th><th class="num">Cancelled</th><th class="num">Their pallets shipped today</th><th class="num">Their cartons shipped today</th></tr></thead><tbody>
+                ${Object.entries(byUser).sort((a, b) => b[1].created - a[1].created || b[1].edited - a[1].edited).map(([n, x]) => `<tr><td><b>${esc(n)}</b></td><td class="num">${x.created}</td><td class="num">${x.pallets}</td><td class="num">${x.cartons}</td><td class="num">${x.edited}</td><td class="num">${x.cancelled}</td><td class="num">${x.shipped}</td><td class="num">${x.ctnShipped}</td></tr>`).join('')}
+                </tbody><tfoot><tr><td>Total</td>${['created', 'pallets', 'cartons', 'edited', 'cancelled', 'shipped', 'ctnShipped'].map(k => `<td class="num">${Object.values(byUser).reduce((a, x) => a + x[k], 0)}</td>`).join('')}</tr></tfoot></table></div>` : empty('No orders created or changed this day.')}
             </div>
             <div class="rep-sec">
                 <h3>Released by time window <span>when CS handed the orders out</span></h3>
@@ -2976,13 +3004,13 @@
                 <div class="rep-sec">
                     <h3>Released by customer <span>${released.length} order(s)</span></h3>
                     ${released.length ? `<div class="rep-table"><table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Cartons</th><th class="num">Pallets</th><th class="num">Staged</th><th class="num">Shipped</th></tr></thead><tbody>
-                    ${Object.entries(byCustomer).sort((a, b) => b[1].orders - a[1].orders).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="num">${x.orders}</td><td class="num">${x.cartons}</td><td class="num">${x.pallets}</td><td class="num">${x.staged}</td><td class="num">${x.shipped}</td></tr>`).join('')}
-                    </tbody><tfoot><tr><td>Total</td><td class="num">${released.length}</td><td class="num">${sum(released, v => v.o.cartons)}</td><td class="num">${sum(released, v => v.o.pallets)}</td><td class="num">${sum(released, v => v.staged)}</td><td class="num">${sum(released, v => v.shipped)}</td></tr></tfoot></table></div>` : empty('No orders released this day.')}
+                    ${Object.entries(byCustomer).sort((a, b) => b[1].orders - a[1].orders).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="num">${x.orders}</td><td class="num">${x.cartons}</td><td class="num">${x.pallets}</td><td class="num">${x.staged}</td><td class="num nw">${x.shipped} plt<div class="sub2">${x.ctnShipped} ctn</div></td></tr>`).join('')}
+                    </tbody><tfoot><tr><td>Total</td><td class="num">${released.length}</td><td class="num">${sum(released, v => v.o.cartons)}</td><td class="num">${sum(released, v => v.o.pallets)}</td><td class="num">${sum(released, v => v.staged)}</td><td class="num nw">${sum(released, v => v.shipped)} plt<div class="sub2">${sum(released, v => v.cartonsShipped)} ctn</div></td></tr></tfoot></table></div>` : empty('No orders released this day.')}
                 </div>
                 <div class="rep-sec">
                     <h3>By picker <span>orders released or worked this day</span></h3>
-                    ${Object.keys(byPicker).length ? `<div class="rep-table"><table><thead><tr><th>Picker</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Shipped today</th></tr></thead><tbody>
-                    ${Object.entries(byPicker).sort((a, b) => b[1].pallets - a[1].pallets).map(([n, x]) => `<tr><td>${esc(n)}</td><td class="num">${x.orders}</td><td class="num">${x.pallets}</td><td class="num">${x.shipped}</td></tr>`).join('')}
+                    ${Object.keys(byPicker).length ? `<div class="rep-table"><table><thead><tr><th>Picker</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Plt shipped today</th><th class="num">Ctn shipped today</th></tr></thead><tbody>
+                    ${Object.entries(byPicker).sort((a, b) => b[1].pallets - a[1].pallets).map(([n, x]) => `<tr><td>${esc(n)}</td><td class="num">${x.orders}</td><td class="num">${x.pallets}</td><td class="num">${x.shipped}</td><td class="num">${x.ctnShipped}</td></tr>`).join('')}
                     </tbody></table></div>` : empty('No picker entered on these orders.')}
                 </div>
             </div>
@@ -2996,19 +3024,20 @@
         const done = active.filter(v => v.status === 'Shipped');
         const notStarted = active.filter(v => v.status === 'Waiting');
         const exp = sum(done.filter(v => v.expected), v => v.expected), shp = sum(done.filter(v => v.expected), v => v.shipped);
+        const ctnAll = sum(active, v => v.cartons), ctnShp = sum(active, v => v.cartonsShipped);
         const aStage = avg(active.map(v => v.releaseToStage)), aShip = avg(done.map(v => v.stageToShip)), aTotal = avg(done.map(v => v.total));
         const byCustomer = {};
         active.forEach(v => {
-            const c = byCustomer[v.o.customer || '—'] = byCustomer[v.o.customer || '—'] || { orders: 0, done: 0, pallets: 0, shipped: 0, totals: [] };
-            c.orders++; c.pallets += Number(v.o.pallets) || 0; c.shipped += v.shipped;
+            const c = byCustomer[v.o.customer || '—'] = byCustomer[v.o.customer || '—'] || { orders: 0, done: 0, pallets: 0, shipped: 0, cartons: 0, ctnShipped: 0, totals: [] };
+            c.orders++; c.pallets += Number(v.o.pallets) || 0; c.shipped += v.shipped; c.cartons += v.cartons || 0; c.ctnShipped += v.cartonsShipped;
             if (v.status === 'Shipped') { c.done++; c.totals.push(v.total); }
         });
         const byUser = {};
         views.forEach(v => {
-            const u = byUser[v.creator] = byUser[v.creator] || { orders: 0, cancelled: 0, pallets: 0, cartons: 0, done: 0, totals: [] };
+            const u = byUser[v.creator] = byUser[v.creator] || { orders: 0, cancelled: 0, pallets: 0, cartons: 0, shipped: 0, ctnShipped: 0, done: 0, totals: [] };
             u.orders++;
             if (v.status === 'Cancelled') { u.cancelled++; return; }
-            u.pallets += Number(v.o.pallets) || 0; u.cartons += Number(v.o.cartons) || 0;
+            u.pallets += Number(v.o.pallets) || 0; u.cartons += Number(v.o.cartons) || 0; u.shipped += v.shipped; u.ctnShipped += v.cartonsShipped;
             if (v.status === 'Shipped') { u.done++; u.totals.push(v.total); }
         });
         reportRows = views;
@@ -3025,17 +3054,17 @@
                 ${kpi(esc(dur(aShip) || '—'), 'Avg staged → shipped')}
                 ${kpi(esc(dur(aTotal) || '—'), 'Avg release → shipped')}
             </div>
-            <div class="sub2" style="margin:-6px 0 10px">Pallets on completed orders: ${shp} shipped of ${exp} expected${exp ? ` (${Math.round(shp / exp * 100)}%)` : ''} · ${views.length - active.length} cancelled</div>
+            <div class="sub2" style="margin:-6px 0 10px">Pallets on completed orders: ${shp} shipped of ${exp} expected${exp ? ` (${Math.round(shp / exp * 100)}%)` : ''} · Cartons: ${ctnShp} shipped of ${ctnAll}${ctnAll ? ` (${Math.round(ctnShp / ctnAll * 100)}%)` : ''} · ${views.length - active.length} cancelled</div>
             <div class="rep-grid split-wide">            <div class="rep-sec">
                 <h3>By user <span>who entered the orders</span></h3>
-                ${views.length ? `<div class="rep-table"><table id="rep-life-user"><thead><tr><th>Created by</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Cartons</th><th class="num">Shipped complete</th><th class="num">Cancelled</th><th>Avg release → shipped</th></tr></thead><tbody>
-                ${Object.entries(byUser).sort((a, b) => b[1].orders - a[1].orders).map(([n, x]) => { const t = avg(x.totals); return `<tr><td><b>${esc(n)}</b></td><td class="num">${x.orders}</td><td class="num">${x.pallets}</td><td class="num">${x.cartons}</td><td class="num">${x.done}</td><td class="num">${x.cancelled}</td><td class="${durClass(t, 24, 48)}">${esc(dur(t) || '—')}</td></tr>`; }).join('')}
+                ${views.length ? `<div class="rep-table"><table id="rep-life-user"><thead><tr><th>Created by</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Cartons</th><th class="num">Plt shipped</th><th class="num">Ctn shipped</th><th class="num">Shipped complete</th><th class="num">Cancelled</th><th>Avg release → shipped</th></tr></thead><tbody>
+                ${Object.entries(byUser).sort((a, b) => b[1].orders - a[1].orders).map(([n, x]) => { const t = avg(x.totals); return `<tr><td><b>${esc(n)}</b></td><td class="num">${x.orders}</td><td class="num">${x.pallets}</td><td class="num">${x.cartons}</td><td class="num">${x.shipped}</td><td class="num">${x.ctnShipped}</td><td class="num">${x.done}</td><td class="num">${x.cancelled}</td><td class="${durClass(t, 24, 48)}">${esc(dur(t) || '—')}</td></tr>`; }).join('')}
                 </tbody></table></div>` : '<div class="rep-empty">No orders released in this period.</div>'}
             </div>
             <div class="rep-sec">
                 <h3>By customer</h3>
-                ${active.length ? `<div class="rep-table"><table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Shipped complete</th><th class="num">Pallets expected</th><th class="num">Pallets shipped</th><th>Avg release → shipped</th></tr></thead><tbody>
-                ${Object.entries(byCustomer).sort((a, b) => b[1].orders - a[1].orders).map(([c, x]) => { const t = avg(x.totals); return `<tr><td>${esc(c)}</td><td class="num">${x.orders}</td><td class="num">${x.done}</td><td class="num">${x.pallets}</td><td class="num">${x.shipped}</td><td class="${durClass(t, 24, 48)}">${esc(dur(t) || '—')}</td></tr>`; }).join('')}
+                ${active.length ? `<div class="rep-table"><table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Shipped complete</th><th class="num">Pallets expected</th><th class="num">Pallets shipped</th><th class="num">Cartons</th><th class="num">Cartons shipped</th><th>Avg release → shipped</th></tr></thead><tbody>
+                ${Object.entries(byCustomer).sort((a, b) => b[1].orders - a[1].orders).map(([c, x]) => { const t = avg(x.totals); return `<tr><td>${esc(c)}</td><td class="num">${x.orders}</td><td class="num">${x.done}</td><td class="num">${x.pallets}</td><td class="num">${x.shipped}</td><td class="num">${x.cartons}</td><td class="num">${x.ctnShipped}</td><td class="${durClass(t, 24, 48)}">${esc(dur(t) || '—')}</td></tr>`; }).join('')}
                 </tbody></table></div>` : '<div class="rep-empty">No orders released in this period.</div>'}
             </div>
             </div>
@@ -3044,7 +3073,7 @@
                 ${views.length ? `<div class="rep-table"><table class="fit" id="rep-life-orders"><thead><tr>
                     <th>Order # / Customer</th><th>Created by / Picker</th><th>Type / Ref</th><th>Carrier / VRID</th>
                     <th>Released</th><th>First staged</th><th>At dock</th><th>Shipped</th><th>Total</th>
-                    <th class="num">Plt exp / stg / shp</th><th>Lanes / Dock</th><th>Status</th></tr></thead><tbody>
+                    <th class="num">Plt exp / stg / shp<div class="sub2">Ctn shipped</div></th><th>Lanes / Dock</th><th>Status</th></tr></thead><tbody>
                 ${views.map(v => `<tr>
                     <td class="w-cust"><span class="ono">${esc(v.o.orderNumber)}</span><div class="sub2">${esc(v.o.customer || '')}</div></td>
                     <td class="w-mid">${esc(v.creator)}${v.o.picker ? `<div class="sub2">Picker ${esc(pickerShown(v.o.picker))}</div>` : ''}</td>
@@ -3055,7 +3084,7 @@
                     <td class="nw">${whenTwo(v.firstDock)}</td>
                     <td class="nw">${whenTwo(v.lastShip)}${v.stageToShip != null ? `<div class="sub2 ${durClass(v.stageToShip, 24, 48)}">+${esc(dur(v.stageToShip))}</div>` : ''}</td>
                     <td class="nw ${durClass(v.total, 24, 48)}">${esc(dur(v.total))}</td>
-                    <td class="num nw">${v.expected == null ? '–' : v.expected} / ${v.staged} / ${v.shipped}${v.variance ? ` <span class="dur-bad">(${v.variance > 0 ? '+' : ''}${v.variance})</span>` : ''}</td>
+                    <td class="num nw">${v.expected == null ? '–' : v.expected} / ${v.staged} / ${v.shipped}${v.variance ? ` <span class="dur-bad">(${v.variance > 0 ? '+' : ''}${v.variance})</span>` : ''}<div class="sub2" title="Cartons shipped / cartons on the order">${v.cartons == null ? '' : `${ctnCell(v)} ctn`}</div></td>
                     <td><span class="mono">${esc(v.lanes.join(', '))}</span>${v.docks.length ? `<div class="sub2 mono">${esc(v.docks.join(', '))}</div>` : ''}</td>
                     <td class="nw">${statusChip(v.status)}</td></tr>`).join('')}
                 </tbody></table></div>` : '<div class="rep-empty">No orders released in this period.</div>'}
@@ -3067,11 +3096,11 @@
         const iso = ms => (ms ? new Date(ms).toLocaleString() : '');
         const hours = ms => (ms == null ? '' : (ms / HOUR).toFixed(1));
         const head = ['Order #', 'Customer', 'Created by', 'Last edited by', 'Order type', 'Reference type', 'Reference', 'Picker', 'Carrier', 'VRID', 'Released', 'First staged', 'At dock', 'Last shipped',
-            'Release to staged (h)', 'Staged to shipped (h)', 'Release to shipped (h)', 'Pallets expected', 'Pallets staged', 'Pallets on floor', 'Pallets shipped', 'Over/short', 'Stage lanes', 'Dock', 'Status', 'Order ready date', 'Schedule pickup date', 'Shipped date', 'Release window'];
+            'Release to staged (h)', 'Staged to shipped (h)', 'Release to shipped (h)', 'Pallets expected', 'Pallets staged', 'Pallets on floor', 'Pallets shipped', 'Over/short', 'Cartons', 'Cartons shipped', 'Stage lanes', 'Dock', 'Status', 'Order ready date', 'Schedule pickup date', 'Shipped date', 'Release window'];
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const lines = [head.map(cell).join(',')].concat(reportRows.map(v => [v.o.orderNumber, v.o.customer, v.creator, v.o.enteredBy, v.o.orderType, v.o.refType, v.o.reference, pickerShown(v.o.picker), v.o.carrier, v.o.vrid,
             iso(v.released), iso(v.firstStaged), iso(v.firstDock), iso(v.lastShip), hours(v.releaseToStage), hours(v.stageToShip), hours(v.total),
-            v.expected, v.staged, v.onFloor, v.shipped, v.variance, v.lanes.join(', '), v.docks.join(', '), v.status, v.o.readyDate, v.o.shipDate, v.o.shippedDate || '', v.o.releaseWindow].map(cell).join(',')));
+            v.expected, v.staged, v.onFloor, v.shipped, v.variance, v.cartons, v.cartonsShipped, v.lanes.join(', '), v.docks.join(', '), v.status, v.o.readyDate, v.o.shipDate, v.o.shippedDate || '', v.o.releaseWindow].map(cell).join(',')));
         const name = reportKind === 'eod' ? `eod-${$('rep-day').value}` : `order-lifecycle-${$('rep-from').value}-to-${$('rep-to').value}`;
         downloadText(`${name}-${WAREHOUSES[WH].name}.csv`, lines.join('\r\n'));
     });
