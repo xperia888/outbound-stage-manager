@@ -219,7 +219,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.71</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.72</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -1680,6 +1680,7 @@
                         </button>
                     </div>
                     <div id="eod-shipped-log-container" class="space-y-1.5 max-h-44 overflow-y-auto"></div>
+                    <p class="text-[10px] text-slate-500">The board keeps the last 7 days of shipped pallets. Older ones are moved to the <b>Shipped Pallets</b> tab of the Google Sheet once a day.</p>
                 </div>
             </div>
         </div>
@@ -2000,7 +2001,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.71';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.72';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -2668,6 +2669,7 @@
             return done;
         }
 
+        const SHIPPED_KEEP_DAYS = 7;   // same as SHIPPED_KEEP_DAYS_ in Code.gs
         function mergeRecordsById(baseList, localList, remoteList, keyFn) {
             const toMap = (list) => new Map((list || []).map(r => [keyFn(r), r]));
             const baseMap = toMap(baseList);
@@ -2758,10 +2760,17 @@
 
             merged.columns = mergeRecordsById(b.columns, local.columns, remote.columns, c => c.id);
 
+            // Shipped pallets older than SHIPPED_KEEP_DAYS are moved off the board by the server into the
+            // "Shipped Pallets" tab: an old one that the cloud board no longer has was archived, so it is
+            // not added back. With a merge base the 3-way merge already sees it as removed by the cloud; without
+            // one (e.g. a save just after a reload) old pallets the cloud doesn't have are left out here.
+            const remoteShipKeys = new Set((remote.shippedPallets || []).map(s => `${s.id}|${s.shippedAt}`));
+            const archivedBefore = Date.now() - SHIPPED_KEEP_DAYS * 86400000;
             merged.shippedPallets = mergeRecordsById(
                 b.shippedPallets, local.shippedPallets, remote.shippedPallets,
                 s => `${s.id}|${s.shippedAt}`
-            ).sort((x, y) => (Number(y.shippedAt) || 0) - (Number(x.shippedAt) || 0));
+            ).filter(s => base || remoteShipKeys.has(`${s.id}|${s.shippedAt}`) || !(Number(s.shippedAt) > 0 && Number(s.shippedAt) < archivedBefore))
+             .sort((x, y) => (Number(y.shippedAt) || 0) - (Number(x.shippedAt) || 0));
 
             merged.pallets = resolveDuplicatePalletLabels(
                 mergeRecordsById(b.pallets, local.pallets, remote.pallets, p => p.id)

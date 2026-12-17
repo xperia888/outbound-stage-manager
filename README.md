@@ -46,12 +46,14 @@ Every device asks for the **access code** once, then remembers it. Without `CLOU
 
 ## Warehouses (ONT and CHINO)
 
-Each warehouse has its own board, access code, Scan Log tab and saved data on each device. Switch with the warehouse selector in the header. Chino is amber, so it's easy to tell apart.
+Each warehouse has its own board, access code, Scan Log tab and saved data on each device.
+
+**Shipped pallet archive:** the board keeps the last **7 days** of shipped pallets (`SHIPPED_KEEP_DAYS_` in `Code.gs`). Once a day, on the first board load, older ones move to the **Shipped Pallets** tab (one row per pallet: shipped at, SLP, order, lane, dock, carrier, destination, notes, stack, staged at). Rows are written before the pallets leave the board, and never twice. Order Intake keeps each order's Pallets Shipped and Shipped Date. Reports read the Scan Log, so they're unaffected. To run it now: Apps Script editor → `archiveShippedPalletsNow` → Run. Switch with the warehouse selector in the header. Chino is amber, so it's easy to tell apart.
 
 | Warehouse | Link | Access code (Script Property) | Sheet tabs |
 |---|---|---|---|
-| ONUS-ONT | `https://xperia888.github.io/outbound-stage-manager/` (or `?wh=ONT`) | `ACCESS_CODE` | `StateChunks`, `Scan Log` |
-| ONUS-CHINO | `https://xperia888.github.io/outbound-stage-manager/?wh=CHINO` | `ACCESS_CODE_CHINO` | `StateChunks CHINO`, `Scan Log CHINO` |
+| ONUS-ONT | `https://xperia888.github.io/outbound-stage-manager/` (or `?wh=ONT`) | `ACCESS_CODE` | `StateChunks`, `Scan Log`, `Shipped Pallets` |
+| ONUS-CHINO | `https://xperia888.github.io/outbound-stage-manager/?wh=CHINO` | `ACCESS_CODE_CHINO` | `StateChunks CHINO`, `Scan Log CHINO`, `Shipped Pallets CHINO` |
 
 **The access code picks the warehouse.** Open the normal link and enter your code: the ONT code opens ONUS-ONT, and the Chino code opens ONUS-CHINO. A device remembers its warehouse and code after that. A code only opens its own warehouse. The header switcher and `?wh=` links still work for people who have both codes. Keep the two codes different.
 

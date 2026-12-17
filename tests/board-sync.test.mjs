@@ -1666,7 +1666,7 @@ test('shipDock: ships only the pallets seen at that dock, like the staging page;
             { id: 'p3', slp: 'SLP3', columnId: 'c2', orderNumber: 'SO-2', dockNumber: 'D7', createdAt: 300 },   // arrived after the TV showed D7
             { id: 'p4', slp: 'SLP4', columnId: 'c1', orderNumber: 'SO-3', dockNumber: 'D3', createdAt: 400 },
             { id: 'p5', slp: 'SLP5', columnId: 'c1', orderNumber: 'SO-4', createdAt: 500 }],
-        shippedPallets: [{ id: 'old', orderNumber: 'SO-0', shippedAt: 1 }] };
+        shippedPallets: [{ id: 'old', orderNumber: 'SO-0', shippedAt: Date.now() - 60000 }] };
     api('saveBoardState', [JSON.stringify(state), null]);
     assert.equal(call('shipDock', ['D7', { palletIds: ['p1'] }]).ok, false, 'not for the CS code');
     assert.match(api('shipDock', ['D7', { palletIds: [] }]).error, /No pallets/);
@@ -2102,4 +2102,60 @@ test('Check WMS shipped: orders the WMS shows shipped get WMS Shipped (DN, pick 
     assert.equal(call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === 'DN1').wmsShippedAt, first);
     // A later pull never brings a shipped order back (shipped ones are left out, and it's already here anyway)
     assert.equal(call('listOrders', [{ days: 0 }]).orders.length, 7);
+});
+
+test('shipped pallets older than 7 days move to the Shipped Pallets tab once a day; Order Intake keeps the counts', () => {
+    const { ctx, sheets } = intakeGs();
+    const call = (fn, args, key = 'cs-1') => JSON.parse(JSON.stringify(ctx.api({ fn, key, args })));
+    const floor = (fn, args = []) => JSON.parse(JSON.stringify(ctx.api({ fn, key: 'secret-1', args })));
+    const D = 86400000, now = Date.now();
+    call('upsertOrders', [[{ orderNumber: 'OLD1', customer: 'A', pallets: 2 }, { orderNumber: 'NEW1', customer: 'B', pallets: 1 }]]);
+    const shipped = [
+        { id: 'n1', slp: 'NEW1-01', orderNumber: 'NEW1', fromLocation: 'S51', carrier: 'UPS', stagedAt: now - D, shippedAt: now - 2 * D },
+        { id: 'o1', slp: 'OLD1-01', orderNumber: 'OLD1', fromLocation: 'S52', dockNumber: 'DOCK-03', carrier: 'Saia', doubleStacked: true, stagedAt: now - 11 * D, shippedAt: now - 10 * D },
+        { id: 'o2', slp: 'OLD1-02', orderNumber: 'OLD1', fromLocation: 'S52', carrier: 'Saia', stagedAt: now - 11 * D, shippedAt: now - 9 * D }
+    ];
+    // The board saved these before (as it does on every save): Orders tab has the shipped counts
+    assert.equal(floor('saveBoardState', [JSON.stringify({ columns: [], pallets: [{ id: 'p1', orderNumber: 'NEW1', columnId: 'x' }], shippedPallets: shipped }), null]).ok, true);
+
+    // First board load of the day archives
+    const loaded = floor('loadBoardState');
+    const st = JSON.parse(loaded.stateJson);
+    assert.deepEqual(st.shippedPallets.map(s => s.id), ['n1'], 'only the last 7 days stay on the board');
+    assert.equal(st.pallets.length, 1, 'pallets on the floor untouched');
+    const tab = sheets.get('Shipped Pallets').rows;
+    assert.equal(tab[0][0], 'Shipped At');
+    assert.deepEqual(tab.slice(1).map(r => [r[1], r[2], r[3], r[4], r[5], r[8], r[10], r[12]]), [
+        ['OLD1-01', 'OLD1', 'S52', 'DOCK-03', 'Saia', '2x', 'o1', `o1|${now - 10 * D}`],
+        ['OLD1-02', 'OLD1', 'S52', '', 'Saia', '', 'o2', `o2|${now - 9 * D}`]
+    ], 'oldest first, all details kept');
+    assert.ok(tab[1][0] instanceof Date && tab[1][0].getTime() === now - 10 * D, 'Shipped At is a real date-time');
+
+    // Order Intake still sees OLD1 as shipped (count + date in the Orders tab)
+    const o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
+    assert.equal(o.OLD1.palletsShipped, 2);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(o.OLD1.shippedDate), 'shipped date kept');
+    assert.equal(call('orderProgress', []).progress.OLD1, undefined, 'no longer on the board');
+
+    // Once a day: a device that still has the old pallets puts them back → not archived again today
+    floor('saveBoardState', [JSON.stringify({ ...st, shippedPallets: shipped }), null]);
+    assert.equal(JSON.parse(floor('loadBoardState').stateJson).shippedPallets.length, 3, 'runs once a day');
+    // Next run (e.g. tomorrow): the rows already in the tab are not written twice
+    const again = floor('archiveShippedPalletsNow_') ;
+    assert.equal(again.ok, false, 'not callable from the pages');
+    const r = JSON.parse(JSON.stringify(ctx.archiveShippedPallets_()));
+    assert.deepEqual([r.ok, r.archived, r.written, r.kept], [true, 2, 0, 1]);
+    assert.equal(sheets.get('Shipped Pallets').rows.length, 3, 'no duplicates');
+    assert.equal(JSON.parse(floor('loadBoardState').stateJson).shippedPallets.length, 1);
+    // Nothing old: nothing to do
+    assert.deepEqual(JSON.parse(JSON.stringify(ctx.archiveShippedPallets_())), { ok: true, archived: 0, kept: 1 });
+});
+
+test('merge without a base (just after a reload) does not bring back shipped pallets the cloud archived', () => {
+    const { run } = loadApp();
+    const D = 86400000, now = Date.now();
+    const local = { columns: [], pallets: [], shippedPallets: [{ id: 'old', shippedAt: now - 9 * D }, { id: 'new', shippedAt: now - 60000 }, { id: 'kept', shippedAt: now - 8 * D }] };
+    const remote = { columns: [], pallets: [], shippedPallets: [{ id: 'kept', shippedAt: now - 8 * D }] };
+    const merged = run(`mergeBoardStates(null, ${JSON.stringify(local)}, ${JSON.stringify(remote)})`);
+    assert.deepEqual(merged.shippedPallets.map(s => s.id), ['new', 'kept'], 'archived "old" stays out; just shipped "new" is added');
 });

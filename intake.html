@@ -1019,7 +1019,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.72';
+    const APP_VERSION = '1.73';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1473,6 +1473,14 @@
         }
         orders = list.orders || [];
         progress = (prog && prog.ok && prog.progress) || {};
+        // Shipped pallets older than a week are archived off the board: those orders keep the count the
+        // board wrote to the Orders tab (Pallets Shipped), so they still show as shipped.
+        orders.forEach(o => {
+            const k = norm(o.orderNumber);
+            if (k && !progress[k] && Number(o.palletsShipped) > 0) {
+                progress[k] = { staged: 0, atDock: 0, docks: [], lanes: [], shipped: Number(o.palletsShipped), firstStagedAt: null, lastShippedAt: null, byCarrier: {}, archived: true };
+            }
+        });
         lastLoadedAt = Date.now();
         refreshDatalists();
         renderOrders();
