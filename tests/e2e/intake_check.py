@@ -578,11 +578,22 @@ async def main():
         record('EOD totals: 5 staged, 3 shipped, 1 completed', 'Pallets staged=5' in kp and any(k.startswith('Shipped volume=3 plt') for k in kp) and 'Orders completed=1' in kp, kp)
         record('EOD cartons shipped beside pallets: 40 (board) + 12 (Shipped date today)', 'Shipped volume=3 plt · 52 ctn' in kp, kp)
         st_rows = await pg.evaluate("[...document.querySelectorAll('#rep-shipped-today tbody tr')].map(r => [...r.cells].map(c => c.textContent.trim()))")
-        st_hdr = await pg.evaluate("[...document.querySelectorAll('#rep-shipped-today thead th')].map(c => c.textContent.trim())")
+        st_hdr = await pg.evaluate("[...document.querySelectorAll('#rep-shipped-today thead th')].map(c => c.dataset.autoTitle ? c.title : c.textContent.trim())")
         old7_row = next((r for r in st_rows if r[0] == 'DN-OLD-7'), [])
         record('EOD Shipped today table has a Cartons shipped column (40 for DN-OLD-7)', 'Cartons shipped' in st_hdr and old7_row and old7_row[st_hdr.index('Cartons shipped')] == '40', (st_hdr, old7_row))
-        bu_hdr = await pg.evaluate("[...document.querySelectorAll('#rep-by-user thead th')].map(c => c.textContent.trim())")
+        bu_hdr = await pg.evaluate("[...document.querySelectorAll('#rep-by-user thead th')].map(c => c.dataset.autoTitle ? c.title : c.textContent.trim())")
         record('EOD By user shows cartons shipped today', 'Their cartons shipped today' in bu_hdr, bu_hdr)
+        # Headers: whole name when it fits, abbreviation (whole name on hover) when it doesn't
+        hdr_js = "[...document.querySelectorAll('#rep-by-user thead th')].map(c => [c.textContent.trim(), c.title, c.classList.contains('abbr-th')])"
+        await pg.set_viewport_size({'width': 2560, 'height': 1000}); await pg.wait_for_timeout(500)
+        wide_h = await pg.evaluate(hdr_js)
+        record('wide screen: whole header names', not any(a for _, _, a in wide_h) and any(t == 'Their cartons shipped today' for t, _, _ in wide_h), wide_h)
+        await pg.set_viewport_size({'width': 760, 'height': 1000}); await pg.wait_for_timeout(500)
+        nar_h = await pg.evaluate(hdr_js)
+        ab = [x for x in nar_h if x[2]]
+        record('narrow screen: headers that do not fit are abbreviated, whole name on hover',
+               ab and all(t != title and title for t, title, _ in ab) and any(t == 'Ctn shp today' and title == 'Their cartons shipped today' for t, title, _ in ab), nar_h)
+        await pg.set_viewport_size({'width': 1440, 'height': 900}); await pg.wait_for_timeout(500)
         shipped_tbl = await pg.evaluate("[...document.querySelectorAll('#report-out .rep-sec')].find(s => s.textContent.includes('Shipped today'))?.textContent || ''")
         record('EOD lists the shipped order with dock and lead time', 'DN-OLD-7' in shipped_tbl and 'D5' in shipped_tbl, shipped_tbl[:200])
         exc = await pg.evaluate("[...document.querySelectorAll('#report-out .rep-sec')].find(s => s.textContent.includes('Exceptions'))?.textContent || ''")
@@ -612,8 +623,8 @@ async def main():
         record('Lifecycle By user and Created by column', 'Amy' in life_user and 'Amy' in old7, (life_user, old7[:120]))
         record('Lifecycle every-order row shows cartons shipped', '40 ctn' in old7, old7[:300])
         life_txt = await pg.text_content('#report-out') or ''
-        lu_hdr = await pg.evaluate("[...document.querySelectorAll('#rep-life-user thead th')].map(c => c.textContent.trim())")
-        record('Lifecycle shows cartons shipped of total, and per user / customer', 'Cartons: ' in life_txt and 'shipped of' in life_txt and 'Ctn shipped' in lu_hdr and 'Cartons shipped' in life_txt, lu_hdr)
+        lu_hdr = await pg.evaluate("[...document.querySelectorAll('#rep-life-user thead th')].map(c => c.dataset.autoTitle ? c.title : c.textContent.trim())")
+        record('Lifecycle shows cartons shipped of total, and per user / customer', 'Cartons: ' in life_txt and 'shipped of' in life_txt and 'Cartons shipped' in lu_hdr, lu_hdr)
         await pg.screenshot(path=f'{OUT}/intake_lifecycle.png', full_page=True)
         async with pg.expect_download() as dl:
             await pg.click('#rep-csv')

@@ -175,6 +175,7 @@
     table.fit .w-mid { max-width: 160px; overflow-wrap: anywhere; }
     table.fit .lanes { flex-wrap: wrap; max-width: 150px; }
     .two { display: block; line-height: 1.35; }
+    th.abbr-th { cursor: help; }
     @media (max-width: 1500px) {
         table.fit td, table.fit th { padding-left: 7px; padding-right: 7px; }
         table.fit td { font-size: 12.5px; }
@@ -1019,7 +1020,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.74';
+    const APP_VERSION = '1.75';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1267,6 +1268,7 @@
         ['orders', 'form', 'import', 'paper', 'reports', 'api'].forEach(v => $('view-' + v).classList.toggle('hidden', v !== view));
         document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
         window.scrollTo(0, 0);
+        requestAnimationFrame(() => fitHeaders($('view-' + view)));
     }
     $('tabs').addEventListener('click', e => {
         const b = e.target.closest('button[data-view]');
@@ -1591,6 +1593,7 @@
     }
 
     function renderOrders() {
+        requestAnimationFrame(() => fitHeaders($('view-orders')));
         renderTiles();
         const list = filteredOrders();
         const body = $('orders-body');
@@ -2738,6 +2741,61 @@
     });
 
     // ===================================================================================
+    // Column headers: the whole name when it fits, an abbreviation when it doesn't ("Pallets shipped" → "Plt shp").
+    // A header is shortened when it would wrap onto a second line, or when its table is wider than its box
+    // (longest headers first, only as many as needed). The whole name stays on hover.
+    const HEAD_ABBR = [
+        [/\bOther orders edited\b/i, 'Edited'], [/\bTheir\s+/i, ''], [/\bPallets?\b/gi, 'Plt'], [/\bCartons?\b/gi, 'Ctn'],
+        [/\bexpected\b/gi, 'exp'], [/\bshipped\b/gi, 'shp'], [/\bstaged\b/gi, 'stg'], [/\bcomplete\b/gi, 'done'],
+        [/\bCustomer\b/gi, 'Cust'], [/\bOrders\b/gi, 'Ord'], [/\bCancelled\b/gi, 'Canc'], [/\bReleased?\b/gi, 'Rel'],
+        [/\bFirst\b/gi, '1st'], [/\bSchedule\b/gi, 'Sched'], [/\bReference\b/gi, 'Ref'], [/\bDestination\b/gi, 'Dest'],
+        [/\bWindow\b/gi, 'Win'], [/\bCreated by\b/gi, 'By'], [/\bEntered by\b/gi, 'By'], [/\bon floor\b/gi, 'floor'],
+        [/\bStage lanes\b/gi, 'Lanes'], [/\bQuantity\b/gi, 'Qty']
+    ];
+    function abbrevText(t) {
+        let out = t;
+        HEAD_ABBR.forEach(([re, to]) => {
+            out = out.replace(re, m => (to && /^[A-Z]/.test(m) && /^[a-z]/.test(to) ? to[0].toUpperCase() + to.slice(1) : to && /^[a-z]/.test(m) && /^[A-Z][a-z]/.test(to) ? to.toLowerCase() : to));
+        });
+        out = out.replace(/\s{2,}/g, ' ').trim();
+        return /^[A-Z]/.test(t.trim()) ? out.charAt(0).toUpperCase() + out.slice(1) : out;
+    }
+    const headFull = new WeakMap();   // text node → its whole name
+    function headTexts(th) {
+        const nodes = [];
+        const w = document.createTreeWalker(th, NodeFilter.SHOW_TEXT);
+        while (w.nextNode()) if (w.currentNode.nodeValue.trim()) nodes.push(w.currentNode);
+        return nodes;
+    }
+    function setHeadShort(th, short) {
+        headTexts(th).forEach(n => {
+            if (!headFull.has(n)) headFull.set(n, n.nodeValue);
+            const full = headFull.get(n);
+            const lead = full.match(/^\s*/)[0], tail = full.match(/\s*$/)[0];
+            n.nodeValue = short ? lead + abbrevText(full) + tail : full;
+        });
+        if (short) { th.classList.add('abbr-th'); if (!th.title) { th.title = headTexts(th).map(n => headFull.get(n).trim()).join(' · '); th.dataset.autoTitle = '1'; } }
+        else { th.classList.remove('abbr-th'); if (th.dataset.autoTitle) { th.removeAttribute('title'); delete th.dataset.autoTitle; } }
+    }
+    const wrapsLines = th => headTexts(th).some(n => { const r = document.createRange(); r.selectNodeContents(n); const rects = [...r.getClientRects()].filter(x => x.width > 0); return rects.length > 1 && new Set(rects.map(x => Math.round(x.top))).size > 1; });
+    function fitHeaders(root = document) {
+        root.querySelectorAll('table').forEach(table => {
+            if (!table.offsetParent || !table.tHead) return;
+            const ths = [...table.tHead.querySelectorAll('th')].filter(th => headTexts(th).some(n => abbrevText(headFull.get(n) || n.nodeValue) !== (headFull.get(n) || n.nodeValue).trim()));
+            if (!ths.length) return;
+            ths.forEach(th => setHeadShort(th, false));
+            ths.forEach(th => { if (wrapsLines(th)) setHeadShort(th, true); });
+            const box = table.closest('.rep-table, .table-wrap') || table.parentElement;
+            const over = () => box && box.scrollWidth > box.clientWidth + 1;
+            if (over()) {
+                const byLength = ths.filter(th => !th.classList.contains('abbr-th')).sort((a, b) => b.textContent.length - a.textContent.length);
+                for (const th of byLength) { setHeadShort(th, true); if (!over()) break; }
+            }
+        });
+    }
+    let fitHeadersTimer = null;
+    window.addEventListener('resize', () => { clearTimeout(fitHeadersTimer); fitHeadersTimer = setTimeout(() => fitHeaders(), 150); });
+
     // Reports: End of Day and Order Lifecycle (intake + Scan Log + live board)
     // ===================================================================================
     let reportKind = 'eod';
@@ -2884,6 +2942,7 @@
         if (!r.ok) { $('report-out').innerHTML = `<div class="rep-empty err-text">${esc(r.error || 'Could not build the report')}</div>`; return; }
         reportData = r;
         if (reportKind === 'eod') renderEod(r, from, to); else renderLifecycle(r, from, to);
+        fitHeaders($('report-out'));
     }
 
     function renderEod(data, from, to) {
@@ -2974,7 +3033,7 @@
             </div>
             <div class="rep-sec">
                 <h3>Shipped today <span>${shippedToday.length} order(s) · ${act.SHIP || 0} pallet(s) · ${cartonsShippedDay} carton(s)</span></h3>
-                ${shippedToday.length ? `<div class="rep-table"><table id="rep-shipped-today"><thead><tr><th>Order #</th><th>Customer</th><th>Carrier / VRID</th><th>Dock</th><th class="num">Plt today</th><th class="num">Plt total / exp</th><th class="num" title="Cartons shipped / cartons on the order">Cartons shipped</th><th>Last pallet out</th><th>Release → shipped</th><th>Status</th></tr></thead><tbody>
+                ${shippedToday.length ? `<div class="rep-table"><table id="rep-shipped-today"><thead><tr><th>Order #</th><th>Customer</th><th>Carrier / VRID</th><th>Dock</th><th class="num">Pallets shipped today</th><th class="num">Pallets total / expected</th><th class="num" title="Cartons shipped / cartons on the order">Cartons shipped</th><th>Last pallet out</th><th>Release → shipped</th><th>Status</th></tr></thead><tbody>
                 ${shippedToday.map(v => `<tr><td class="ono">${esc(v.o.orderNumber)}</td><td>${esc(v.o.customer || '')}</td><td>${esc(v.o.carrier || '')}${v.o.vrid ? ` <span class="sub2 mono">${esc(v.o.vrid)}</span>` : ''}</td><td class="mono">${esc(v.docks.join(', '))}</td>
                     <td class="num">${v.shippedInRange}</td><td class="num">${v.shipped}${v.expected != null ? ' / ' + v.expected : ''}</td><td class="num">${ctnCell(v)}</td><td>${esc(whenShort(v.lastShip, from))}</td>
                     <td class="${durClass(v.total, 24, 48)}">${esc(dur(v.total))}</td><td>${statusChip(v.status)}</td></tr>`).join('')}
@@ -3009,7 +3068,7 @@
                 </div>
                 <div class="rep-sec">
                     <h3>By picker <span>orders released or worked this day</span></h3>
-                    ${Object.keys(byPicker).length ? `<div class="rep-table"><table><thead><tr><th>Picker</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Plt shipped today</th><th class="num">Ctn shipped today</th></tr></thead><tbody>
+                    ${Object.keys(byPicker).length ? `<div class="rep-table"><table><thead><tr><th>Picker</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Pallets shipped today</th><th class="num">Cartons shipped today</th></tr></thead><tbody>
                     ${Object.entries(byPicker).sort((a, b) => b[1].pallets - a[1].pallets).map(([n, x]) => `<tr><td>${esc(n)}</td><td class="num">${x.orders}</td><td class="num">${x.pallets}</td><td class="num">${x.shipped}</td><td class="num">${x.ctnShipped}</td></tr>`).join('')}
                     </tbody></table></div>` : empty('No picker entered on these orders.')}
                 </div>
@@ -3057,7 +3116,7 @@
             <div class="sub2" style="margin:-6px 0 10px">Pallets on completed orders: ${shp} shipped of ${exp} expected${exp ? ` (${Math.round(shp / exp * 100)}%)` : ''} · Cartons: ${ctnShp} shipped of ${ctnAll}${ctnAll ? ` (${Math.round(ctnShp / ctnAll * 100)}%)` : ''} · ${views.length - active.length} cancelled</div>
             <div class="rep-grid split-wide">            <div class="rep-sec">
                 <h3>By user <span>who entered the orders</span></h3>
-                ${views.length ? `<div class="rep-table"><table id="rep-life-user"><thead><tr><th>Created by</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Cartons</th><th class="num">Plt shipped</th><th class="num">Ctn shipped</th><th class="num">Shipped complete</th><th class="num">Cancelled</th><th>Avg release → shipped</th></tr></thead><tbody>
+                ${views.length ? `<div class="rep-table"><table id="rep-life-user"><thead><tr><th>Created by</th><th class="num">Orders</th><th class="num">Pallets</th><th class="num">Cartons</th><th class="num">Pallets shipped</th><th class="num">Cartons shipped</th><th class="num">Shipped complete</th><th class="num">Cancelled</th><th>Avg release → shipped</th></tr></thead><tbody>
                 ${Object.entries(byUser).sort((a, b) => b[1].orders - a[1].orders).map(([n, x]) => { const t = avg(x.totals); return `<tr><td><b>${esc(n)}</b></td><td class="num">${x.orders}</td><td class="num">${x.pallets}</td><td class="num">${x.cartons}</td><td class="num">${x.shipped}</td><td class="num">${x.ctnShipped}</td><td class="num">${x.done}</td><td class="num">${x.cancelled}</td><td class="${durClass(t, 24, 48)}">${esc(dur(t) || '—')}</td></tr>`; }).join('')}
                 </tbody></table></div>` : '<div class="rep-empty">No orders released in this period.</div>'}
             </div>
@@ -3073,7 +3132,7 @@
                 ${views.length ? `<div class="rep-table"><table class="fit" id="rep-life-orders"><thead><tr>
                     <th>Order # / Customer</th><th>Created by / Picker</th><th>Type / Ref</th><th>Carrier / VRID</th>
                     <th>Released</th><th>First staged</th><th>At dock</th><th>Shipped</th><th>Total</th>
-                    <th class="num">Plt exp / stg / shp<div class="sub2">Ctn shipped</div></th><th>Lanes / Dock</th><th>Status</th></tr></thead><tbody>
+                    <th class="num">Pallets expected / staged / shipped<div class="sub2">Cartons shipped</div></th><th>Lanes / Dock</th><th>Status</th></tr></thead><tbody>
                 ${views.map(v => `<tr>
                     <td class="w-cust"><span class="ono">${esc(v.o.orderNumber)}</span><div class="sub2">${esc(v.o.customer || '')}</div></td>
                     <td class="w-mid">${esc(v.creator)}${v.o.picker ? `<div class="sub2">Picker ${esc(pickerShown(v.o.picker))}</div>` : ''}</td>
