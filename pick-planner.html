@@ -395,6 +395,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
 
 <script src="pick-rules.js"></script>
 <script src="pick-cloud.js"></script>
+<script src="vendor/qrcode-generator.js"></script>
 <script>
 (() => {
 'use strict';
@@ -1621,25 +1622,42 @@ function code128Svg(text, h = 70) {
   while (x < bits.length) { if (bits[x] === '1') { let n = 1; while (bits[x + n] === '1') n++; rects += `<rect x="${x + q}" y="0" width="${n}" height="${h}"/>`; x += n; } else x++; }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:0.9in" shape-rendering="crispEdges">${rects}</svg>`;
 }
+/** QR code as an SVG (qrcode-generator, vendor/qrcode-generator.js); '' if it isn't loaded. */
+function qrSvg(text, size = '1.35in') {
+  if (typeof qrcode !== 'function') return '';
+  const qr = qrcode(0, 'M'); qr.addData(String(text)); qr.make();
+  const n = qr.getModuleCount(), q = 4;
+  let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 2 * q} ${n + 2 * q}" style="width:${size};height:${size};display:block" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+}
 let lastPclLabelHtml = '';
 function pclLabelHtml(p) {
   const when = new Date(p.updatedAt || Date.now());
-  const rows = p.orders.slice(0, 24);
+  const rows = p.orders.slice(0, 20);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(p.orderNumber)}</title><style>
-    @page { size: 4in 6in; margin: 0.15in; }
-    * { box-sizing: border-box; } body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
-    .lbl { width: 3.7in; height: 5.7in; display: flex; flex-direction: column; gap: 0.06in; overflow: hidden; }
-    .car { font-size: 44pt; font-weight: 900; line-height: 1; border-bottom: 3px solid #000; padding-bottom: 0.04in; }
-    .num { font-family: 'Courier New', monospace; font-size: 22pt; font-weight: 900; letter-spacing: 0.5px; }
-    .meta { font-size: 11pt; font-weight: 700; } .tag { font-size: 9pt; text-transform: uppercase; letter-spacing: 1px; }
-    table { width: 100%; border-collapse: collapse; font-family: 'Courier New', monospace; font-size: 9.5pt; }
-    td { padding: 1px 2px; border-bottom: 1px solid #ccc; } td.n { text-align: right; }
-    .cols { columns: 2; column-gap: 0.12in; }
+    @page { size: 4in 6in; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 4in; height: 6in; font-family: Arial, Helvetica, sans-serif; color: #000; }
+    body { display: flex; align-items: flex-start; justify-content: center; padding: 0.2in 0.25in; }
+    .lbl { width: 3.5in; height: 5.6in; display: flex; flex-direction: column; align-items: center; gap: 0.06in; overflow: hidden; text-align: center; }
+    .tag { font-size: 9pt; text-transform: uppercase; letter-spacing: 1px; }
+    .car { font-size: 44pt; font-weight: 900; line-height: 1; border-bottom: 3px solid #000; padding-bottom: 0.04in; width: 100%; }
+    .num { font-family: 'Courier New', monospace; font-size: 21pt; font-weight: 900; letter-spacing: 0.5px; }
+    .bar { width: 3.2in; }
+    .mid { display: flex; align-items: center; justify-content: center; gap: 0.2in; width: 100%; }
+    .info { text-align: left; } .meta { font-size: 12pt; font-weight: 700; line-height: 1.35; }
+    table { width: 100%; border-collapse: collapse; font-family: 'Courier New', monospace; font-size: 9.5pt; text-align: left; }
+    td { padding: 1px 3px; border-bottom: 1px solid #ccc; } td.n { text-align: right; }
+    .cols { columns: 2; column-gap: 0.15in; width: 100%; }
   </style></head><body><div class="lbl">
     <div class="tag">Parcel pallet</div><div class="car">${esc(p.carrier)}</div>
-    <div class="num">${esc(p.orderNumber)}</div>${code128Svg(p.orderNumber)}
-    <div class="meta">${plural(p.orders.length, 'pick list')} · ${p.cartons} cartons</div>
-    <div class="tag">${esc(when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}${p.createdBy ? ' · ' + esc(p.createdBy) : ''}</div>
+    <div class="num">${esc(p.orderNumber)}</div>
+    <div class="bar">${code128Svg(p.orderNumber)}</div>
+    <div class="mid">${qrSvg(p.orderNumber)}<div class="info">
+      <div class="meta">${plural(p.orders.length, 'pick list')}</div><div class="meta">${p.cartons} cartons</div>
+      <div class="tag" style="margin-top:4px">${esc(when.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</div>
+      ${p.createdBy ? `<div class="tag">${esc(p.createdBy)}</div>` : ''}</div></div>
     <div class="cols"><table>${rows.map(x => `<tr><td>${esc(x.orderNumber)}</td><td class="n">${x.cartons}</td></tr>`).join('')}</table></div>
     ${p.orders.length > rows.length ? `<div class="meta">+ ${p.orders.length - rows.length} more</div>` : ''}
   </div></body></html>`;

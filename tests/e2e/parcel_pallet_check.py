@@ -108,14 +108,22 @@ async def main():
             await pl.screenshot(path=str(OUT / 'planner_combine.png'), full_page=True)
             await pl.click(f'[data-pclclose="{pcl}"]'); await pl.wait_for_timeout(1500)
             label = await pl.evaluate("document.getElementById('pclPrintFrame').srcdoc")
-            record('Close & print label: a 4x6 label with the PCL number, a barcode and the pick lists',
-                   pcl in label and '<svg' in label and 'size: 4in 6in' in label and 'P100' in label and 'SPK300' in label and '3 pick lists · 47 cartons' in label, label[:300])
+            record('Close & print label: a 4x6 label with the PCL number, a barcode, a QR code and the pick lists',
+                   pcl in label and '<svg' in label and 'size: 4in 6in' in label and 'P100' in label and 'SPK300' in label and '3 pick lists' in label and '47 cartons' in label and label.count('<svg') == 2, label[:300])
             record('the print frame is on the page', await pl.evaluate("!!document.getElementById('pclPrintFrame')"))
             o = orders()
             record('pallet closed in Order Intake', o[pcl]['combineStatus'] == 'closed', o[pcl])
-            label_pg = await browser.new_page(viewport={'width': 420, 'height': 620})
+            label_pg = await browser.new_page(viewport={'width': 384, 'height': 576}, device_scale_factor=3)   # 4x6 in at 96 px/in
             await label_pg.set_content(label); await label_pg.screenshot(path=str(OUT / 'pcl_label.png'))
             await label_pg.close()
+            import cv2
+            img = cv2.imread(str(OUT / 'pcl_label.png'))
+            qr_text = cv2.QRCodeDetector().detectAndDecode(img)[0]
+            record('label QR code reads the PCL number', qr_text == pcl, qr_text)
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            cols = (gray < 128).any(axis=0).nonzero()[0]
+            left, right = int(cols.min()), int(img.shape[1] - 1 - cols.max())
+            record('label content is centered (left and right margins within 0.1 in)', abs(left - right) <= 29 and left >= 45, (left, right))
             record('closed pallet listed with Reprint label', await pl.is_visible(f'[data-pclprint="{pcl}"]'))
             await scan(pl, 'P400')
             record('next UPS scan starts pallet 02', '-02' in (await pl.text_content('.pcl-flash') or ''), await pl.text_content('.pcl-flash'))
