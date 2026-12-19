@@ -22,7 +22,7 @@
       const raw = localStorage.getItem('ACCESS-TOKEN');
       if (!raw) return '';
       const d = JSON.parse(raw);
-      if (d && d.value && (d.expire == null || d.expire >= Date.now())) return String(d.value);
+      if (d && d.value && (d.expire == null || d.expire >= Date.now())) return String(d.value).replace(/^Bearer\s+/i, '');   // the WMS stores 'Bearer <token>'
     } catch (e) { /* not signed in */ }
     return '';
   }

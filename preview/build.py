@@ -68,6 +68,8 @@ SIGNIN_JS = """        {   // preview: the test WMS sign-in replaces the access 
                 : 'Sign in to the <a href="/" target="_blank">test WMS</a> in this browser first, then reload this page. '
                   + 'No access code is needed then. (The live access codes do not work here.)';
         }
+        if (currentKey() !== (window.WMS_BRIDGE && window.WMS_BRIDGE.SESSION) && localStorage.getItem('ACCESS-TOKEN'))
+            message = 'Your test WMS sign-in was not accepted. Sign out of the test WMS, sign in again, then reload this page.';
 """
 
 
