@@ -124,3 +124,18 @@ test('signed in to the test WMS in this browser: its token is used instead of a 
     assert.equal(headers['X-Orderflow-Key'], undefined);
     assert.ok(b);
 });
+
+test('an expired WMS sign-in is dropped so the key sign-in shows', async () => {
+    const sandbox = {
+        window: {}, URLSearchParams, Date, JSON, Promise,
+        localStorage: { getItem: k => (k === 'ACCESS-TOKEN' ? JSON.stringify({ value: 'old', expire: null }) : null), setItem() {} },
+        fetch: async () => ({ status: 401, json: async () => ({ success: false, message: 'Sign in' }) })
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    const b = sandbox.window.WMS_BRIDGE;
+    assert.equal(b.hasWmsSession(), true);
+    const r = await b.call('listOrders', [{}], { key: b.SESSION, warehouse: 'ONT' });
+    assert.equal(r.unauthorized, true);
+    assert.equal(b.hasWmsSession(), false);
+});

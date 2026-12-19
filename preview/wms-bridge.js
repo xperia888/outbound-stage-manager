@@ -27,6 +27,7 @@
     return '';
   }
   const SESSION = 'wms-session';
+  let sessionRefused = false;   // the WMS sign-in in this browser has expired: use an Orderflow key instead
 
   async function api(method, path, { key, user, wh, body, query } = {}) {
     const q = new URLSearchParams(Object.assign({}, query || {}, wh ? { wh } : {}));
@@ -40,7 +41,10 @@
     let j = null;
     try { j = await res.json(); } catch (e) { /* not JSON */ }
     if (!j) return { ok: false, error: 'The WMS did not answer (' + res.status + ')' };
-    if (res.status === 401) return { ok: false, unauthorized: true, error: j.message || 'Sign in again' };
+    if (res.status === 401) {
+      if (key === SESSION) sessionRefused = true;
+      return { ok: false, unauthorized: true, error: key === SESSION ? 'Your test WMS sign-in has expired: sign in to the test WMS again, or enter an Orderflow key' : (j.message || 'Sign in again') };
+    }
     if (!j.success) return { ok: false, forbidden: res.status === 403, error: j.message || 'Failed' };
     return { ok: true, data: j.data };
   }
@@ -221,5 +225,5 @@
       orders, floor, progress, activity: {}, hourly, floorOnly: [] };
   }
 
-  window.WMS_BRIDGE = { call, toOrder, progressFrom, hasWmsSession: () => Boolean(wmsToken()), SESSION };
+  window.WMS_BRIDGE = { call, toOrder, progressFrom, hasWmsSession: () => !sessionRefused && Boolean(wmsToken()), SESSION };
 })();
