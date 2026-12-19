@@ -6,3 +6,4 @@ node_modules/
 *.log
 *_Staging_Backup_*.json
 *_EOD_Report_*.csv
+preview/dist/
