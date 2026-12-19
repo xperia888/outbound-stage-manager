@@ -68,12 +68,12 @@ const ROLE_FUNCTIONS_ = {
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
-    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets'],
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'putBackList', 'confirmPutBack'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
-    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets'],
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'putBackList', 'confirmPutBack'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -218,6 +218,8 @@ function runRequest_(req, role) {
     case 'closeParcelPallet': return closeParcelPallet_(args[0], args[1]);
     case 'removeFromParcelPallet': return removeFromParcelPallet_(args[0], args[1], args[2]);
     case 'listParcelPallets': return listParcelPallets_();
+    case 'putBackList': return putBackList_();
+    case 'confirmPutBack': return confirmPutBack_(args[0], args[1]);
     case 'clearPickStatus': return clearPickStatus_(args[0]);
     case 'setOrderPicker': return setOrderPicker_(args[0], args[1], args[2]);
     case 'mergePickerNames': return mergePickerNames_(args[0], args[1], args[2]);
@@ -470,7 +472,12 @@ function shipDock_(dock, options) {
     const pallets = Array.isArray(state.pallets) ? state.pallets : [];
     const colName = {};
     (state.columns || []).forEach(c => { colName[c.id] = c.name; });
-    const ship = pallets.filter(p => p && want[String(p.id)] && String(p.dockNumber || '').trim().toUpperCase() === key);
+    const atDock = pallets.filter(p => p && want[String(p.id)] && String(p.dockNumber || '').trim().toUpperCase() === key);
+    // a cancelled order is put back, never shipped
+    const cancelled = cancelledOrderSet_();
+    const blocked = atDock.filter(p => cancelled[normalizeOrderNumber_(p.orderNumber)]);
+    const ship = atDock.filter(p => !cancelled[normalizeOrderNumber_(p.orderNumber)]);
+    if (!ship.length && blocked.length) return { ok: false, cancelled: true, error: 'Cancelled in Order Intake — put back, do not load: ' + blocked.map(p => normalizeOrderNumber_(p.orderNumber)).filter((x, i, a) => a.indexOf(x) === i).join(', ') };
     if (!ship.length) return { ok: false, error: 'Nothing at ' + dock + ' to ship any more — it may have been shipped already' };
     const now = Date.now();
     const shippedIds = {};
@@ -500,9 +507,128 @@ function shipDock_(dock, options) {
     } catch (e) { /* the board is already saved */ }
     const orders = [];
     records.forEach(r => { if (orders.indexOf(r.orderNumber) === -1) orders.push(r.orderNumber); });
-    return { ok: true, shipped: records.length, orders: orders, skipped: ids.length - records.length, updatedAt: saved.updatedAt };
+    return { ok: true, shipped: records.length, orders: orders, skipped: ids.length - records.length, cancelledSkipped: blocked.length, updatedAt: saved.updatedAt };
   }
   return { ok: false, error: 'The board kept changing — try again' };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Put back: an order cancelled in Order Intake after it was picked or staged. Its pallets stay where they are
+// (red on the board) and go on the Put back list; the floor puts the goods back in place and confirms there.
+// ---------------------------------------------------------------------------------------------
+/** Order numbers cancelled and not put back yet → true. */
+function cancelledOrderSet_() {
+  const out = {};
+  const fi = k => ORDER_FIELDS_.findIndex(f => f.key === k);
+  const st = fi('status'), pb = fi('putBackAt');
+  readOrderRows_(getOrdersSheet_()).forEach(r => { if (r[st] === 'Cancelled' && !r[pb]) out[normalizeOrderNumber_(r[0])] = true; });
+  return out;
+}
+
+const PUTBACK_PICK_STAGES_ = { picking: 'Picking', picked: 'Picked', packed: 'Packed' };
+
+/**
+ * The Put back list: cancelled orders (not put back yet) that have pallets on the staging board, or pick lists
+ * being picked, picked or packed. Read only.
+ */
+function putBackList_() {
+  const orders = readOrderRows_(getOrdersSheet_()).map(rowToOrder_).filter(o => o.status === 'Cancelled' && !o.putBackAt);
+  if (!orders.length) return { ok: true, items: [] };
+  const board = loadBoardState_();
+  const state = board.ok && board.stateJson ? JSON.parse(board.stateJson) : {};
+  const colName = {};
+  (state.columns || []).forEach(c => { colName[c.id] = c.name; });
+  const pick = readPickDoc_(readPickRows_(getPickSheet_()), 'status');
+  const status = pick && pick.value && typeof pick.value === 'object' ? pick.value : {};
+  const items = [];
+  orders.forEach(o => {
+    const ord = normalizeOrderNumber_(o.orderNumber);
+    const pallets = (state.pallets || []).filter(p => p && normalizeOrderNumber_(p.orderNumber) === ord)
+      .map(p => ({ id: p.id, slp: p.slp || '', lane: colName[p.columnId] || '', dock: p.dockNumber || '', carrier: p.carrier || '' }));
+    const lists = Object.keys(status).filter(id => normalizeOrderNumber_(String(id).split('#')[0]) === ord && PUTBACK_PICK_STAGES_[status[id] && status[id].s])
+      .map(id => ({ id, stage: PUTBACK_PICK_STAGES_[status[id].s], driver: status[id].driver || '', pallets: status[id].pallets == null ? null : status[id].pallets, at: status[id].at || '' }));
+    if (!pallets.length && !lists.length) return;
+    items.push({ orderNumber: ord, customer: o.customer, carrier: o.carrier, cartons: o.cartons, cancelledAt: o.cancelledAt || o.updatedAt, cancelledBy: o.cancelledBy || o.enteredBy, pallets, lists });
+  });
+  items.sort((a, b) => String(a.cancelledAt).localeCompare(String(b.cancelledAt)));
+  return { ok: true, items };
+}
+
+/**
+ * The goods of a cancelled order were put back: its pallets come off the board (Scan Log: PUT BACK, never shipped),
+ * its pick lists leave the Pick Planner's status, and the order gets Put Back At / By / Note.
+ * opts: { by, device }.
+ */
+function confirmPutBack_(orderNumber, options) {
+  const ord = normalizeOrderNumber_(orderNumber);
+  const opts = options || {};
+  const by = String(opts.by || '').trim().slice(0, 80);
+  if (!ord) return { ok: false, error: 'Order # is missing' };
+  if (!by) return { ok: false, needName: true, error: 'Name is required' };
+  const order = readOrderRows_(getOrdersSheet_()).map(rowToOrder_).find(o => normalizeOrderNumber_(o.orderNumber) === ord);
+  if (!order) return { ok: false, error: 'Order ' + ord + ' not found' };
+  if (order.status !== 'Cancelled') return { ok: false, error: ord + ' is not cancelled — nothing to put back' };
+  if (order.putBackAt) return { ok: true, already: true, order };
+  // 1) pallets off the board
+  let removed = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cur = loadBoardState_();
+    if (!cur.ok) return cur;
+    if (!cur.stateJson) break;
+    const state = JSON.parse(cur.stateJson);
+    const colName = {};
+    (state.columns || []).forEach(c => { colName[c.id] = c.name; });
+    const mine = (state.pallets || []).filter(p => p && normalizeOrderNumber_(p.orderNumber) === ord);
+    if (!mine.length) break;
+    state.pallets = state.pallets.filter(p => !(p && normalizeOrderNumber_(p.orderNumber) === ord));
+    const saved = saveBoardState_(JSON.stringify(state), cur.updatedAt || '');
+    if (saved.conflict) continue;
+    if (!saved.ok) return saved;
+    removed = mine.map(p => Object.assign({}, p, { lane: colName[p.columnId] || '' }));
+    break;
+  }
+  const now = Date.now();
+  if (removed.length) {
+    try {
+      logScanEvents_(removed.map((p, i) => ({
+        id: 'evt-' + now + '-putback-' + i + '-' + String(p.id).slice(-6), time: now, action: 'PUTBACK', slp: p.slp || '',
+        orderNumber: ord, fromLane: p.dockNumber || p.lane || '', toLane: 'PUT BACK', doubleStacked: Boolean(p.doubleStacked),
+        carrier: p.carrier || '', destination: p.destination || '', dockNumber: p.dockNumber || '',
+        device: String(opts.device || 'Put back').slice(0, 60), user: by
+      })));
+    } catch (e) { /* the board is already saved */ }
+  }
+  // 2) pick lists out of the planner status
+  let lists = [];
+  const lock = LockService.getScriptLock();
+  if (lock.tryLock(15000)) {
+    try {
+      const sheet = getPickSheet_();
+      const rows = readPickRows_(sheet);
+      const doc = readPickDoc_(rows, 'status');
+      const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
+      lists = Object.keys(map).filter(id => normalizeOrderNumber_(String(id).split('#')[0]) === ord && PUTBACK_PICK_STAGES_[map[id] && map[id].s])
+        .map(id => { const e = map[id]; delete map[id]; return id + ' ' + PUTBACK_PICK_STAGES_[e.s].toLowerCase() + (e.driver ? ' (' + e.driver + ')' : '') + (e.pallets ? ', ' + e.pallets + ' plt' : ''); });
+      if (lists.length) { writePickDoc_(sheet, rows, 'status', map); SpreadsheetApp.flush(); }
+    } finally { lock.releaseLock(); }
+  }
+  // 3) the order
+  const lanes = removed.map(p => p.dockNumber || p.lane).filter((x, i, a) => x && a.indexOf(x) === i);
+  const note = [removed.length ? removed.length + ' plt from ' + (lanes.join(', ') || 'the floor') : '', lists.length ? 'pick list ' + lists.join('; ') : '']
+    .filter(Boolean).join(' · ') || 'Nothing on the floor';
+  const res = withOrdersLocked_(ctx => {
+    const i = ctx.index[ord];
+    if (i == null) return { ok: false, error: 'Order ' + ord + ' not found' };
+    const r = ctx.rows[i];
+    r[ctx.col.putBackAt] = ctx.now;
+    r[ctx.col.putBackBy] = by;
+    r[ctx.col.putBackNote] = note.slice(0, 500);
+    r[ctx.col.updatedAt] = ctx.now;
+    ctx.save(i);
+    return { ok: true, order: rowToOrder_(r) };
+  });
+  if (!res.ok) return res;
+  return { ok: true, orderNumber: ord, pallets: removed.length, lists: lists.length, note, order: res.order };
 }
 
 function logScanEvents_(events) {
@@ -615,7 +741,13 @@ const ORDER_FIELDS_ = [
   // Combine Status is open / closed; each pick list on it has the pallet in Combined Into.
   { key: 'combinedInto', header: 'Combined Into', type: 'text' },
   { key: 'combinedOrders', header: 'Combined Orders', type: 'text' },
-  { key: 'combineStatus', header: 'Combine Status', type: 'text' }
+  { key: 'combineStatus', header: 'Combine Status', type: 'text' },
+  // Cancelled orders: when / who, and the put back of what was picked or staged (Put back list on the staging page)
+  { key: 'cancelledAt', header: 'Cancelled At', type: 'date' },
+  { key: 'cancelledBy', header: 'Cancelled By', type: 'text' },
+  { key: 'putBackAt', header: 'Put Back At', type: 'date' },
+  { key: 'putBackBy', header: 'Put Back By', type: 'text' },
+  { key: 'putBackNote', header: 'Put Back Note', type: 'text' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
@@ -1158,6 +1290,20 @@ function setOrderStatus_(orderNumber, status, enteredBy) {
     const statusCol = ORDER_FIELDS_.findIndex(f => f.key === 'status');
     const updatedCol = ORDER_FIELDS_.findIndex(f => f.key === 'updatedAt');
     const byCol = ORDER_FIELDS_.findIndex(f => f.key === 'enteredBy');
+    const fc = k => ORDER_FIELDS_.findIndex(f => f.key === k);
+    if (st === 'Cancelled' && rows[i][statusCol] !== 'Cancelled') {
+      rows[i][fc('cancelledAt')] = new Date();
+      rows[i][fc('cancelledBy')] = String(enteredBy || '').slice(0, 80);
+    } else if (st === 'Released' && rows[i][statusCol] === 'Cancelled') {
+      // released again: no longer to put back (a put back already done stays in the note)
+      rows[i][fc('cancelledAt')] = '';
+      rows[i][fc('cancelledBy')] = '';
+      if (rows[i][fc('putBackAt')]) {
+        rows[i][fc('putBackNote')] = 'Released again after put back. ' + String(rows[i][fc('putBackNote')] || '');
+        rows[i][fc('putBackAt')] = '';
+        rows[i][fc('putBackBy')] = '';
+      }
+    }
     rows[i][statusCol] = st;
     rows[i][updatedCol] = new Date();
     if (enteredBy) rows[i][byCol] = String(enteredBy).slice(0, 80);

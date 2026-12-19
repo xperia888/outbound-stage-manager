@@ -977,7 +977,7 @@ test('orders: stage lanes from the board are written into the Orders tab by Orde
     call('upsertOrders', [[{ orderNumber: 'DN9', customer: 'Late entry' }]]);
     o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
     assert.equal(o.DN9.stageLanes, 'S51');
-    assert.deepEqual(sheets.get('Orders').rows[0].slice(-15), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status']);
+    assert.deepEqual(sheets.get('Orders').rows[0].slice(-20), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'Order Ready Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status', 'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note']);
 });
 
 test('reports: floor history from the Scan Log per order, activity in range, floor orders missing from intake', () => {
@@ -2210,4 +2210,59 @@ test('parcel pallets: pick lists combined one pallet per carrier, closed, undone
     call('saveBoardState', JSON.stringify({ columns: [], pallets: [], shippedPallets: [{ id: 'x1', orderNumber: pcl, carrier: 'UPS', shippedAt: now - 60000 }, { id: 'x2', orderNumber: fdx, carrier: 'FedEx', shippedAt: now - 30000 }] }), JSON.parse(call('loadBoardState').updatedAt ? JSON.stringify(call('loadBoardState').updatedAt) : 'null'));
     assert.equal(orders().SPK300.shippedDate, o.P100.shippedDate, 'both pallets shipped');
     assert.equal(cs('combineParcel', { orderNumber: 'P400', carrier: 'UPS' }).ok, true, 'CS code may combine too');
+});
+
+test('put back: a cancelled order with pallets staged or pick lists in progress is listed, confirmed in place, and never shipped', () => {
+    const { ctx } = intakeGs();
+    const call = (fn, ...args) => JSON.parse(JSON.stringify(ctx.api({ fn, key: 'secret-1', args })));
+    const cs = (fn, ...args) => JSON.parse(JSON.stringify(ctx.api({ fn, key: 'cs-1', args })));
+    cs('upsertOrders', [
+        { orderNumber: 'DN1', customer: 'A', carrier: 'Saia', pallets: 2 },
+        { orderNumber: 'DN2', customer: 'B', carrier: 'UPS', cartons: 9 },
+        { orderNumber: 'DN3', customer: 'C', carrier: 'Estes' },
+        { orderNumber: 'DN4', customer: 'D', carrier: 'Estes' }
+    ], { enteredBy: 'Amy' });
+    const board = { columns: [{ id: 'c1', name: 'S51' }], pallets: [
+        { id: 'p1', slp: 'DN1-01', orderNumber: 'DN1', columnId: 'c1', carrier: 'Saia' },
+        { id: 'p2', slp: 'DN1-02', orderNumber: 'DN1', columnId: 'c1', dockNumber: 'DOCK-03', carrier: 'Saia' },
+        { id: 'p3', slp: 'DN4-01', orderNumber: 'DN4', columnId: 'c1', dockNumber: 'DOCK-03' }], shippedPallets: [] };
+    assert.equal(call('saveBoardState', JSON.stringify(board), null).ok, true);
+    call('setPickStatus', 'DN2', 'picking', 'Lee', null, 'Jose M.');
+    call('setPickStatus', 'DN3', 'picking', 'Lee', null, 'Jose M.');
+    call('setPickStatus', 'DN3', 'waiting', 'Lee');   // not started any more: nothing to put back
+    // cancelled in Order Intake: when / who
+    for (const n of ['DN1', 'DN2', 'DN3']) assert.equal(cs('setOrderStatus', n, 'Cancelled', 'Amy').ok, true);
+    const o1 = cs('listOrders', { days: 0 }).orders.find(o => o.orderNumber === 'DN1');
+    assert.equal(o1.cancelledBy, 'Amy'); assert.ok(o1.cancelledAt);
+
+    const list = call('putBackList').items;
+    assert.deepEqual(list.map(i => [i.orderNumber, i.pallets.map(p => p.lane + (p.dock ? '/' + p.dock : '')), i.lists.map(l => l.id + ':' + l.stage + ':' + l.driver)]),
+        [['DN1', ['S51', 'S51/DOCK-03'], []], ['DN2', [], ['DN2:Picking:Jose M.']]], 'DN3 had nothing picked or staged');
+
+    // the TV dashboard's Ship dock never loads a cancelled order
+    const sd = call('shipDock', 'DOCK-03', { palletIds: ['p2', 'p3'], by: 'Kim' });
+    assert.deepEqual([sd.ok, sd.shipped, sd.cancelledSkipped], [true, 1, 1], 'DN4 ships, DN1 is held');
+    assert.equal(call('shipDock', 'DOCK-03', { palletIds: ['p2'] }).cancelled, true);
+
+    // confirm in place
+    assert.equal(call('confirmPutBack', 'DN1', {}).needName, true);
+    const r1 = call('confirmPutBack', 'DN1', { by: 'Kim' });
+    assert.deepEqual([r1.ok, r1.pallets, r1.lists], [true, 2, 0]);
+    assert.match(r1.note, /^2 plt from S51, DOCK-03$/);
+    const st = JSON.parse(call('loadBoardState').stateJson);
+    assert.deepEqual(st.pallets.map(p => p.id), [], 'pallets off the board');
+    assert.equal(st.shippedPallets.filter(p => p.orderNumber === 'DN1').length, 0, 'not shipped');
+    const r2 = call('confirmPutBack', 'DN2', { by: 'Kim' });
+    assert.deepEqual([r2.pallets, r2.lists, r2.note], [0, 1, 'pick list DN2 picking (Jose M.)']);
+    assert.equal(call('loadPickPlan').status.DN2, undefined, 'pick list cleared from the planner status');
+    assert.deepEqual(call('putBackList').items, []);
+    assert.equal(call('confirmPutBack', 'DN2', { by: 'Kim' }).already, true);
+    assert.equal(call('confirmPutBack', 'DN4', { by: 'Kim' }).ok, false, 'not cancelled');
+    const o = Object.fromEntries(cs('listOrders', { days: 0 }).orders.map(x => [x.orderNumber, x]));
+    assert.deepEqual([o.DN1.putBackBy, Boolean(o.DN1.putBackAt)], ['Kim', true]);
+    // released again: the put back is kept in the note only
+    cs('setOrderStatus', 'DN1', 'Released', 'Amy');
+    const again = cs('listOrders', { days: 0 }).orders.find(x => x.orderNumber === 'DN1');
+    assert.deepEqual([again.status, again.putBackAt, again.cancelledAt], ['Released', '', '']);
+    assert.match(again.putBackNote, /^Released again after put back\. 2 plt/);
 });

@@ -15,7 +15,7 @@ results = []
 def record(name, ok, info=''):
     results.append(ok); print(('PASS ' if ok else 'FAIL ') + name + ('' if ok else f'  {info}'))
 
-PAGES = [('index.html', 'staging', 7, 'ont'), ('intake.html', 'intake', 7, 'cs'), ('pick-planner.html', 'planner', 6, None),
+PAGES = [('index.html', 'staging', 8, 'ont'), ('intake.html', 'intake', 7, 'cs'), ('pick-planner.html', 'planner', 6, None),
          ('pick-board.html', 'board', 3, None), ('dashboard.html', 'dashboard', 4, 'dash')]
 
 async def main():

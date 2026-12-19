@@ -588,6 +588,8 @@ async function loadLive(quiet) {
   const day = isoDay(new Date());
   const saved = p.plan && p.plan.day === day ? p.plan : null;
   const orders = r.orders.filter(PC.isOpen).map(PC.toPlannerOrder);
+  // cancelled in Order Intake and not put back yet: a scan of one says "put back"
+  cancelledOrders = r.orders.filter(o => o.status === 'Cancelled' && !o.putBackAt).map(o => ({ orderNumber: String(o.orderNumber).trim(), cancelledBy: o.cancelledBy || '', customer: o.customer || '' }));
   const keepArranged = new Set(saved ? saved.arranged || [] : (data.source === 'live' && data.day === day ? data.arranged || [] : []));
   data = { day, orders, pending: [], source: 'live', fileName: '', arranged: orders.map(o => o.orderNumber).filter(n => keepArranged.has(n)),
     runs: saved ? saved.runs || [] : (data.source === 'live' && data.day === day ? data.runs || [] : []),
@@ -1361,9 +1363,14 @@ const SCAN_MODES = {
   combine: ['Combine parcels', 'Scan small parcel picklists onto one pallet per carrier, print the PCL label'],
 };
 let batchDriver = '', batchLists = [];   // "Many lists, one driver": the chosen driver and the picklists given to them in this batch
+let cancelledOrders = [];
+let putBackAsk = null;   // { orderNumber, by }: a cancelled pick list was scanned
 function findList(code, again) {
   const c = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
   if (!c) return { err: 'Scan or type a picklist number.' };
+  const cx = cancelledOrders.find(x => x.orderNumber.toUpperCase().replace(/\s+/g, '') === c.replace(/#\d+$/, ''));
+  putBackAsk = null;
+  if (cx) { putBackAsk = cx; return { err: `${cx.orderNumber} was CANCELLED in Order Intake${cx.cancelledBy ? ' by ' + cx.cancelledBy : ''}. Don't pick, pack or stage it: put the goods back, then press Put back done.`, cancelled: true }; }
   const t = plan.tasks.find(x => x.pl.toUpperCase() === c || x.id.toUpperCase() === c);
   if (t) return { t };
   const parts = plan.tasks.filter(x => x.order.orderNumber.toUpperCase() === c);
@@ -1432,6 +1439,7 @@ function renderScan(keepFocus) {
     <div class="scan-modes" role="group" aria-label="Scan for">${Object.entries(SCAN_MODES).map(([k, [a, b]]) => `<button type="button" data-smode="${k}" aria-pressed="${scanMode === k}"><b>${a}</b><small>${b}</small></button>`).join('')}</div>
     <form class="scan-form" id="scanForm" autocomplete="off"><input type="text" id="scanIn" placeholder="Scan picklist #" aria-label="Picklist number" autocapitalize="characters" spellcheck="false"><button class="btn primary big" type="submit">Look up</button></form>
     ${scanMsg ? `<div class="msg ${scanMsg.ok ? 'ok' : 'bad'}" style="margin-top:10px">${esc(scanMsg.text)}</div>` : ''}
+    ${putBackAsk && ((scanMsg && !scanMsg.ok) || (combineFlash && combineFlash.bad)) ? `<div style="margin-top:8px"><button class="btn primary" type="button" id="putBackBtn">Put back done: ${esc(putBackAsk.orderNumber)}</button></div>` : ''}
   </div>
   ${scanMode === 'many' ? `<div class="panel scan-card" id="batchCard">${body}</div>` : ''}
   ${scanMode === 'combine' ? `<div class="panel scan-card" id="combineCard">${body}</div>` : ''}
@@ -1673,6 +1681,19 @@ function printPclLabel(p) {
   document.body.appendChild(f);
 }
 
+/** A cancelled pick list's goods were put back (from the Scan Station): same record as the staging Put back list. */
+async function confirmPutBackHere(cx) {
+  if (!live) { toast('Sign in (Use live orders) first'); return; }
+  const r = await PC.call('confirmPutBack', [cx.orderNumber, { by: PC.userName(), device: 'Pick Planner' }]);
+  if (!r.ok) { toast(r.error || 'Not saved'); return; }
+  cancelledOrders = cancelledOrders.filter(x => x.orderNumber !== cx.orderNumber);
+  putBackAsk = null;
+  scanMsg = { ok: true, text: `${cx.orderNumber} put back${r.note ? ': ' + r.note : ''}.` };
+  if (scanMode === 'combine') combineFlash = { text: `Put back: ${cx.orderNumber}`, sub: r.note || '' };
+  logScan(`${cx.orderNumber} put back`);
+  renderScan();
+}
+
 function scanDone(text) { logScan(text); scanMsg = { ok: true, text }; scanCur = null; renderAllKeep(); renderScan(); toast(text); }
 function renderAllKeep() { const y = window.scrollY; renderAll(); window.scrollTo(0, y); }
 
@@ -1910,6 +1931,7 @@ document.addEventListener('click', e => {
   const pp = e.target.closest('[data-pclprint]'); if (pp) { const x = (parcelPallets || []).find(y => y.orderNumber === pp.dataset.pclprint); if (x) printPclLabel(x); return; }
   const pk = e.target.closest('[data-pclcarrier]'); if (pk && combinePending) { combineScan(combinePending.t, pk.dataset.pclcarrier); return; }
   if (e.target.closest('#pclUndo')) { combineUndoLast(); return; }
+  if (e.target.closest('#putBackBtn') && putBackAsk) { confirmPutBackHere(putBackAsk); return; }
   const sm = e.target.closest('[data-smode]'); if (sm) { if (sm.dataset.smode !== scanMode) { batchDriver = ''; batchLists = []; } scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); if (scanMode === 'combine') { combineFlash = null; combinePending = null; loadParcelPallets(); } scanCur = null; scanMsg = null; renderScan(); return; }
   const nm = e.target.closest('[data-namemerge]');
   if (nm) { const u = (nameReview || []).find(x => x.pair === nm.dataset.namemerge); if (u) { const to = nm.dataset.to, from = [u.a.name, u.b.name].filter(n => n !== to); nameReview = nameReview.filter(x => x !== u); mergeNames(from, to).then(() => { nameReview = null; renderAll(); }); } return; }
