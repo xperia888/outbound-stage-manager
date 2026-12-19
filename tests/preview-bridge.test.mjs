@@ -55,7 +55,7 @@ test('pallets become floor progress per order and carrier', () => {
     assert.equal(p.DN9.shipped, 1);
     assert.deepEqual([...p.DN9.lanes], ['S51', 'S52']);
     assert.deepEqual([...p.DN9.docks], ['D3']);
-    assert.equal(p.DN9.firstStagedAt, Date.parse('2026-12-18T07:00:00'));
+    assert.equal(p.DN9.firstStagedAt, Date.parse('2026-12-18T07:00:00Z'), 'WMS times are UTC');
     assert.equal(p.DN9.byCarrier.ABF.staged, 3);
 });
 

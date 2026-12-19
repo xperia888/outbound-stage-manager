@@ -49,9 +49,20 @@
     return { ok: true, data: j.data };
   }
 
-  const ms = s => { if (!s) return null; const t = Date.parse(String(s).replace(' ', 'T')); return isNaN(t) ? null : t; };
+  // WMS date-times are stored in UTC ("2026-12-19 18:30:00"); plain dates ("2026-12-20") are warehouse dates
+  const ms = s => {
+    if (!s) return null;
+    const str = String(s);
+    const t = Date.parse(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(str) ? str.replace(' ', 'T') + 'Z' : str);
+    return isNaN(t) ? null : t;
+  };
   const iso = s => { const t = ms(s); return t ? new Date(t).toISOString() : ''; };
   const day = s => (s ? String(s).slice(0, 10) : '');
+  const localDay = s => {   // the local (warehouse) date of a UTC time
+    const t = ms(s); if (!t) return '';
+    const d = new Date(t);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
 
   /** WMS order row -> the order object the page knows (Orders tab columns) */
   function toOrder(r) {
@@ -73,7 +84,7 @@
       palletsOnFloor: r.floor.pallets_on_floor, palletsShipped: r.floor.pallets_shipped,
       floorUpdatedAt: '', createdBy: r.created_by || '', readyDate: day(r.ready_date),
       releaseWindow: r.release_window || '', wmsStatus: r.status, wmsShippedAt: iso(r.shipped_at),
-      shippedDate: day(r.shipped_at), carrierSplit: Object.keys(r.carriers || {}).join(', '),
+      shippedDate: localDay(r.shipped_at), carrierSplit: Object.keys(r.carriers || {}).join(', '),
       combinedInto: '', combinedOrders: '', combineStatus: '',
       _wms: { dns: r.dns, kind: r.kind, pickList: r.pick_list, status: r.status }
     };

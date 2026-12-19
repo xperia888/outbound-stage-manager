@@ -49,7 +49,7 @@ def patch_page(name: str, html: str) -> str:
     html = re.sub(r'<title>([^<]*)</title>', r'<title>TEST · \1</title>', html, count=1)
     html = html.replace("document.title = `Order Intake — ", "document.title = `TEST · Order Intake — ")
     # sign-in: signed in to the test WMS in this browser = signed in here; else an Orderflow key of the test WMS
-    html, n = re.subn(r"function currentKey\(\) \{", "function currentKey() {\n        if (window.WMS_BRIDGE && window.WMS_BRIDGE.hasWmsSession()) return window.WMS_BRIDGE.SESSION;", html, count=1)
+    html, n = re.subn(r"function currentKey\(\) \{", "function currentKey() {\n        if (!store.get(intakeCodeKey(WH)) && window.WMS_BRIDGE && window.WMS_BRIDGE.hasWmsSession()) return window.WMS_BRIDGE.SESSION;", html, count=1)
     if n != 1:
         raise SystemExit(f'{name}: currentKey() not found')
     html = html.replace('Enter the access code.', 'Sign in to the test WMS in this browser first, or enter an Orderflow key.')
