@@ -16,11 +16,24 @@
   const WMS_TO_WH = { 'ONUS-ONT': 'ONT', 'ONUS-CHINO': 'CHINO' };
   const TEMPLATE_KEY = wh => 'orderflow_preview_templates_' + wh;
 
+  /** the test WMS web app (same server) keeps its sign-in in localStorage ACCESS-TOKEN: reuse it */
+  function wmsToken() {
+    try {
+      const raw = localStorage.getItem('ACCESS-TOKEN');
+      if (!raw) return '';
+      const d = JSON.parse(raw);
+      if (d && d.value && (d.expire == null || d.expire >= Date.now())) return String(d.value);
+    } catch (e) { /* not signed in */ }
+    return '';
+  }
+  const SESSION = 'wms-session';
+
   async function api(method, path, { key, user, wh, body, query } = {}) {
     const q = new URLSearchParams(Object.assign({}, query || {}, wh ? { wh } : {}));
+    const auth = key === SESSION ? { Authorization: 'Bearer ' + wmsToken() } : { 'X-Orderflow-Key': key || '' };
     const res = await fetch(API + path + (q.toString() ? '?' + q : ''), {
       method,
-      headers: Object.assign({ Accept: 'application/json', 'X-Orderflow-Key': key || '', 'X-Orderflow-User': user || '' },
+      headers: Object.assign({ Accept: 'application/json', 'X-Orderflow-User': user || '' }, auth,
         body ? { 'Content-Type': 'application/json' } : {}),
       body: body ? JSON.stringify(body) : undefined
     });
@@ -208,5 +221,5 @@
       orders, floor, progress, activity: {}, hourly, floorOnly: [] };
   }
 
-  window.WMS_BRIDGE = { call, toOrder, progressFrom };
+  window.WMS_BRIDGE = { call, toOrder, progressFrom, hasWmsSession: () => Boolean(wmsToken()), SESSION };
 })();

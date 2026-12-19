@@ -101,3 +101,26 @@ test('things the preview does in the WMS answer with a clear message', async () 
         assert.match(r.error, /WMS/);
     }
 });
+
+test('signed in to the test WMS in this browser: its token is used instead of a key', async () => {
+    let headers;
+    const b = load(async (url, init) => { headers = init.headers; return { status: 200, json: async () => ({ success: true, data: { wh: 'ONUS-ONT', write: true } }) }; });
+    assert.equal(b.hasWmsSession(), false);
+    // the sandbox's localStorage is shared with the bridge through load(); set the WMS app's token format
+    const b2 = (() => {
+        const sandbox = {
+            window: {}, URLSearchParams, Date, JSON, Promise,
+            localStorage: { getItem: k => (k === 'ACCESS-TOKEN' ? JSON.stringify({ value: 'tok123', expire: Date.now() + 60000 }) : null), setItem() {} },
+            fetch: async (url, init) => { headers = init.headers; return { status: 200, json: async () => ({ success: true, data: { wh: 'ONUS-ONT', write: true } }) }; }
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(src, sandbox);
+        return sandbox.window.WMS_BRIDGE;
+    })();
+    assert.equal(b2.hasWmsSession(), true);
+    const r = await b2.call('resolveWarehouse', [], { key: b2.SESSION });
+    assert.equal(r.warehouse, 'ONT');
+    assert.equal(headers.Authorization, 'Bearer tok123');
+    assert.equal(headers['X-Orderflow-Key'], undefined);
+    assert.ok(b);
+});
