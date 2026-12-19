@@ -1,0 +1,103 @@
+// Run with: node --test tests/
+// The Orderflow preview bridge (preview/wms-bridge.js): WMS rows -> Order Intake orders and floor progress,
+// and the calls it answers, with fetch stubbed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const src = readFileSync(new URL('../preview/wms-bridge.js', import.meta.url), 'utf8');
+
+function load(fetchImpl) {
+    const store = {};
+    const sandbox = {
+        window: {}, URLSearchParams, Date, JSON, Promise,
+        localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } },
+        fetch: fetchImpl || (async () => { throw new Error('no fetch'); })
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    return sandbox.window.WMS_BRIDGE;
+}
+
+const row = {
+    order_no: 'SPK202612190018', kind: 'parcel', dns: ['DN1', 'DN2'], pick_list: 'SPK202612190018', customer: 'ONUS-001',
+    customer_name: 'Etekcity', order_type: 'dropship', carrier: 'UPS', scac: 'UPSN', bol_no: null, pro_no: null, vrid: null,
+    reference: 'PO1', po: 'PO1', cartons: 3, pallets: 0, released_at: '2026-12-19 10:30:00', release_window: '10:00am-12:00pm',
+    ready_date: null, ship_date: null, ship_date_default: '2026-12-20', destination: 'Austin, TX', notes: '', status: 'COMMITTED',
+    picker: 'Maria', carriers: { UPS: 1, FedEx: 1 }, floor: { lanes: ['S60'], dock: null, pallets_on_floor: 1, pallets_at_dock: 0, pallets_shipped: 0 },
+    shipped_at: null, created_by: 'admin', updated_by: 'admin', created_at: '2026-12-19 09:00:00', updated_at: '2026-12-19 10:31:00'
+};
+
+test('a WMS row becomes an Order Intake order', () => {
+    const b = load();
+    const o = b.toOrder(row);
+    assert.equal(o.orderNumber, 'SPK202612190018');
+    assert.equal(o.orderType, 'Drop Ship');
+    assert.equal(o.status, 'Released');
+    assert.equal(o.shipDate, '2026-12-20', 'pickup default when no date is set');
+    assert.equal(o.stageLanes, 'S60');
+    assert.equal(o.carrierSplit, 'UPS, FedEx');
+    assert.equal(o.releaseWindow, '10:00am-12:00pm');
+    assert.equal(b.toOrder({ ...row, status: 'CANCELED' }).status, 'Cancelled');
+});
+
+test('pallets become floor progress per order and carrier', () => {
+    const b = load();
+    const p = b.progressFrom([
+        { order_no: 'dn9', carrier: 'ABF', lane: 'S51', state: 'floor', staged_at: '2026-12-19 08:00:00' },
+        { order_no: 'DN9', carrier: 'ABF', lane: 'S52', state: 'floor', staged_at: '2026-12-19 07:00:00' },
+        { order_no: 'DN9', carrier: 'ABF', lane: null, state: 'dock', dock: 'D3', staged_at: '2026-12-19 07:30:00' },
+        { order_no: 'DN9', carrier: 'ABF', state: 'shipped', staged_at: '2026-12-18 07:00:00', shipped_at: '2026-12-19 11:00:00' }
+    ]);
+    assert.equal(p.DN9.staged, 3);
+    assert.equal(p.DN9.atDock, 1);
+    assert.equal(p.DN9.shipped, 1);
+    assert.deepEqual([...p.DN9.lanes], ['S51', 'S52']);
+    assert.deepEqual([...p.DN9.docks], ['D3']);
+    assert.equal(p.DN9.firstStagedAt, Date.parse('2026-12-18T07:00:00'));
+    assert.equal(p.DN9.byCarrier.ABF.staged, 3);
+});
+
+test('listOrders leaves out orders not committed yet and sends the key', async () => {
+    let seen;
+    const b = load(async (url, init) => {
+        seen = { url, init };
+        return { status: 200, json: async () => ({ success: true, data: [row, { ...row, order_no: 'DN7', status: 'NEW' }] }) };
+    });
+    const r = await b.call('listOrders', [{ days: 7 }], { key: 'of_x', warehouse: 'CHINO', user: 'Amy' });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.orders.map(o => o.orderNumber), ['SPK202612190018']);
+    assert.match(seen.url, /^\/api\/orderflow\/orders\?/);
+    assert.match(seen.url, /wh=ONUS-Chino/);
+    assert.equal(seen.init.headers['X-Orderflow-Key'], 'of_x');
+    assert.equal(seen.init.headers['X-Orderflow-User'], 'Amy');
+});
+
+test('saving an order only sends the fields that were filled, and new orders are refused', async () => {
+    const calls = [];
+    const b = load(async (url, init) => {
+        calls.push({ url, body: init.body ? JSON.parse(init.body) : null });
+        if (url.includes('NEWORDER')) return { status: 422, json: async () => ({ success: false, message: 'NEWORDER is not an order of ONUS-ONT' }) };
+        return { status: 200, json: async () => ({ success: true, data: {} }) };
+    });
+    const r = await b.call('upsertOrders', [[
+        { orderNumber: 'DN1', readyDate: '2026-12-21', notes: '', vrid: 'V9', proBol: '' },
+        { orderNumber: 'NEWORDER', notes: 'x' },
+        { orderNumber: 'DN2', notes: '  ' }
+    ]], { key: 'k', warehouse: 'ONT', user: 'Amy' });
+    assert.equal(r.updated, 1);
+    assert.equal(r.skipped, 1);
+    assert.equal(r.errors.length, 1);
+    assert.match(r.errors[0].error, /create the order in the WMS/);
+    assert.deepEqual(calls[0].body, { ready_date: '2026-12-21', vrid: 'V9' }, 'blank cells never clear a field');
+});
+
+test('things the preview does in the WMS answer with a clear message', async () => {
+    const b = load();
+    for (const fn of ['setOrderStatus', 'deleteOrders', 'wmsSyncShipped']) {
+        const r = await b.call(fn, [], { key: 'k', warehouse: 'ONT' });
+        assert.equal(r.ok, false);
+        assert.match(r.error, /WMS/);
+    }
+});
