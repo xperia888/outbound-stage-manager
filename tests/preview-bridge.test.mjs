@@ -139,3 +139,15 @@ test('an expired WMS sign-in is dropped so the key sign-in shows', async () => {
     assert.equal(r.unauthorized, true);
     assert.equal(b.hasWmsSession(), false);
 });
+
+test('the warehouse comes from the WMS; warehouses Order Intake does not cover are not turned into ONT', async () => {
+    let wh = 'ONUS-Chino';
+    const b = load(async () => ({ status: 200, json: async () => ({ success: true, data: { wh, write: true } }) }));
+    assert.equal((await b.call('resolveWarehouse', [], { key: 'k' })).warehouse, 'CHINO');
+    wh = 'ONUS-ONT';
+    assert.equal((await b.call('resolveWarehouse', [], { key: 'k' })).warehouse, 'ONT');
+    wh = 'ONUS-NJ';
+    const r = await b.call('resolveWarehouse', [], { key: 'k' });
+    assert.equal(r.warehouse, null);
+    assert.equal(r.wmsWarehouse, 'ONUS-NJ');
+});

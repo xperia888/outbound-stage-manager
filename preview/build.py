@@ -57,7 +57,33 @@ def patch_page(name: str, html: str) -> str:
     html, n = re.subn(r"(function showSignIn\(message = ''\) \{\n)", r"\1" + SIGNIN_JS, html, count=1)
     if n != 1:
         raise SystemExit(f'{name}: showSignIn() not found')
+    # with a WMS sign-in the page follows the warehouse chosen in the test WMS (also after switching it there)
+    boot = "    applyWarehouseLabel();\n    if (currentKey()) { loadOrders(); loadApiStatus(); wmsLoad(); }\n    if (!currentKey() || !userName) showSignIn();\n"
+    if html.count(boot) != 1:
+        raise SystemExit(f'{name}: start-up code not found')
+    html = html.replace(boot, "    (async () => {\n        await followWmsWarehouse();\n" + boot.replace('    ', '        ', 3) + "    })();\n" + FOLLOW_JS)
     return html
+
+
+FOLLOW_JS = """    /** preview: signed in through the test WMS = use the warehouse chosen there */
+    async function followWmsWarehouse() {
+        if (!window.WMS_BRIDGE || currentKey() !== window.WMS_BRIDGE.SESSION) return false;
+        const r = await cloud('resolveWarehouse', [], { key: window.WMS_BRIDGE.SESSION });
+        if (!r.ok) return false;
+        if (!r.warehouse) { toast(`The test WMS is set to ${r.wmsWarehouse}. Order Intake covers ONT and Chino: showing ${WAREHOUSES[WH].name}.`, true); return false; }
+        if (r.warehouse === WH) return false;
+        WH = r.warehouse;
+        store.set(INTAKE_WH_KEY, WH);
+        return true;
+    }
+    // switched the warehouse in the test WMS (another tab), then came back here: follow it
+    document.addEventListener('visibilitychange', async () => {
+        if (document.hidden) return;
+        if (await followWmsWarehouse()) {
+            const u = new URL(location.href); u.searchParams.delete('wh'); location.replace(u.toString());
+        }
+    });
+"""
 
 
 SIGNIN_JS = """        {   // preview: the test WMS sign-in replaces the access code

@@ -122,7 +122,7 @@
       case 'resolveWarehouse': {
         const r = await api('GET', 'info', { key });
         if (!r.ok) return { ok: false, unauthorized: true, error: r.error };
-        return { ok: true, warehouse: WMS_TO_WH[String(r.data.wh).toUpperCase()] || 'ONT', role: r.data.write ? 'floor' : 'cs' };
+        return { ok: true, warehouse: WMS_TO_WH[String(r.data.wh).toUpperCase()] || null, wmsWarehouse: r.data.wh, role: r.data.write ? 'floor' : 'cs' };
       }
       case 'intakeStatus': {
         const r = await api('GET', 'info', o);
