@@ -53,7 +53,22 @@ def patch_page(name: str, html: str) -> str:
     if n != 1:
         raise SystemExit(f'{name}: currentKey() not found')
     html = html.replace('Enter the access code.', 'Sign in to the test WMS in this browser first, or enter an Orderflow key.')
+    # the sign-in box: with a WMS sign-in only the name is asked; without one, say where to sign in
+    html, n = re.subn(r"(function showSignIn\(message = ''\) \{\n)", r"\1" + SIGNIN_JS, html, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: showSignIn() not found')
     return html
+
+
+SIGNIN_JS = """        {   // preview: the test WMS sign-in replaces the access code
+            const viaWms = currentKey() === (window.WMS_BRIDGE && window.WMS_BRIDGE.SESSION);
+            $('signin-code').closest('.field').style.display = viaWms ? 'none' : '';
+            $('signin').querySelector('.mb p').innerHTML = viaWms
+                ? 'You are signed in to the test WMS in this browser. Enter your name.'
+                : 'Sign in to the <a href="/" target="_blank">test WMS</a> in this browser first, then reload this page. '
+                  + 'No access code is needed then. (The live access codes do not work here.)';
+        }
+"""
 
 
 def main():
