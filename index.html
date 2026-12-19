@@ -126,6 +126,8 @@
         .pallet-overweek-alert {
             animation: overWeekPulse 1.8s ease-in-out infinite;
         }
+        /* An order cancelled in Order Intake: put back, never load */
+        .pallet-cancelled { outline: 3px dashed #dc2626; outline-offset: -1px; background-image: repeating-linear-gradient(135deg, rgba(220,38,38,.10) 0 8px, transparent 8px 16px) !important; }
         .pallet-overdue-alert {
             animation: overduePulse 2.2s ease-in-out infinite;
         }
@@ -219,7 +221,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.73</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.74</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -298,6 +300,18 @@
                     <i data-lucide="bell-ring" class="w-3.5 h-3.5"></i>
                     <span>Alerts</span>
                     <span id="header-overdue-badge" class="bg-slate-700 text-slate-200 font-mono-code text-[10px] px-1.5 py-0.2 rounded-full">0</span>
+                </button>
+
+                <button
+                    type="button"
+                    id="header-putback-btn"
+                    onclick="openPutBackModal()"
+                    class="hidden inline-flex items-center gap-1 bg-red-600 hover:bg-red-500 text-white font-extrabold text-[11px] sm:text-xs px-2 py-1.5 rounded-lg border border-red-400 transition-all cursor-pointer shadow-sm"
+                    title="Orders cancelled in Order Intake after they were picked or staged: put the goods back and confirm"
+                >
+                    <i data-lucide="undo-2" class="w-3.5 h-3.5"></i>
+                    <span>Put back</span>
+                    <span id="header-putback-badge" class="bg-white text-red-700 font-mono-code text-[10px] px-1.5 py-0.2 rounded-full">0</span>
                 </button>
 
                 <button
@@ -1688,6 +1702,34 @@
     </div>
 
     <!-- ===================================================================== -->
+    <!-- PUT BACK: orders cancelled after they were picked or staged           -->
+    <!-- ===================================================================== -->
+    <div id="putback-modal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 hidden items-center justify-center p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="putback-title">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden border border-slate-200 my-auto">
+            <div class="bg-red-700 text-white px-4 py-3 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <div class="bg-white text-red-700 p-1.5 rounded-lg"><i data-lucide="undo-2" class="w-4 h-4"></i></div>
+                    <div>
+                        <h2 id="putback-title" class="font-bold text-sm sm:text-base leading-tight">Put back</h2>
+                        <p class="text-[11px] text-red-100">Cancelled in Order Intake after picking or staging. Put the goods back where they are listed, then confirm. Nothing is shipped.</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1">
+                    <button type="button" onclick="refreshPutBack(true)" class="text-red-100 hover:text-white p-1 rounded-lg hover:bg-red-800 cursor-pointer" title="Reload"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>
+                    <button type="button" onclick="closePutBackModal()" class="text-red-100 hover:text-white p-1 rounded-lg hover:bg-red-800 cursor-pointer" aria-label="Close"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+            </div>
+            <div class="p-4 space-y-3 max-h-[80vh] overflow-y-auto">
+                <label class="flex items-center gap-2 text-xs font-bold text-slate-700">Your name
+                    <input id="putback-name" type="text" maxlength="60" placeholder="Who puts it back" class="px-2 py-1.5 border border-slate-300 rounded-lg text-sm w-48">
+                </label>
+                <div id="putback-status" class="text-[11px] text-slate-500"></div>
+                <div id="putback-list" class="space-y-2"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================================================================== -->
     <!-- SHIP TODAY: orders whose ship / appointment date is today             -->
     <!-- ===================================================================== -->
     <div id="ship-today-modal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 hidden items-center justify-center p-2 sm:p-4 overflow-y-auto">
@@ -2002,7 +2044,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.73';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.74';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -3836,7 +3878,7 @@
                             ? 'pallet-warning-alert border-amber-500'
                             : (p.doubleStacked ? 'border-cyan-500' : theme.cardBorder);
 
-                const ageBadge = ageBadgeHtml(dwell.level, p.createdAt);
+                const ageBadge = ageBadgeHtml(dwell.level, p.createdAt) + (isCancelledOrder(ord) ? `<span class="text-[9px] font-extrabold bg-red-600 text-white px-1 rounded" title="Cancelled in Order Intake: put back, do not load">CANCELLED</span>` : '');
 
                 const pairBadgeHtml = pairInfo
                     ? `<span class="font-mono-code text-[9px] font-extrabold ${pairInfo.tier === 'BTM' ? 'bg-cyan-800 text-white' : 'bg-cyan-100 text-cyan-950 border border-cyan-400'} px-1 rounded" title="${pairInfo.isPaired ? `Paired with ${pairInfo.partnerSlp}` : 'Awaiting 2nd pallet for stack'}">${pairInfo.tier} #${pairInfo.pairNum}</span>`
@@ -3848,7 +3890,7 @@
                         ondragstart="handlePalletDragStart(event, ${jsArg(p.id)})"
                         ondragend="handlePalletDragEnd(event)"
                         onclick="openPalletDetailModal(${jsArg(p.id)})"
-                        class="group relative ${theme.cardBg} border ${alertClass} ${p.doubleStacked ? 'pallet-double-stacked' : ''} ${isHighlighted ? 'order-highlight-ring' : ''} ${isJustScanned ? 'just-scanned' : ''} board-card rounded-lg p-1.5 shadow-2xs hover:shadow cursor-pointer transition-all select-none"
+                        class="group relative ${theme.cardBg} border ${alertClass} ${isCancelledOrder(ord) ? 'pallet-cancelled' : ''} ${p.doubleStacked ? 'pallet-double-stacked' : ''} ${isHighlighted ? 'order-highlight-ring' : ''} ${isJustScanned ? 'just-scanned' : ''} board-card rounded-lg p-1.5 shadow-2xs hover:shadow cursor-pointer transition-all select-none"
                     >
                         <div class="flex items-center justify-between gap-1">
                             <button
@@ -3959,7 +4001,7 @@
                         ondragstart="handleGroupedOrderDragStart(event, ${jsArg(ord)}, ${jsArg(sample.columnId)})"
                         ondragend="handlePalletDragEnd(event)"
                         onclick="openEditOrderModal(${jsArg(ord)})"
-                        class="${theme.cardBg} border ${alertClass} ${doubleCount > 0 ? 'pallet-double-stacked' : ''} ${isHighlighted ? 'order-highlight-ring' : ''} board-card rounded-lg p-2 shadow-2xs hover:shadow cursor-pointer transition-all space-y-1 select-none"
+                        class="${theme.cardBg} border ${alertClass} ${isCancelledOrder(ord) ? 'pallet-cancelled' : ''} ${doubleCount > 0 ? 'pallet-double-stacked' : ''} ${isHighlighted ? 'order-highlight-ring' : ''} board-card rounded-lg p-2 shadow-2xs hover:shadow cursor-pointer transition-all space-y-1 select-none"
                     >
                         <div class="flex items-center justify-between gap-1">
                             <span class="font-mono-code text-[11px] font-extrabold ${theme.badgeBg} ${theme.badgeText} px-1.5 py-0.5 rounded truncate">
@@ -3970,7 +4012,7 @@
                             </span>
                         </div>
                         <div class="flex flex-wrap items-center gap-1">
-                            ${ageBadgeHtml(orderAgeLevel, oldestCreated, 'Age ')}
+                            ${ageBadgeHtml(orderAgeLevel, oldestCreated, 'Age ')}${isCancelledOrder(ord) ? `<span class="text-[9px] font-extrabold bg-red-600 text-white px-1 rounded" title="Cancelled in Order Intake: put back, do not load">CANCELLED</span>` : ''}
                             ${doubleCount > 0 ? `<span class="font-mono-code text-[9px] font-extrabold text-cyan-800 bg-cyan-100/80 border border-cyan-300 px-1.5 py-0.2 rounded">2x Stacked: ${doubleCount} SLP</span>` : ''}
                         </div>
                         ${sample.carrier ? `<div class="text-[10px] font-semibold text-slate-700 truncate">${escapeHtml(sample.carrier)}</div>` : ''}
@@ -4334,6 +4376,12 @@
             if (!row) return;
             const ord = normalizeOrderNumber(raw || '');
             if (ord !== quickCarrierOrder) { quickCarrier = ''; quickCarrierOrder = ord; }
+            // Cancelled in Order Intake: put back, not staged
+            if (raw && isCancelledOrder(ord)) {
+                row.innerHTML = `<span class="text-[11px] font-extrabold text-red-700">${escapeHtml(ord)} is CANCELLED — put back, don't stage</span><button type="button" data-open-putback="${escapeHtml(ord)}" class="text-[11px] font-extrabold px-2 py-1 rounded-lg bg-red-600 text-white cursor-pointer">Put back list</button>`;
+                row.classList.remove('hidden'); row.classList.add('flex'); quickCarrier = '';
+                return;
+            }
             // A pick list packed on a combined parcel pallet: stage the pallet (PCL number) instead
             const pcls = raw ? combinedPalletsOf(ord) : [];
             if (pcls.length) {
@@ -4355,6 +4403,7 @@
         document.addEventListener('click', e => {
             const b = e.target.closest && e.target.closest('#quick-carrier-row button');
             if (!b) return;
+            if (b.dataset.openPutback) { openPutBackModal(b.dataset.openPutback); return; }
             if (b.dataset.usePcl) {
                 const inp = document.getElementById('quick-order-input');
                 inp.value = b.dataset.usePcl;
@@ -4694,6 +4743,7 @@
                 return false;
             }
             const is2x = Boolean(doubleStacked);
+            if (blockCancelled(ord, 'stage it')) { if (onCancel) onCancel(); return true; }
             // A pick list packed on a combined parcel pallet is staged as that pallet (PCL number)
             const pcls = combinedPalletsOf(ord);
             if (pcls.length) {
@@ -5012,7 +5062,137 @@
             locateAgedPalletOnBoard(p.id);
         }
 
+        // ===================================================================================
+        // Put back: orders cancelled in Order Intake after they were picked or staged.
+        // Their pallets stay where they are (red, CANCELLED); the Put back list says where; the floor puts the goods
+        // back in place and confirms. A cancelled order can't be staged, sent to a dock or shipped.
+        // ===================================================================================
+        /** The Order Intake order if it is cancelled and not put back yet, else null. */
+        function cancelledIntakeOrder(ord) {
+            const key = normalizeOrderNumber(ord || '');
+            return intakeOrders.find(o => normalizeOrderNumber(o.orderNumber) === key && o.status === 'Cancelled' && !o.putBackAt) || null;
+        }
+        const isCancelledOrder = ord => Boolean(cancelledIntakeOrder(ord));
+        let putBackServer = [];        // the server's list (pick lists in progress + pallets)
+        let putBackLoadedAt = 0;
+        /** Put back items: the server's list, with the pallets from this device's board (newest). */
+        function putBackItems() {
+            const byOrd = new Map();
+            putBackServer.forEach(it => { if (cancelledIntakeOrder(it.orderNumber)) byOrd.set(it.orderNumber, Object.assign({}, it, { pallets: [] })); });
+            appState.pallets.forEach(p => {
+                const ord = normalizeOrderNumber(p.orderNumber);
+                const o = cancelledIntakeOrder(ord);
+                if (!o) return;
+                if (!byOrd.has(ord)) byOrd.set(ord, { orderNumber: ord, customer: o.customer, carrier: o.carrier, cancelledAt: o.cancelledAt || o.updatedAt, cancelledBy: o.cancelledBy || o.enteredBy, pallets: [], lists: [] });
+                const col = appState.columns.find(c => c.id === p.columnId);
+                byOrd.get(ord).pallets.push({ id: p.id, slp: p.slp, lane: col ? col.name : '', dock: p.dockNumber || '', carrier: p.carrier || '' });
+            });
+            return [...byOrd.values()].filter(it => it.pallets.length || (it.lists || []).length)
+                .sort((a, b) => String(a.cancelledAt || '').localeCompare(String(b.cancelledAt || '')));
+        }
+        function updatePutBackBadge() {
+            const n = putBackItems().length;
+            const btn = document.getElementById('header-putback-btn');
+            if (!btn) return;
+            btn.classList.toggle('hidden', !n);
+            const b = document.getElementById('header-putback-badge');
+            if (b) b.textContent = String(n);
+        }
+        function refreshPutBack(force = false) {
+            if (!isAppsScriptAvailable()) { updatePutBackBadge(); return; }
+            if (!force && Date.now() - putBackLoadedAt < 60000) { updatePutBackBadge(); return; }
+            putBackLoadedAt = Date.now();
+            callCloud('putBackList', [], res => {
+                if (res && res.ok) putBackServer = res.items || [];
+                updatePutBackBadge();
+                renderPutBackModal();
+            }, () => { updatePutBackBadge(); });
+        }
+        function openPutBackModal(focusOrd = '') {
+            const m = document.getElementById('putback-modal');
+            m.classList.remove('hidden'); m.classList.add('flex');
+            const nameEl = document.getElementById('putback-name');
+            if (nameEl && !nameEl.value) nameEl.value = safeStorageGet('outbound_putback_name') || '';
+            putBackFocus = normalizeOrderNumber(focusOrd || '');
+            renderPutBackModal();
+            refreshPutBack(true);
+        }
+        let putBackFocus = '';
+        function closePutBackModal() {
+            const m = document.getElementById('putback-modal');
+            m.classList.add('hidden'); m.classList.remove('flex');
+        }
+        function renderPutBackModal() {
+            const m = document.getElementById('putback-modal');
+            if (!m || m.classList.contains('hidden')) return;
+            const items = putBackItems();
+            const list = document.getElementById('putback-list');
+            document.getElementById('putback-status').textContent = items.length
+                ? `${items.length} cancelled order(s) to put back · oldest first`
+                : 'Nothing to put back.';
+            const when = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
+            list.innerHTML = items.map(it => `
+                <div class="border-2 ${putBackFocus === it.orderNumber ? 'border-red-600 bg-red-50' : 'border-red-200'} rounded-xl p-3 space-y-2" data-putback-order="${escapeHtml(it.orderNumber)}">
+                    <div class="flex items-start justify-between gap-2 flex-wrap">
+                        <div>
+                            <div class="font-mono-code font-extrabold text-sm text-slate-900">${escapeHtml(it.orderNumber)} <span class="text-[10px] font-extrabold bg-red-600 text-white px-1 rounded align-middle">CANCELLED</span></div>
+                            <div class="text-[11px] text-slate-600">${escapeHtml(it.customer || '')}${it.carrier ? ' · ' + escapeHtml(it.carrier) : ''} · cancelled ${escapeHtml(when(it.cancelledAt))}${it.cancelledBy ? ' by ' + escapeHtml(it.cancelledBy) : ''}</div>
+                        </div>
+                        <button type="button" data-putback-confirm="${escapeHtml(it.orderNumber)}" class="inline-flex items-center gap-1 bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold px-3 py-2 rounded-lg cursor-pointer min-h-[40px]">
+                            <i data-lucide="check" class="w-4 h-4"></i> Put back done
+                        </button>
+                    </div>
+                    ${it.pallets.length ? `<div class="text-[11px]"><b>On the floor — ${it.pallets.length} pallet(s):</b>
+                        <div class="flex flex-wrap gap-1 mt-1">${it.pallets.map(p => `<span class="font-mono-code bg-slate-100 border border-slate-300 rounded px-1.5 py-0.5"><b>${escapeHtml(p.dock || p.lane || '?')}</b> · ${escapeHtml(p.slp || '')}</span>`).join('')}</div></div>` : ''}
+                    ${(it.lists || []).length ? `<div class="text-[11px]"><b>Pick lists not staged:</b>
+                        <div class="flex flex-wrap gap-1 mt-1">${it.lists.map(l => `<span class="font-mono-code bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">${escapeHtml(l.id)} · <b>${escapeHtml(l.stage)}</b>${l.driver ? ' · ' + escapeHtml(l.driver) : ''}${l.pallets ? ' · ' + l.pallets + ' plt' : ''}</span>`).join('')}</div></div>` : ''}
+                </div>`).join('');
+            if (window.lucide) lucide.createIcons();
+        }
+        document.addEventListener('click', e => {
+            const b = e.target.closest && e.target.closest('[data-putback-confirm]');
+            if (!b) return;
+            const ord = b.dataset.putbackConfirm;
+            const nameEl = document.getElementById('putback-name');
+            const by = String((nameEl && nameEl.value) || '').trim();
+            if (!by) { showToast('Type your name first', 'error'); nameEl && nameEl.focus(); return; }
+            safeStorageSet('outbound_putback_name', by);
+            const it = putBackItems().find(x => x.orderNumber === ord);
+            const what = [it && it.pallets.length ? `${it.pallets.length} pallet(s) from ${[...new Set(it.pallets.map(p => p.dock || p.lane))].join(', ')}` : '',
+                it && (it.lists || []).length ? `pick list(s) ${it.lists.map(l => l.id).join(', ')}` : ''].filter(Boolean).join(' and ');
+            openConfirmModal(`Put back ${ord}?`, `Confirm the goods of cancelled order ${ord} are put back: ${what || 'nothing on the floor'}. The pallets come off the board (not shipped).`, () => {
+                b.disabled = true;
+                callCloud('confirmPutBack', [ord, { by, device: getDeviceLabel() }], res => {
+                    if (!res || !res.ok) { b.disabled = false; showToast((res && res.error) || 'Not saved — try again', 'error'); return; }
+                    // the server took the pallets off the board: the same here (the next sync agrees)
+                    appState.pallets = appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) !== ord);
+                    const o = intakeOrders.find(x => normalizeOrderNumber(x.orderNumber) === ord);
+                    if (o) { o.putBackAt = new Date().toISOString(); o.putBackBy = by; }
+                    putBackServer = putBackServer.filter(x => x.orderNumber !== ord);
+                    saveState(true);
+                    renderBoard(); updatePutBackBadge(); renderPutBackModal();
+                    showToast(`${ord} put back (${res.pallets} pallet(s)${res.lists ? `, ${res.lists} pick list(s)` : ''})`, 'success');
+                }, err => { b.disabled = false; showToast('Not saved — ' + ((err && err.message) || err), 'error'); });
+            }, 'Put back done', 'red');
+        });
+        /** A cancelled order can't be staged, sent to a dock or shipped: says so and offers the Put back list. */
+        function blockCancelled(ord, what) {
+            const o = cancelledIntakeOrder(ord);
+            if (!o) return false;
+            openConfirmModal(`${normalizeOrderNumber(ord)} is cancelled`,
+                `Cancelled in Order Intake${o.cancelledBy ? ' by ' + o.cancelledBy : ''}. Don't ${what}: put the goods back and confirm on the Put back list.`,
+                () => openPutBackModal(ord), 'Open Put back list', 'red');
+            return true;
+        }
+
+        let putBackSig = '';
         function afterIntakeOrdersLoaded() {
+            updatePutBackBadge();
+            // a new cancellation (or put back) in Order Intake: ask the server for its pick lists now
+            const sig = intakeOrders.filter(o => o.status === 'Cancelled' && !o.putBackAt).map(o => o.orderNumber).sort().join(',');
+            refreshPutBack(sig !== putBackSig);
+            putBackSig = sig;
+            renderPutBackModal();
             updateShipTodayBadge();
             renderShipTodayModal();
             updateOrderPickerBadge();
@@ -5707,6 +5887,7 @@
         function handleShipActivePallet() {
             const p = appState.pallets.find(x => x.id === activeDetailPalletId);
             if (!p) return;
+            if (blockCancelled(p.orderNumber, 'load or ship it')) return;
             recordShippedSlp(p);
             appState.pallets = appState.pallets.filter(x => x.id !== p.id);
             saveState();
@@ -5743,6 +5924,7 @@
 
         function confirmShipWholeOrder(orderNumber) {
             const ord = normalizeOrderNumber(orderNumber);
+            if (blockCancelled(ord, 'load or ship it')) return;
             const peers = appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord);
             if (peers.length === 0) return;
 
@@ -5810,6 +5992,7 @@
         /** Ship an order's pallets: all of them, or with `carrier` only that carrier's (multi-carrier pick lists). */
         function shipWholeOrder(orderNumber, carrier = '') {
             const ord = normalizeOrderNumber(orderNumber);
+            if (blockCancelled(ord, 'load or ship it')) return;
             const isMine = p => normalizeOrderNumber(p.orderNumber) === ord && (!carrier || sameCarrierName(p.carrier, carrier));
             const peers = appState.pallets.filter(isMine);
             if (peers.length === 0) return;
@@ -6595,6 +6778,7 @@
 
         function openLoadDockModal(orderNumber) {
             const ord = normalizeOrderNumber(orderNumber);
+            if (blockCancelled(ord, 'send it to a dock')) return;
             const peers = appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === ord);
             if (peers.length === 0) return;
 

@@ -1021,7 +1021,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.77';
+    const APP_VERSION = '1.78';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1358,6 +1358,12 @@
     const combinedOf = o => (isParcelPallet(o) ? [] : String((o && o.combinedInto) || '').split(/[;,]\s*/).map(x => x.trim()).filter(Boolean).map(norm));
     const orderByNum = n => orders.find(x => norm(x.orderNumber) === n);
     const pickListsOn = o => String((o && o.combinedOrders) || '').split(/[;\n]+/).map(x => x.replace(/:.*$/, '').trim()).filter(Boolean);
+    /** A cancelled order: put back (who / when / what), or still to put back on the floor. */
+    function putBackHtml(o, p) {
+        if (o.putBackAt) return `<div class="sub2" title="${esc(o.putBackNote || '')}">Put back · ${esc(o.putBackBy || '')} · ${esc(fmtShort(o.putBackAt))}</div>`;
+        if (p && p.staged) return `<div class="sub2" style="color:var(--bad, #b91c1c);font-weight:700">To put back: ${p.staged} plt on the floor${p.lanes && p.lanes.length ? ' (' + esc(p.lanes.join(', ')) + ')' : ''}</div>`;
+        return '';
+    }
     function floorState(o) {
         if (o.status === 'Cancelled') return { key: 'cancelled', label: 'Cancelled' };
         // A pick list packed on combined parcel pallets is where its pallets are; shipped when all of them shipped
@@ -1628,7 +1634,7 @@
                 const bar = (staged || shipped)
                     ? `<div class="bar" title="${shipped} shipped · ${staged} on floor"><i class="s" style="width:${shipped / total * 100}%"></i><i class="f" style="width:${staged / total * 100}%"></i></div>`
                     : '';
-                const floorText = o.status === 'Cancelled' ? '' : ((staged || shipped)
+                const floorText = o.status === 'Cancelled' ? putBackHtml(o, p) : ((staged || shipped)
                     ? `<div class="sub2">${staged + shipped}${expected ? '/' + expected : ''} plt${shipped ? ` · ${shipped} shipped` : ''}</div>`
                     : '') + carrierFloorHtml(o)
                     + (combinedOf(o).length ? `<div class="sub2" title="Packed on a combined parcel pallet">On <span class="mono">${esc(combinedOf(o).join(', '))}</span></div>` : '')
