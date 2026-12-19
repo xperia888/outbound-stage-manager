@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""
+Build the Orderflow preview: copies of the plugin pages wired to the WMS Orderflow API (preview/wms-bridge.js)
+instead of Google Apps Script. Only pages that are already wired are copied, so no page in the preview can
+reach the live Sheets. The build stops if any Apps Script address is left in what it writes.
+
+  python3 preview/build.py OUT_DIR
+"""
+import os
+import re
+import shutil
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'preview', 'dist')
+
+WIRED = ['intake.html']                 # pages wired to the WMS so far
+ASSETS = ['help.js', 'help']            # shared files those pages load
+BANNER_CSS = """
+<style id="orderflow-preview-style">
+  #orderflow-preview-bar{position:sticky;top:0;z-index:9999;background:repeating-linear-gradient(135deg,#b91c1c 0 14px,#991b1b 14px 28px);
+    color:#fff;font:700 13px/1.2 Inter,system-ui,sans-serif;text-align:center;padding:6px 10px;letter-spacing:.04em}
+  #orderflow-preview-bar span{font-weight:500;opacity:.9;margin-left:8px}
+</style>"""
+BANNER = ('<div id="orderflow-preview-bar">TEST · 测试版 — WMS PREVIEW'
+          '<span>Data comes from the test WMS. Nothing here changes the live boards or Google Sheets.</span></div>')
+
+CLOUD_RE = re.compile(r"async function cloud\(fn, args = \[\], \{ key = null, warehouse = null, timeout = CLOUD_TIMEOUT_MS \} = \{\}\) \{")
+CLOUD_NEW = """async function cloud(fn, args = [], { key = null, warehouse = null } = {}) {
+        // Orderflow preview: every backend call goes to the test WMS (preview/wms-bridge.js), never to Apps Script
+        const r = await window.WMS_BRIDGE.call(fn, args, { key: key == null ? currentKey() : key, warehouse: warehouse || WH, user: userName });
+        if (r && r.unauthorized && key == null && !r.forbidden) showSignIn('That key no longer works. Please sign in again.');
+        return r || { ok: false, error: 'No answer' };
+    }
+    async function cloudSheetsNotUsedInPreview(fn, args = [], { key = null, warehouse = null, timeout = CLOUD_TIMEOUT_MS } = {}) {"""
+
+
+def patch_page(name: str, html: str) -> str:
+    html, n = re.subn(r"const CLOUD_API_URL = '[^']*';", "const CLOUD_API_URL = ''; // preview: no Apps Script", html)
+    if n != 1:
+        raise SystemExit(f'{name}: CLOUD_API_URL not found exactly once ({n})')
+    html, n = CLOUD_RE.subn(CLOUD_NEW, html)
+    if n != 1:
+        raise SystemExit(f'{name}: cloud() not found exactly once ({n})')
+    html = html.replace('</head>', BANNER_CSS + '\n<script src="preview/wms-bridge.js"></script>\n</head>', 1)
+    html, n = re.subn(r'<body([^>]*)>', lambda m: f'<body{m.group(1)}>\n{BANNER}', html, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: <body> not found')
+    html = re.sub(r'<title>([^<]*)</title>', r'<title>TEST · \1</title>', html, count=1)
+    html = html.replace("document.title = `Order Intake — ", "document.title = `TEST · Order Intake — ")
+    # sign-in wording: the code is an Orderflow key of the test WMS
+    html = html.replace('Enter the access code.', 'Enter the Orderflow key of the test WMS.')
+    return html
+
+
+def main():
+    if os.path.exists(OUT):
+        shutil.rmtree(OUT)
+    os.makedirs(os.path.join(OUT, 'preview'))
+    for page in WIRED:
+        with open(os.path.join(ROOT, page), encoding='utf-8') as f:
+            html = patch_page(page, f.read())
+        with open(os.path.join(OUT, page), 'w', encoding='utf-8') as f:
+            f.write(html)
+    for a in ASSETS:
+        src = os.path.join(ROOT, a)
+        if os.path.isdir(src):
+            shutil.copytree(src, os.path.join(OUT, a))
+        elif os.path.exists(src):
+            shutil.copy2(src, os.path.join(OUT, a))
+    shutil.copy2(os.path.join(ROOT, 'preview', 'wms-bridge.js'), os.path.join(OUT, 'preview', 'wms-bridge.js'))
+    with open(os.path.join(OUT, 'index.html'), 'w', encoding='utf-8') as f:
+        f.write('<!doctype html><meta charset="utf-8"><title>Orderflow preview</title>'
+                '<meta http-equiv="refresh" content="0; url=intake.html"><a href="intake.html">Order Intake (preview)</a>')
+
+    # safety: nothing written may point at Apps Script / the live Sheets
+    for dirpath, _, files in os.walk(OUT):
+        for fn in files:
+            if fn.endswith(('.html', '.js')):
+                with open(os.path.join(dirpath, fn), encoding='utf-8', errors='ignore') as f:
+                    if 'script.google.com' in f.read():
+                        raise SystemExit(f'STOP: {fn} still has an Apps Script address')
+    print('preview built:', ', '.join(WIRED), '->', OUT)
+
+
+if __name__ == '__main__':
+    main()
