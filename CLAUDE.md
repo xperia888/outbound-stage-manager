@@ -10,7 +10,9 @@
 | `wms-integration` | 接 WMS 的版本，只在测试 WMS 上预览 | WMS 的 Orderflow API（`/api/orderflow/...`） |
 
 - **改 `wms-integration` 时不能动现场版**：不改 `Code.gs`、Sheets、`main` 上的页面行为。现场页面要改，单独从 `main` 开分支。
-- `preview/build.py` 生成预览页时会检查，输出里留有 Apps Script 地址就停止构建。
+- `preview/build.py` 生成预览页时会检查：输出里留有 Apps Script 地址、或插件有 bridge 没处理的后端函数，就停止构建（`python3 preview/build.py --check` 只做后一项检查）。
+- **插件新增后端函数（Code.gs 的 `case`）时，同时在 `preview/wms-bridge.js` 加处理**：接到 WMS API（并在后端加接口），或明确回 `notHere(...)`。
+- `main` 每次推送后，GitHub Actions（`.github/workflows/sync-wms-integration.yml`）自动把 main 合并进 `wms-integration`，跑测试和预览构建；失败会开一个 issue「wms-integration sync failed」。
 
 ## 铁律
 - 不碰生产 WMS，不碰现场正在用的 Sheets。测试只用测试 WMS 和测试看板。

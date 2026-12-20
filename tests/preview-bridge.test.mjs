@@ -235,3 +235,9 @@ test('staging board: built from WMS lanes and pallets; changes become WMS moves,
     assert.equal(s3.conflict, true);
     assert.ok(JSON.parse(s3.stateJson).pallets.some(p => p.slp === 'SLP-2'));
 });
+
+test('every backend call of the plugin is handled by the bridge (preview/build.py --check)', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const r = spawnSync('python3', ['preview/build.py', '--check'], { encoding: 'utf8', cwd: new URL('..', import.meta.url).pathname });
+    assert.equal(r.status, 0, (r.stdout || '') + (r.stderr || ''));
+});

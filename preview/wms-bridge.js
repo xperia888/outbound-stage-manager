@@ -241,6 +241,8 @@
       case 'deleteOrders': return notHere('Deleting orders');
       case 'savePickerNames': return notHere('Picker names come from the WMS roster;');
       case 'setPicklistBack': return notHere('Sending a pick list back');
+      case 'setShippedDates': return notHere('Shipped dates are set by the WMS when an order ships;');
+      case 'clearPickStatus': return notHere('Pick status comes from the PDA;');
       case 'wmsPullGetConfig': return { ok: true, config: {}, preview: true };
       case 'wmsLogin': case 'wmsSignOut': case 'wmsPullSaveConfig': case 'wmsExplain': case 'wmsSyncShipped': case 'wmsPullFetch': case 'wmsFillPickers':
         return { ok: false, error: 'The preview reads the WMS directly — no pull or WMS sign-in needed.' };

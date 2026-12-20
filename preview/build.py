@@ -5,6 +5,7 @@ instead of Google Apps Script. Only pages that are already wired are copied, so 
 reach the live Sheets. The build stops if any Apps Script address is left in what it writes.
 
   python3 preview/build.py OUT_DIR
+  python3 preview/build.py --check    # only check that the bridge handles every backend call of the plugin
 """
 import os
 import re
@@ -12,7 +13,7 @@ import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'preview', 'dist')
+OUT = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != '--check' else os.path.join(ROOT, 'preview', 'dist')
 
 WIRED = ['intake.html', 'pick-planner.html', 'pick-board.html', 'staging.html', 'dashboard.html']   # pages wired to the WMS so far
 SOURCE = {'staging.html': 'index.html'}   # the staging board is index.html in the plugin; index.html here is the menu
@@ -285,7 +286,42 @@ def patch_staging_page(name: str, html: str) -> str:
     return html
 
 
+def backend_calls_in_plugin() -> dict:
+    """Every backend function the plugin can ask for: the Apps Script dispatcher (Code.gs) and the calls in the pages."""
+    found = {}
+    with open(os.path.join(ROOT, 'Code.gs'), encoding='utf-8') as f:
+        gs = f.read()
+    start = gs.find('switch (req.fn)')
+    if start < 0:
+        raise SystemExit('STOP: Code.gs has no "switch (req.fn)" dispatcher any more; update backend_calls_in_plugin() in preview/build.py')
+    for fn in re.findall(r"case '([A-Za-z_]\w*)'", gs[start:gs.find('default:', start)]):
+        found.setdefault(fn, set()).add('Code.gs')
+    pages = sorted(n for n in os.listdir(ROOT) if n.endswith(('.html', '.js')))
+    for name in pages:
+        with open(os.path.join(ROOT, name), encoding='utf-8', errors='ignore') as f:
+            for fn in re.findall(r"\b(?:cloud|call|callCloud)\(\s*['\"]([A-Za-z_]\w*)['\"]", f.read()):
+                found.setdefault(fn, set()).add(name)
+    return found
+
+
+def check_bridge() -> None:
+    """Stop when the plugin can call a backend function that preview/wms-bridge.js does not handle.
+    Each one needs a case in the bridge: wired to a WMS API, or answered with notHere(...) on purpose."""
+    with open(os.path.join(ROOT, 'preview', 'wms-bridge.js'), encoding='utf-8') as f:
+        handled = set(re.findall(r"case '([A-Za-z_]\w*)'", f.read()))
+    missing = {fn: where for fn, where in backend_calls_in_plugin().items() if fn not in handled}
+    if missing:
+        lines = '\n'.join(f'  - {fn}  (used in {", ".join(sorted(where))})' for fn, where in sorted(missing.items()))
+        raise SystemExit('STOP: the plugin calls backend functions the WMS preview does not handle yet:\n' + lines +
+                         '\nAdd a case for each in preview/wms-bridge.js: wire it to /api/orderflow/... (with the WMS endpoint), '
+                         "or answer notHere('...') if the preview does not do it.")
+
+
 def main():
+    check_bridge()
+    if len(sys.argv) > 1 and sys.argv[1] == '--check':
+        print('bridge check passed')
+        return
     if os.path.exists(OUT):
         shutil.rmtree(OUT)
     os.makedirs(os.path.join(OUT, 'preview'))
