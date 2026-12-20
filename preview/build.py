@@ -240,6 +240,7 @@ a.card:hover{border-color:#38bdf8}a.card b{display:block;font-size:17px;margin-b
 <a class="card" href="pick-board.html"><b>Picker Group Board</b><span>TV board of the plan, with status from the PDA</span></a>
 <a class="card" href="staging.html"><b>Outbound Staging</b><span>Lanes and pallets from the WMS; moving an SLP moves it in the WMS</span></a>
 <a class="card" href="dashboard.html"><b>Staging TV dashboard</b><span>Floor and dock overview for a TV</span></a>
+<a class="card" href="roster.html"><b>Picker List</b><span>Names and badge codes the PDA asks for at login; merge temporary names; print badges</span></a>
 </main></body></html>"""
 
 
@@ -305,6 +306,12 @@ def main():
             shutil.copytree(src, os.path.join(OUT, a))
         elif os.path.exists(src):
             shutil.copy2(src, os.path.join(OUT, a))
+    # pages written for the WMS (no plugin page behind them)
+    for page in ('roster.html',):
+        with open(os.path.join(ROOT, 'preview', page), encoding='utf-8') as f:
+            html = banner(page, f.read())
+        with open(os.path.join(OUT, page), 'w', encoding='utf-8') as f:
+            f.write(html)
     for js in ('wms-bridge.js', 'follow-wh.js'):
         shutil.copy2(os.path.join(ROOT, 'preview', js), os.path.join(OUT, 'preview', js))
     for js in PICK_JS:

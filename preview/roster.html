@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Picker List</title>
+<script src="preview/follow-wh.js"></script>
+<script src="vendor/qrcode-generator.js"></script>
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; --accent:#f59e0b; --bad:#b91c1c; --ok:#047857; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 Inter, system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#0f172a; color:#fff; padding:14px 20px; display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:18px; margin:0; }
+  .chip { font:800 11px/1 ui-monospace, monospace; padding:4px 8px; border-radius:6px; background:rgba(245,158,11,.18); color:#fde68a; border:1px solid rgba(245,158,11,.5); }
+  main { max-width:1100px; margin:18px auto; padding:0 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:end; }
+  label { display:grid; gap:4px; font-size:12px; font-weight:700; color:var(--muted); }
+  input, select { font:inherit; padding:7px 9px; border:1px solid #cbd5e1; border-radius:8px; min-width:0; }
+  button { font:inherit; font-weight:700; padding:7px 12px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#1b1400; }
+  button:disabled { opacity:.5; cursor:default; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  td input { width:100%; }
+  .muted { color:var(--muted); font-size:12px; }
+  .tag { font-size:11px; font-weight:800; padding:2px 6px; border-radius:5px; }
+  .tag.temp { background:#fef3c7; color:#92400e; }
+  .tag.off { background:#f1f5f9; color:#64748b; }
+  .tag.pda { background:#dcfce7; color:#166534; }
+  .msg { min-height:1.2em; font-weight:600; }
+  .msg.bad { color:var(--bad); } .msg.ok { color:var(--ok); }
+  #badges { display:none; }
+  @media print {
+    body { background:#fff; } header, main, #orderflow-preview-bar { display:none !important; }
+    #badges { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; padding:10px; }
+    .badge { border:1px dashed #94a3b8; border-radius:10px; padding:12px; text-align:center; break-inside:avoid; }
+    .badge b { display:block; font-size:18px; margin-bottom:6px; } .badge code { font-size:14px; letter-spacing:.08em; }
+  }
+</style>
+</head>
+<body>
+<header><h1>Picker List</h1><span class="chip" id="wh">—</span><span class="muted" style="color:#94a3b8" id="who"></span></header>
+<main>
+  <div class="card">
+    <div class="row">
+      <label>Name<input id="n-name" maxlength="60" placeholder="Maria Lopez"></label>
+      <label>Badge code<input id="n-badge" maxlength="30" placeholder="scan or type, or leave empty"></label>
+      <label>Role<select id="n-role"><option value="picker">Picker</option><option value="driver">Driver</option><option value="both">Both</option></select></label>
+      <button class="primary" id="add">Add person</button>
+      <button id="gen" title="Make a badge code for the name">Make badge code</button>
+    </div>
+    <p class="muted" style="margin:10px 0 0">The PDA asks for a name at login: people pick their name here or scan their badge. Names typed on a PDA that are not on this list show as <span class="tag temp">temporary</span> — keep them, or merge them into the right person.</p>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <label style="flex-direction:row;display:flex;align-items:center;gap:6px;color:var(--ink)"><input type="checkbox" id="all"> Show inactive</label>
+      <div class="row">
+        <label>Merge<select id="m-from"></select></label>
+        <label>into<select id="m-into"></select></label>
+        <button id="merge">Merge</button>
+        <button id="print">Print badges</button>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th style="width:26%">Name</th><th style="width:18%">Badge</th><th>Role</th><th>Status</th><th>On a PDA now</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<div id="badges"></div>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const WMS = { ONT: 'ONUS-ONT', CHINO: 'ONUS-Chino' };
+  let people = [];
+
+  function token() {
+    try {
+      const d = JSON.parse(localStorage.getItem('ACCESS-TOKEN') || 'null');
+      if (!d || !d.value || (d.expire != null && d.expire < Date.now())) return '';
+      return String(d.value).replace(/^Bearer\s+/i, '');
+    } catch (e) { return ''; }
+  }
+  const wh = () => WMS[(localStorage.getItem('outbound_active_warehouse') || 'ONT').toUpperCase()] || 'ONUS-ONT';
+  async function api(method, path, body, query) {
+    const t = token();
+    if (!t) throw new Error('Sign in to the WMS in this browser first, then reload this page.');
+    const q = new URLSearchParams(Object.assign({ wh: wh() }, query || {}));
+    const res = await fetch('/api/orderflow/' + path + '?' + q, { method, headers: Object.assign({ Accept: 'application/json', Authorization: 'Bearer ' + t },
+      body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
+    let j = null; try { j = await res.json(); } catch (e) { /* not JSON */ }
+    if (res.status === 401) throw new Error('Your WMS sign-in has expired. Sign in again, then reload this page.');
+    if (!j || !j.success) throw new Error((j && j.message) || ('The WMS answered ' + res.status));
+    return j.data;
+  }
+  const say = (text, bad) => { $('msg').textContent = text || ''; $('msg').className = 'msg' + (text ? (bad ? ' bad' : ' ok') : ''); };
+  const when = s => { if (!s) return ''; const d = new Date(String(s).replace(' ', 'T') + 'Z'); return isNaN(d) ? s : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
+
+  async function load() {
+    try {
+      const info = await api('GET', 'info');
+      $('wh').textContent = info.wh; $('who').textContent = info.user ? 'Signed in as ' + info.user : '';
+      people = await api('GET', 'roster', null, $('all').checked ? { all: 1 } : {});
+      render();
+    } catch (e) { $('rows').innerHTML = `<tr><td colspan="6" class="msg bad">${esc(e.message)}</td></tr>`; }
+  }
+
+  function render() {
+    $('rows').innerHTML = people.length ? people.map(p => `<tr data-id="${p.id}">
+      <td><input class="f-name" value="${esc(p.name)}" maxlength="60"></td>
+      <td><input class="f-badge" value="${esc(p.badge_code || '')}" maxlength="30" placeholder="—"></td>
+      <td><select class="f-role">${['picker', 'driver', 'both'].map(r => `<option value="${r}"${p.role === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select></td>
+      <td>${p.is_temp ? '<span class="tag temp">temporary</span> ' : ''}${p.active ? '' : '<span class="tag off">inactive</span>'}</td>
+      <td>${p.on_pda ? `<span class="tag pda">${esc(p.on_pda.account)}</span> <span class="muted">since ${esc(when(p.on_pda.since))}</span>` : '<span class="muted">—</span>'}</td>
+      <td style="white-space:nowrap"><button class="save">Save</button> <button class="toggle">${p.active ? 'Deactivate' : 'Activate'}</button></td></tr>`).join('')
+      : '<tr><td colspan="6" class="muted">Nobody on the list yet. Add people above.</td></tr>';
+    const opts = people.filter(p => p.active).map(p => `<option value="${p.id}">${esc(p.name)}${p.is_temp ? ' (temporary)' : ''}</option>`).join('');
+    $('m-from').innerHTML = opts; $('m-into').innerHTML = opts;
+    const firstTemp = people.find(p => p.active && p.is_temp);
+    if (firstTemp) $('m-from').value = firstTemp.id;
+  }
+
+  $('rows').addEventListener('click', async e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const p = people.find(x => String(x.id) === tr.dataset.id);
+    try {
+      if (e.target.classList.contains('save')) {
+        await api('POST', 'roster', { id: p.id, name: tr.querySelector('.f-name').value, badge_code: tr.querySelector('.f-badge').value,
+          role: tr.querySelector('.f-role').value, is_temp: false });
+        say(`Saved ${tr.querySelector('.f-name').value}.`);
+      } else if (e.target.classList.contains('toggle')) {
+        await api('POST', 'roster', { id: p.id, name: p.name, badge_code: p.badge_code, role: p.role, active: !p.active });
+        say(`${p.name} is now ${p.active ? 'inactive' : 'active'}.`);
+      } else return;
+      await load();
+    } catch (err) { say(err.message, true); }
+  });
+
+  $('add').addEventListener('click', async () => {
+    const name = $('n-name').value.trim();
+    if (!name) { say('Enter a name.', true); $('n-name').focus(); return; }
+    try {
+      await api('POST', 'roster', { name, badge_code: $('n-badge').value.trim(), role: $('n-role').value });
+      say(`Added ${name}.`); $('n-name').value = ''; $('n-badge').value = ''; $('n-name').focus();
+      await load();
+    } catch (err) { say(err.message, true); }
+  });
+  $('n-badge').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('add').click(); } });
+  $('gen').addEventListener('click', () => {
+    const used = new Set(people.map(p => String(p.badge_code || '').toUpperCase()));
+    let code; do { code = 'B' + String(Math.floor(10000 + Math.random() * 90000)); } while (used.has(code));
+    $('n-badge').value = code;
+  });
+  $('merge').addEventListener('click', async () => {
+    const from = $('m-from').value, into = $('m-into').value;
+    if (!from || !into || from === into) { say('Pick two different people.', true); return; }
+    const a = people.find(p => String(p.id) === from), b = people.find(p => String(p.id) === into);
+    if (!confirm(`Merge "${a.name}" into "${b.name}"? Their tasks and PDA sign-ins move to ${b.name}.`)) return;
+    try { await api('POST', 'roster/merge', { from_id: Number(from), into_id: Number(into) }); say(`Merged ${a.name} into ${b.name}.`); await load(); }
+    catch (err) { say(err.message, true); }
+  });
+  $('all').addEventListener('change', load);
+  $('print').addEventListener('click', () => {
+    const withBadge = people.filter(p => p.active && p.badge_code);
+    if (!withBadge.length) { say('Nobody has a badge code yet.', true); return; }
+    $('badges').innerHTML = withBadge.map(p => {
+      let svg = '';
+      try { const q = window.qrcode(0, 'M'); q.addData(p.badge_code); q.make(); svg = q.createSvgTag({ cellSize: 5, margin: 2 }); } catch (e) { svg = ''; }
+      return `<div class="badge"><b>${esc(p.name)}</b>${svg}<div><code>${esc(p.badge_code)}</code></div></div>`;
+    }).join('');
+    window.print();
+  });
+  load();
+})();
+</script>
+</body>
+</html>
