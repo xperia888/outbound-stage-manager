@@ -176,3 +176,62 @@ test('pick plan: WMS status times become ISO, an outdated planner is refused, Sc
     assert.equal(st.ok, false);
     assert.match(st.error, /PDA/);
 });
+
+test('staging board: built from WMS lanes and pallets; changes become WMS moves, stagings, ships; refused ones are reported', async () => {
+    const calls = [];
+    let pallets = [
+        { pallet_key: 'SLP-1', slp: true, order_no: 'DN1', lane: 'S01', stacked: false, state: 'floor', dock: null, carrier: 'ABF', staged_at: '2026-12-19 18:00:00' },
+        { pallet_key: 'SPK9#1', slp: false, order_no: 'SPK9', lane: 'S02', stacked: false, state: 'floor', dock: null, carrier: 'UPS', staged_at: '2026-12-19 18:00:00' },
+        { pallet_key: 'SLP-0', slp: true, order_no: 'DN0', lane: 'S01', stacked: false, state: 'shipped', dock: 'D1', carrier: 'ABF', staged_at: '2026-12-18 18:00:00', shipped_at: '2026-12-19 17:00:00' }
+    ];
+    const b = load(async (url, init) => {
+        const path = url.replace(/^.*\/api\/orderflow\//, '').replace(/\?.*$/, '');
+        const body = init.body ? JSON.parse(init.body) : null;
+        if (init.method !== 'GET') calls.push([path, body]);
+        if (path === 'stage/lanes' && init.method === 'GET') return { status: 200, json: async () => ({ success: true, data: { lanes: [{ code: 'S01', capacity: 8 }, { code: 'S02', capacity: 6, parcel_lane: true }], docks: [{ code: 'D1' }] } }) };
+        if (path === 'stage/pallets') return { status: 200, json: async () => ({ success: true, data: pallets }) };
+        if (path === 'stage/move' && body.to === 'D1') return { status: 422, json: async () => ({ success: false, message: 'truck pallets go to a dock through Outbound Entry and PDA loading' }) };
+        return { status: 200, json: async () => ({ success: true, data: { shipped: 1 } }) };
+    });
+    const o = { key: 'k', warehouse: 'ONT' };
+    const l = await b.call('loadBoardState', [], o);
+    const st = JSON.parse(l.stateJson);
+    assert.deepEqual(st.columns.map(c => [c.id, c.capacity, !!c.smallParcel]), [['S01', 8, false], ['S02', 6, true]]);
+    assert.deepEqual(st.pallets.map(p => p.slp), ['SLP-1', 'SPK9#1']);
+    assert.equal(st.shippedPallets[0].slp, 'SLP-0');
+    assert.deepEqual(st.docks, ['D1']);
+
+    // move the SLP, ship the parcel pallet, stage 2 new parcel pallets, change a lane capacity
+    const next = JSON.parse(l.stateJson);
+    next.pallets[0].columnId = 'S02';
+    next.shippedPallets.unshift(Object.assign({}, next.pallets[1], { shippedAt: Date.now() }));
+    next.pallets.splice(1, 1);
+    next.pallets.push({ id: 'new1', slp: 'X1', orderNumber: 'SPK7', columnId: 'S02' }, { id: 'new2', slp: 'X2', orderNumber: 'SPK7', columnId: 'S02' });
+    next.columns[0].capacity = 10;
+    const s = await b.call('saveBoardState', [JSON.stringify(next), l.updatedAt], o);
+    assert.equal(s.ok, true);
+    assert.deepEqual(calls.map(c => c[0]), ['stage/lanes/S01', 'stage/move', 'stage/stage-order', 'stage/ship']);
+    assert.deepEqual(calls[0][1], { capacity: 10 });
+    assert.deepEqual(calls[1][1], { pallets: ['SLP-1'], to: 'S02', stacked: false });
+    assert.deepEqual(calls[2][1], { order_no: 'SPK7', pallets: 2, lane: 'S02', stacked: false });
+    assert.deepEqual(calls[3][1], { pallets: ['SPK9#1'] });
+
+    // an SLP sent to a dock by hand is refused by the WMS: reported, and the board reloads the WMS state
+    calls.length = 0;
+    const l2 = await b.call('loadBoardState', [], o);
+    const n2 = JSON.parse(l2.stateJson);
+    n2.pallets[0].dockNumber = 'D1';
+    n2.pallets.push({ id: 'new3', slp: 'SLP-NEW', orderNumber: 'DN5', columnId: 'S01' });
+    const s2 = await b.call('saveBoardState', [JSON.stringify(n2), l2.updatedAt], o);
+    assert.equal(s2.ok, true);
+    assert.equal(s2.refused.length, 2);
+    assert.match(s2.refused.join(' '), /SLPs come from PDA packing/);
+    assert.match(s2.refused.join(' '), /Outbound Entry/);
+    assert.ok(s2.updatedAt.endsWith('-refused'));
+
+    // someone else changed the floor since: conflict with the WMS board
+    pallets = pallets.concat([{ pallet_key: 'SLP-2', slp: true, order_no: 'DN2', lane: 'S01', state: 'floor' }]);
+    const s3 = await b.call('saveBoardState', [JSON.stringify(n2), 'wms-old'], o);
+    assert.equal(s3.conflict, true);
+    assert.ok(JSON.parse(s3.stateJson).pallets.some(p => p.slp === 'SLP-2'));
+});

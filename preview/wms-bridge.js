@@ -214,6 +214,29 @@
       case 'listParcelPallets': return { ok: true, pallets: [] };
       case 'combineParcel': case 'closeParcelPallet': case 'removeFromParcelPallet': return notHere('Parcel pallets are made at packing on the PDA;');
       case 'confirmPutBack': return notHere('Putting a cancelled order back');
+      case 'loadBoardState': {
+        const b = await wmsBoard(o);
+        if (!b.ok) return b;
+        lastBoard.prevGiven = lastBoard.prevGiven || {};
+        lastBoard.prevGiven[o.wh] = { version: b.version, state: b.state };
+        return { ok: true, stateJson: JSON.stringify(b.state), updatedAt: b.version };
+      }
+      case 'saveBoardState': {
+        let next; try { next = JSON.parse(a[0] || '{}'); } catch (e) { return { ok: false, error: 'Board state is not valid JSON' }; }
+        return saveBoard(o, next, typeof a[1] === 'string' ? a[1] : '');
+      }
+      case 'logScanEvents': return { ok: true, loggedIds: (a[0] || []).map(e => e && e.id).filter(Boolean) };   // the WMS logs every move itself
+      case 'putBackList': return { ok: true, items: [] };
+      case 'flashLanes': return notHere('Flashing lanes on the TV');
+      case 'shipDock': {
+        const ids = (a[1] && a[1].palletIds) || [];
+        const slps = ids.filter(id => /^SLP/i.test(id));
+        const rest = ids.filter(id => !/^SLP/i.test(id));
+        let shipped = 0;
+        if (rest.length) { const r = await api('POST', 'stage/ship', Object.assign({}, o, { body: { pallets: rest } })); if (!r.ok) return r; shipped = r.data.shipped || rest.length; }
+        return { ok: true, shipped, orders: [], skipped: slps.length, cancelledSkipped: 0, updatedAt: new Date().toISOString(),
+          note: slps.length ? `${slps.length} truck pallet(s) ship when PDA loading is completed in the WMS` : '' };
+      }
       case 'setOrderStatus': return notHere('Cancel / re-release');
       case 'deleteOrders': return notHere('Deleting orders');
       case 'savePickerNames': return notHere('Picker names come from the WMS roster;');
@@ -224,6 +247,102 @@
       default:
         return { ok: false, error: 'Not available in the preview yet: ' + fn };
     }
+  }
+
+  // ---- Outbound Staging board + TV dashboard: the board state is built from WMS lanes and pallets ----
+  const VIEW_KEY = wh => 'orderflow_preview_board_view_' + wh;   // layout / dwell settings stay per device
+  const VIEW_FIELDS = ['layoutMode', 'autoResize', 'columnWidth', 'cardGroupMode', 'carriers', 'dwellSettings', 'shipTodaySettings'];
+  const lastBoard = {};   // wh → { version, state } the device was last given
+  function hashStr(t) { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36); }
+
+  async function wmsBoard(o) {
+    const [rl, rp] = await Promise.all([api('GET', 'stage/lanes', o), api('GET', 'stage/pallets', o)]);
+    if (!rl.ok) return rl;
+    if (!rp.ok) return rp;
+    const lanes = rl.data.lanes || [];
+    const laneSet = new Set(lanes.map(l => l.code));
+    const firstLane = lanes.length ? lanes[0].code : 'STAGE';
+    let view = {}; try { view = JSON.parse(localStorage.getItem(VIEW_KEY(o.wh)) || '{}'); } catch (e) { view = {}; }
+    const state = Object.assign({}, view, {
+      docks: (rl.data.docks || []).map(d => d.code),
+      columns: (lanes.length ? lanes : [{ code: firstLane, capacity: 8 }]).map(l => Object.assign({ id: l.code, name: l.code, capacity: l.capacity || 8 }, l.parcel_lane ? { smallParcel: true } : {})),
+      pallets: rp.data.filter(p => p.state === 'floor' || p.state === 'dock').map(p => ({
+        id: p.pallet_key, slp: p.pallet_key, orderNumber: String(p.order_no || '').toUpperCase(), columnId: laneSet.has(p.lane) ? p.lane : firstLane,
+        carrier: p.carrier || '', destination: p.destination || '', dockNumber: p.state === 'dock' ? (p.dock || '') : '', notes: '',
+        doubleStacked: !!p.stacked, createdAt: ms(p.staged_at) || Date.now(), history: [] })),
+      shippedPallets: rp.data.filter(p => p.state === 'shipped').map(p => ({
+        id: p.pallet_key, slp: p.pallet_key, orderNumber: String(p.order_no || '').toUpperCase(), fromLocation: p.lane || '', dockNumber: p.dock || '',
+        carrier: p.carrier || '', destination: p.destination || '', notes: '', doubleStacked: !!p.stacked, stagedAt: ms(p.staged_at) || 0,
+        shippedAt: ms(p.shipped_at) || 0 })).sort((a, b) => b.shippedAt - a.shippedAt)
+    });
+    const version = 'wms-' + hashStr(JSON.stringify([state.columns, state.pallets.map(p => [p.id, p.columnId, p.dockNumber, p.doubleStacked]), state.shippedPallets.length]));
+    lastBoard[o.wh] = { version, state };
+    return { ok: true, version, state };
+  }
+
+  /** what the board changed since the WMS state it was given → WMS moves; refused ones are reported */
+  async function saveBoard(o, next, base) {
+    const view = {}; VIEW_FIELDS.forEach(k => { if (next[k] !== undefined) view[k] = next[k]; });
+    try { localStorage.setItem(VIEW_KEY(o.wh), JSON.stringify(view)); } catch (e) { /* storage full */ }
+    const fresh = await wmsBoard(o);
+    if (!fresh.ok) return fresh;
+    const prevB = lastBoard.prevGiven && lastBoard.prevGiven[o.wh];
+    if (base && base !== fresh.version && (!prevB || prevB.version !== base)) {
+      return { ok: false, conflict: true, stateJson: JSON.stringify(fresh.state), updatedAt: fresh.version };
+    }
+    const prev = prevB && prevB.version === base ? prevB.state : fresh.state;
+    const refused = [];
+    const run = async (r, what) => { if (!r.ok) refused.push(what + ': ' + (r.error || 'refused')); };
+    const docks = new Set(fresh.state.docks);
+    // lanes: capacity / small-parcel flag; new lanes are set up in the WMS (stage locations)
+    const prevCols = new Map(prev.columns.map(c => [c.id, c]));
+    for (const c of next.columns || []) {
+      const pc = prevCols.get(c.id) || prev.columns.find(x => x.name === c.name);
+      if (!pc) { refused.push(`${c.name}: add new stage lanes as stage locations in the WMS`); continue; }
+      const body = {};
+      if (Number(c.capacity) !== Number(pc.capacity)) body.capacity = Number(c.capacity);
+      if (!!c.smallParcel !== !!pc.smallParcel) body.parcel_lane = !!c.smallParcel;
+      if (Object.keys(body).length) await run(await api('PATCH', 'stage/lanes/' + encodeURIComponent(pc.id), Object.assign({}, o, { body })), pc.name);
+    }
+    const colName = id => { const c = (next.columns || []).find(x => x.id === id) || prev.columns.find(x => x.id === id); return c ? c.name : id; };
+    const prevP = new Map(prev.pallets.map(p => [p.id, p]));
+    const nextP = new Map((next.pallets || []).map(p => [p.id, p]));
+    const shippedIds = new Set((next.shippedPallets || []).map(x => x.id));
+    const newParcel = {};
+    for (const p of nextP.values()) {
+      const was = prevP.get(p.id) || prev.pallets.find(x => x.slp === String(p.slp || '').toUpperCase());
+      if (!was) {
+        if (/^SLP/i.test(p.slp)) { refused.push(`${p.slp}: SLPs come from PDA packing in the WMS`); continue; }
+        const k = p.orderNumber + '|' + p.columnId + '|' + (p.doubleStacked ? 1 : 0);
+        (newParcel[k] = newParcel[k] || { order: p.orderNumber, lane: colName(p.columnId), stacked: !!p.doubleStacked, n: 0 }).n++;
+        continue;
+      }
+      const dock = String(p.dockNumber || '').trim().toUpperCase();
+      if (dock && dock !== was.dockNumber) {
+        if (!docks.has(dock)) refused.push(`${was.slp}: ${dock} is not a dock in the WMS`);
+        else await run(await api('POST', 'stage/move', Object.assign({}, o, { body: { pallets: [was.id], to: dock } })), was.slp);
+      } else if (p.columnId !== was.columnId || (!dock && was.dockNumber) || !!p.doubleStacked !== was.doubleStacked) {
+        await run(await api('POST', 'stage/move', Object.assign({}, o, { body: { pallets: [was.id], to: colName(p.columnId), stacked: !!p.doubleStacked } })), was.slp);
+      }
+    }
+    for (const g of Object.values(newParcel)) {
+      await run(await api('POST', 'stage/stage-order', Object.assign({}, o, { body: { order_no: g.order, pallets: g.n, lane: g.lane, stacked: g.stacked } })), g.order);
+    }
+    for (const was of prevP.values()) {
+      if (nextP.has(was.id)) continue;
+      const path = shippedIds.has(was.id) ? 'stage/ship' : 'stage/remove';
+      await run(await api('POST', path, Object.assign({}, o, { body: { pallets: [was.id] } })), was.slp);
+    }
+    const after = await wmsBoard(o);
+    if (!after.ok) return after;
+    lastBoard.prevGiven = lastBoard.prevGiven || {};
+    lastBoard.prevGiven[o.wh] = { version: after.version, state: after.state };
+    if (refused.length) {
+      try { if (typeof window.showToast === 'function') window.showToast('Not saved in the WMS — ' + refused.slice(0, 3).join(' · ') + (refused.length > 3 ? ` (+${refused.length - 3})` : ''), 'error'); } catch (e) { /* no toast */ }
+      // a different version makes the board reload the WMS state on its next check, so the refused change is undone on screen
+      return { ok: true, updatedAt: after.version + '-refused', refused };
+    }
+    return { ok: true, updatedAt: after.version };
   }
 
   /** End of Day / Order Lifecycle data from WMS orders + pallet positions */

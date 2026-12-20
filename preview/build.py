@@ -14,7 +14,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'preview', 'dist')
 
-WIRED = ['intake.html', 'pick-planner.html', 'pick-board.html']   # pages wired to the WMS so far
+WIRED = ['intake.html', 'pick-planner.html', 'pick-board.html', 'staging.html', 'dashboard.html']   # pages wired to the WMS so far
+SOURCE = {'staging.html': 'index.html'}   # the staging board is index.html in the plugin; index.html here is the menu
 PICK_JS = ['pick-cloud.js']             # the Pick Planner / board connection, patched like the pages
 ASSETS = ['help.js', 'help', 'pick-rules.js', 'pick-dash.js', 'pick-theme.css', 'vendor']   # shared files, copied as they are
 BANNER_CSS = """
@@ -237,7 +238,50 @@ a.card:hover{border-color:#38bdf8}a.card b{display:block;font-size:17px;margin-b
 <a class="card" href="intake.html"><b>Outbound Control (Order Intake)</b><span>Orders, floor progress, exceptions, reports</span></a>
 <a class="card" href="pick-planner.html"><b>Pick Planner</b><span>Plan the day and assign pickers; the PDA shows each picker's lists</span></a>
 <a class="card" href="pick-board.html"><b>Picker Group Board</b><span>TV board of the plan, with status from the PDA</span></a>
+<a class="card" href="staging.html"><b>Outbound Staging</b><span>Lanes and pallets from the WMS; moving an SLP moves it in the WMS</span></a>
+<a class="card" href="dashboard.html"><b>Staging TV dashboard</b><span>Floor and dock overview for a TV</span></a>
 </main></body></html>"""
+
+
+BOARD_FETCH_RE = re.compile(r"fetch\(CLOUD_API_URL, \{\s*method: 'POST',\s*headers: \{ 'Content-Type': 'text/plain;charset=utf-8' \},\s*body: JSON\.stringify\(request\),\s*signal: abortCtl \? abortCtl\.signal : undefined\s*\}\)\s*\.then\(r => r\.json\(\)\)")
+BOARD_CALL = "Promise.resolve(window.WMS_BRIDGE.call(request.fn, request.args || [], { key: request.key, warehouse: request.warehouse, user: '' }))   // preview: the test WMS"
+TV_CLOUD_OLD = """    async function cloud(fn, key, warehouse, args = []) {
+        const res = await fetch(CLOUD_API_URL, {"""
+TV_CLOUD_NEW = """    async function cloud(fn, key, warehouse, args = []) {
+        return window.WMS_BRIDGE.call(fn, args, { key, warehouse, user: '' });   // preview: the test WMS, never Apps Script
+    }
+    async function cloudSheetsNotUsedInPreview(fn, key, warehouse, args = []) {
+        const res = await fetch(CLOUD_API_URL, {"""
+TV_KEY = "(store.get(codeKey(WH)) || (window.WMS_BRIDGE && window.WMS_BRIDGE.hasWmsSession() ? window.WMS_BRIDGE.SESSION : ''))"
+
+
+def patch_staging_page(name: str, html: str) -> str:
+    """Outbound Staging board (staging.html) and TV dashboard: board state from WMS lanes and pallets; moves are WMS moves."""
+    html = banner(name, html)
+    # follow the WMS warehouse before the page picks its own
+    html = html.replace('<script src="preview/wms-bridge.js"></script>', '<script src="preview/follow-wh.js"></script>\n<script src="preview/wms-bridge.js"></script>', 1)
+    html, n = re.subn(r"const CLOUD_API_URL = '[^']*';", "const CLOUD_API_URL = 'wms-preview'; // preview: the test WMS (preview/wms-bridge.js), no Apps Script", html)
+    if n != 1:
+        raise SystemExit(f'{name}: CLOUD_API_URL not found ({n})')
+    if name == 'staging.html':
+        html, n = BOARD_FETCH_RE.subn(BOARD_CALL, html)
+        if n != 1:
+            raise SystemExit(f'{name}: callCloud fetch not found ({n})')
+        html = must(name, html, "            if (WAREHOUSES[WAREHOUSE_ID].noCode) return 'test-mode';\n            const code = safeStorageGet(ACCESS_CODE_KEY) || '';\n",
+                    "            if (WAREHOUSES[WAREHOUSE_ID].noCode) return 'test-mode';\n"
+                    "            if (!safeStorageGet(ACCESS_CODE_KEY) && window.WMS_BRIDGE && window.WMS_BRIDGE.hasWmsSession()) return window.WMS_BRIDGE.SESSION;   // preview\n"
+                    "            const code = safeStorageGet(ACCESS_CODE_KEY) || '';\n")
+        html = must(name, html, "Your code opens your warehouse's staging board (ONUS-ONT or ONUS-CHINO). Needed once on this device.",
+                    "Sign in to the <a class=\"underline\" href=\"/\" target=\"_blank\">test WMS</a> in this browser, then reload: no code needed. Or enter an Orderflow key of the test WMS. (The live access codes do not work here.)")
+        html = html.replace("new URL('dashboard.html', location.href).href", "new URL('dashboard.html', location.href).href", 1)
+        html = html.replace("Couldn't reach Google Sheets", "Couldn't reach the test WMS").replace("No answer from Google Sheets", "No answer from the test WMS")
+    else:
+        html = must(name, html, TV_CLOUD_OLD, TV_CLOUD_NEW)
+        n = html.count("store.get(codeKey(WH))")
+        if n < 1:
+            raise SystemExit(f'{name}: access code reads not found')
+        html = html.replace("WAREHOUSES[WH].noCode ? 'test-mode' : store.get(codeKey(WH))", "WAREHOUSES[WH].noCode ? 'test-mode' : " + TV_KEY)
+    return html
 
 
 def main():
@@ -245,8 +289,14 @@ def main():
         shutil.rmtree(OUT)
     os.makedirs(os.path.join(OUT, 'preview'))
     for page in WIRED:
-        with open(os.path.join(ROOT, page), encoding='utf-8') as f:
-            html = patch_page(page, f.read()) if page == 'intake.html' else patch_pick_page(page, f.read())
+        with open(os.path.join(ROOT, SOURCE.get(page, page)), encoding='utf-8') as f:
+            src = f.read()
+        if page == 'intake.html':
+            html = patch_page(page, src)
+        elif page in ('staging.html', 'dashboard.html'):
+            html = patch_staging_page(page, src)
+        else:
+            html = patch_pick_page(page, src)
         with open(os.path.join(OUT, page), 'w', encoding='utf-8') as f:
             f.write(html)
     for a in ASSETS:
@@ -255,7 +305,8 @@ def main():
             shutil.copytree(src, os.path.join(OUT, a))
         elif os.path.exists(src):
             shutil.copy2(src, os.path.join(OUT, a))
-    shutil.copy2(os.path.join(ROOT, 'preview', 'wms-bridge.js'), os.path.join(OUT, 'preview', 'wms-bridge.js'))
+    for js in ('wms-bridge.js', 'follow-wh.js'):
+        shutil.copy2(os.path.join(ROOT, 'preview', js), os.path.join(OUT, 'preview', js))
     for js in PICK_JS:
         with open(os.path.join(ROOT, js), encoding='utf-8') as f:
             out = patch_pick_cloud(js, f.read())
