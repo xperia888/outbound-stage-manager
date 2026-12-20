@@ -51,7 +51,10 @@ test('Shipped Date is its own column and Ship / Appt Date is renamed Schedule Pi
     assert.ok(headers.includes('Shipped Date'));
     assert.ok(headers.includes('Schedule Pickup Date'));
     assert.ok(!headers.includes('Ship / Appt Date'));
-    assert.equal(headers[headers.length - 1], 'Shipped Date', 'new column goes at the end so old rows stay lined up');
+    // new columns go at the end so old rows stay lined up: only columns added after Shipped Date may follow it
+    const ADDED_LATER = ['Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status',
+        'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note'];
+    assert.deepEqual([...headers.slice(headers.indexOf('Shipped Date') + 1)], ADDED_LATER, 'columns are only ever added at the end');
 });
 
 test('setShippedDates_ writes Shipped Date only, and skips orders shipped over the staging board', () => {
