@@ -14,8 +14,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'preview', 'dist')
 
-WIRED = ['intake.html']                 # pages wired to the WMS so far
-ASSETS = ['help.js', 'help']            # shared files those pages load
+WIRED = ['intake.html', 'pick-planner.html', 'pick-board.html']   # pages wired to the WMS so far
+PICK_JS = ['pick-cloud.js']             # the Pick Planner / board connection, patched like the pages
+ASSETS = ['help.js', 'help', 'pick-rules.js', 'pick-dash.js', 'pick-theme.css', 'vendor']   # shared files, copied as they are
 BANNER_CSS = """
 <style id="orderflow-preview-style">
   #orderflow-preview-bar{position:sticky;top:0;z-index:9999;background:repeating-linear-gradient(135deg,#b91c1c 0 14px,#991b1b 14px 28px);
@@ -62,6 +63,51 @@ def patch_page(name: str, html: str) -> str:
     if html.count(boot) != 1:
         raise SystemExit(f'{name}: start-up code not found')
     html = html.replace(boot, "    (async () => {\n        await followWmsWarehouse();\n" + boot.replace('    ', '        ', 3) + "    })();\n" + FOLLOW_JS)
+    html = outbound_control(name, html)
+    return html
+
+
+# Order Intake becomes Outbound Control: orders come from the WMS, so entry, WMS import / shipped check, paper
+# tracking and the Apps Script connector go; the list opens on what needs attention.
+CONTROL_CSS = """
+<style id="orderflow-preview-control">
+  #tabs [data-view="form"], #tabs [data-view="import"], #tabs [data-view="paper"], #tabs [data-view="api"],
+  #wms-shipped-btn, #select-btn, #new-btn { display: none !important; }
+  .tile.exceptions { border-top-color: var(--bad); }
+  .tile.exceptions.has .n { color: var(--bad); }
+</style>"""
+NEEDS_ATTENTION_JS = """
+    /** Outbound Control: open orders someone has to act on — no carrier, no pickup date, released 4+ hours ago and
+     *  still not on the floor, or the pickup date has passed and it hasn't shipped. */
+    const NEEDS_FLOOR_HOURS = 4;
+    const todayIso = () => new Date().toLocaleDateString('en-CA');
+    const waitingTooLong = o => floorState(o).key === 'waiting' && Date.parse(o.releasedAt) < Date.now() - NEEDS_FLOOR_HOURS * 3600000;
+    const pastPickup = o => !!o.shipDate && String(o.shipDate).slice(0, 10) < todayIso() && ['waiting', 'partial', 'staged', 'dock'].includes(floorState(o).key);
+    const needsAttention = o => missingCarrier(o) || missingShipDate(o) || waitingTooLong(o) || pastPickup(o);
+"""
+
+
+def must(name: str, html: str, old: str, new: str) -> str:
+    if html.count(old) != 1:
+        raise SystemExit(f'{name}: expected once: {old[:60]!r} ({html.count(old)})')
+    return html.replace(old, new)
+
+
+def outbound_control(name: str, html: str) -> str:
+    html = html.replace('</head>', CONTROL_CSS + '\n</head>', 1)
+    html = must(name, html, '<h1>Order Intake</h1>', '<h1>Outbound Control</h1>')
+    html = html.replace("document.title = `TEST · Order Intake — ", "document.title = `TEST · Outbound Control — ")
+    html = re.sub(r'<title>TEST · [^<]*</title>', '<title>TEST · Outbound Control</title>', html, count=1)
+    html = must(name, html, '<option value="open">Open (not shipped)</option>',
+                '<option value="exceptions" selected>Needs attention</option>\n                        <option value="open">Open (not shipped)</option>')
+    html = must(name, html, "        open: ['waiting', 'partial', 'staged', 'dock'],\n",
+                "        exceptions: ['waiting', 'partial', 'staged', 'dock'],   // Outbound Control: needs attention\n        open: ['waiting', 'partial', 'staged', 'dock'],\n")
+    html = must(name, html, "    const missingShipDate = o => ", NEEDS_ATTENTION_JS + "    const missingShipDate = o => ")
+    html = must(name, html, "(sel !== 'nocarrier' || missingCarrier(o))", "(sel !== 'exceptions' || needsAttention(o)) && (sel !== 'nocarrier' || missingCarrier(o))")
+    html = must(name, html, "nocarrier: 0, noship: 0 };", "nocarrier: 0, noship: 0, exceptions: 0 };")
+    html = must(name, html, "            if (missingCarrier(o)) counts.nocarrier++;\n", "            if (needsAttention(o)) counts.exceptions++;\n            if (missingCarrier(o)) counts.nocarrier++;\n")
+    html = must(name, html, "$('tiles').innerHTML = tile('today', counts.today, 'Released today')",
+                "$('tiles').innerHTML = tile('exceptions', counts.exceptions, 'Needs attention', counts.exceptions ? ' has' : '') + tile('today', counts.today, 'Released today')")
     return html
 
 
@@ -99,13 +145,102 @@ SIGNIN_JS = """        {   // preview: the test WMS sign-in replaces the access 
 """
 
 
+def banner(name: str, html: str) -> str:
+    html = html.replace('</head>', BANNER_CSS + '\n<script src="preview/wms-bridge.js"></script>\n</head>', 1)
+    html, n = re.subn(r'<body([^>]*)>', lambda m: f'<body{m.group(1)}>\n{BANNER}', html, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: <body> not found')
+    return re.sub(r'<title>([^<]*)</title>', r'<title>TEST · \1</title>', html, count=1)
+
+
+# Pick Planner: no Scan Station (the PDA starts picking) and no CSV load (orders come from the WMS)
+PLANNER_CSS = """
+<style id="orderflow-preview-planner">
+  nav.tabs [data-view="scan"], nav.tabs [data-view="data"], [data-goto="scan"] { display: none !important; }
+</style>"""
+
+
+def patch_pick_page(name: str, html: str) -> str:
+    html = banner(name, html)
+    if name == 'pick-planner.html':
+        html = html.replace('</head>', PLANNER_CSS + '\n</head>', 1)
+        html = html.replace('Leads assign each picklist to a driver at the Scan Station; drivers and packers scan there too.',
+                            'Leads assign pickers with Assign to; the PDA starts picking when the pick list is scanned.')
+    return html
+
+
+PICK_CALL = """  async function call(fn, args, opts) {
+    // Orderflow preview: every backend call goes to the test WMS (preview/wms-bridge.js), never to Apps Script
+    opts = opts || {};
+    const r = await root.WMS_BRIDGE.call(fn, args || [], { key: opts.key == null ? key() : opts.key, warehouse: warehouse(), user: userName() });
+    return r || { ok: false, error: 'No answer' };
+  }
+  async function callSheetsNotUsedInPreview(fn, args, opts) {"""
+
+PICK_SIGNIN = """    {   // preview: signed in to the test WMS in this browser = no access code
+      const viaWms = key() === root.WMS_BRIDGE.SESSION;
+      box.querySelector('input[name="code"]').closest('label').style.display = viaWms ? 'none' : '';
+      box.querySelector('form p').innerHTML = viaWms ? 'You are signed in to the test WMS in this browser. Enter your name.'
+        : 'Sign in to the <a href="/" target="_blank">test WMS</a> in this browser first, then reload this page. (The live access codes do not work here.)';
+    }
+"""
+
+PICK_FOLLOW = """  // preview: follow the warehouse chosen in the test WMS (on opening, and when coming back after switching it there)
+  async function followWmsWarehouse() {
+    if (!root.WMS_BRIDGE || key() !== root.WMS_BRIDGE.SESSION) return;
+    const r = await call('resolveWarehouse', [], { key: root.WMS_BRIDGE.SESSION });
+    if (r.ok && r.warehouse && r.warehouse !== warehouse()) {
+      ls.set(WH_KEY, r.warehouse);
+      const u = new URL(root.location.href); u.searchParams.delete('wh'); root.location.replace(u.toString());
+    }
+  }
+  followWmsWarehouse();
+  root.document.addEventListener('visibilitychange', () => { if (!root.document.hidden) followWmsWarehouse(); });
+"""
+
+
+def patch_pick_cloud(name: str, js: str) -> str:
+    js, n = re.subn(r"const CLOUD_API_URL = '[^']*';", "const CLOUD_API_URL = ''; // preview: no Apps Script", js)
+    if n != 1:
+        raise SystemExit(f'{name}: CLOUD_API_URL not found')
+    js, n = re.subn(r"  async function call\(fn, args, opts\) \{\n", PICK_CALL + "\n", js, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: call() not found')
+    js, n = re.subn(r"  function key\(\) \{\n    const wh = warehouse\(\);\n",
+                    "  function key() {\n    const wh = warehouse();\n    if (!ls.get(intakeCodeKey(wh)) && !ls.get(floorCodeKey(wh)) && root.WMS_BRIDGE && root.WMS_BRIDGE.hasWmsSession()) return root.WMS_BRIDGE.SESSION;\n", js, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: key() not found')
+    js, n = re.subn(r"(    doc\.body\.appendChild\(box\);\n)", lambda m: m.group(1) + PICK_SIGNIN, js, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: sign-in box not found')
+    js, n = re.subn(r"(  root\.PickCloud = )", lambda m: PICK_FOLLOW + m.group(1), js, count=1)
+    if n != 1:
+        raise SystemExit(f'{name}: PickCloud export not found')
+    return js
+
+
+INDEX = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TEST · Orderflow preview</title>""" + BANNER_CSS + """
+<style>body{margin:0;font:15px/1.4 Inter,system-ui,sans-serif;background:#0f172a;color:#e2e8f0}
+main{max-width:640px;margin:40px auto;padding:0 16px}h1{font-size:22px}p{color:#94a3b8}
+a.card{display:block;padding:16px 18px;margin:12px 0;border:1px solid #334155;border-radius:12px;color:#e2e8f0;text-decoration:none;background:#1e293b}
+a.card:hover{border-color:#38bdf8}a.card b{display:block;font-size:17px;margin-bottom:4px}a.card span{color:#94a3b8;font-size:13px}</style></head>
+<body>""" + BANNER + """
+<main><h1>Orderflow preview</h1>
+<p>Sign in to the <a href="/" style="color:#38bdf8">test WMS</a> in this browser first. These pages follow the warehouse chosen there.</p>
+<a class="card" href="intake.html"><b>Outbound Control (Order Intake)</b><span>Orders, floor progress, exceptions, reports</span></a>
+<a class="card" href="pick-planner.html"><b>Pick Planner</b><span>Plan the day and assign pickers; the PDA shows each picker's lists</span></a>
+<a class="card" href="pick-board.html"><b>Picker Group Board</b><span>TV board of the plan, with status from the PDA</span></a>
+</main></body></html>"""
+
+
 def main():
     if os.path.exists(OUT):
         shutil.rmtree(OUT)
     os.makedirs(os.path.join(OUT, 'preview'))
     for page in WIRED:
         with open(os.path.join(ROOT, page), encoding='utf-8') as f:
-            html = patch_page(page, f.read())
+            html = patch_page(page, f.read()) if page == 'intake.html' else patch_pick_page(page, f.read())
         with open(os.path.join(OUT, page), 'w', encoding='utf-8') as f:
             f.write(html)
     for a in ASSETS:
@@ -115,9 +250,13 @@ def main():
         elif os.path.exists(src):
             shutil.copy2(src, os.path.join(OUT, a))
     shutil.copy2(os.path.join(ROOT, 'preview', 'wms-bridge.js'), os.path.join(OUT, 'preview', 'wms-bridge.js'))
+    for js in PICK_JS:
+        with open(os.path.join(ROOT, js), encoding='utf-8') as f:
+            out = patch_pick_cloud(js, f.read())
+        with open(os.path.join(OUT, js), 'w', encoding='utf-8') as f:
+            f.write(out)
     with open(os.path.join(OUT, 'index.html'), 'w', encoding='utf-8') as f:
-        f.write('<!doctype html><meta charset="utf-8"><title>Orderflow preview</title>'
-                '<meta http-equiv="refresh" content="0; url=intake.html"><a href="intake.html">Order Intake (preview)</a>')
+        f.write(INDEX)
 
     # safety: nothing written may point at Apps Script / the live Sheets
     for dirpath, _, files in os.walk(OUT):

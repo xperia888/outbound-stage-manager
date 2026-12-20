@@ -183,7 +183,37 @@
         try { localStorage.setItem(TEMPLATE_KEY(wh), JSON.stringify(t)); } catch (e) { /* ignore */ }
         return { ok: true, templates: t };
       }
-      case 'loadPickPlan': return { ok: true, plan: null, planUpdatedAt: '', status: {} };
+      // ---- Pick Planner / Picker Group Board: plan and rules kept in the WMS, status read from WMS tasks ----
+      case 'loadPickPlan': {
+        const r = await api('GET', 'pick/plan', o);
+        if (!r.ok) return r;
+        const status = {};
+        Object.keys(r.data.status || {}).forEach(id => {
+          const e = r.data.status[id];
+          status[id] = { s: e.s, driver: e.driver || '', pallets: e.pallets, assignedAt: iso(e.assignedAt), pickedAt: iso(e.pickedAt), packedAt: iso(e.packedAt),
+            assignedBy: '', pickedBy: e.s !== 'picking' ? 'PDA' : '', packedBy: e.s === 'packed' ? 'PDA' : '' };
+        });
+        return { ok: true, plan: r.data.plan, planUpdatedAt: iso(r.data.plan_updated_at), status, settings: r.data.settings };
+      }
+      case 'savePickPlan': {
+        const r = await api('PUT', 'pick/plan', Object.assign({}, o, { body: { plan: a[0] || {} } }));
+        if (!r.ok) return r;
+        if (r.data.outdated) return { ok: false, outdated: true, error: r.data.message };
+        return { ok: true, updatedAt: iso(r.data.updated_at), lists: r.data.lists, wms: r.data.wms };
+      }
+      case 'savePickSettings': {
+        const r = await api('PUT', 'pick/settings', Object.assign({}, o, { body: { settings: a[0] || {} } }));
+        return r.ok ? { ok: true, updatedAt: iso(r.data.updated_at) } : r;
+      }
+      case 'mergePickerNames': {
+        const r = await api('POST', 'pick/merge-names', Object.assign({}, o, { body: { from: a[0] || [], to: a[1] || '' } }));
+        return r.ok ? { ok: true, orders: 0, statuses: 0, lists: r.data.lists, roster: r.data.roster } : r;
+      }
+      case 'setPickStatus': return { ok: false, error: 'In the WMS the PDA does this: scanning the pick list starts picking, packing on the PDA makes the pallets.' };
+      case 'setOrderPicker': return notHere('Assign pickers with "Assign to" in the plan;');
+      case 'listParcelPallets': return { ok: true, pallets: [] };
+      case 'combineParcel': case 'closeParcelPallet': case 'removeFromParcelPallet': return notHere('Parcel pallets are made at packing on the PDA;');
+      case 'confirmPutBack': return notHere('Putting a cancelled order back');
       case 'setOrderStatus': return notHere('Cancel / re-release');
       case 'deleteOrders': return notHere('Deleting orders');
       case 'savePickerNames': return notHere('Picker names come from the WMS roster;');

@@ -151,3 +151,28 @@ test('the warehouse comes from the WMS; warehouses Order Intake does not cover a
     assert.equal(r.warehouse, null);
     assert.equal(r.wmsWarehouse, 'ONUS-NJ');
 });
+
+test('pick plan: WMS status times become ISO, an outdated planner is refused, Scan Station steps say the PDA does them', async () => {
+    const sent = [];
+    const b = load(async (url, init) => {
+        sent.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+        if (init.method === 'GET') return { status: 200, json: async () => ({ success: true, data: { plan: { day: '2026-12-19', lists: [] }, plan_updated_at: '2026-12-19 22:00:00',
+            settings: null, status: { T1: { s: 'picking', driver: 'Ana', assignedAt: '2026-12-19 21:30:00', pickedAt: '', packedAt: '', pallets: null } } } }) };
+        return { status: 200, json: async () => ({ success: true, data: { outdated: true, message: 'This Pick Planner page is out of date.' } }) };
+    });
+    const p = await b.call('loadPickPlan', [], { key: 'k', warehouse: 'ONT' });
+    assert.equal(p.ok, true);
+    assert.equal(p.planUpdatedAt, '2026-12-19T22:00:00.000Z');
+    assert.equal(p.status.T1.s, 'picking');
+    assert.equal(p.status.T1.driver, 'Ana');
+    assert.equal(p.status.T1.assignedAt, '2026-12-19T21:30:00.000Z');
+    assert.ok(sent[0].url.includes('pick/plan') && sent[0].url.includes('wh=ONUS-ONT'));
+    const s = await b.call('savePickPlan', [{ day: '2026-12-19', version: '1.0', lists: [] }, 'Lead'], { key: 'k', warehouse: 'ONT' });
+    assert.equal(s.ok, false);
+    assert.equal(s.outdated, true);
+    assert.equal(sent[1].method, 'PUT');
+    assert.deepEqual(sent[1].body.plan.lists, []);
+    const st = await b.call('setPickStatus', ['T1', 'picked'], { key: 'k', warehouse: 'ONT' });
+    assert.equal(st.ok, false);
+    assert.match(st.error, /PDA/);
+});
