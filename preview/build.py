@@ -166,6 +166,12 @@ def patch_pick_page(name: str, html: str) -> str:
         html = html.replace('</head>', PLANNER_CSS + '\n</head>', 1)
         html = html.replace('Leads assign each picklist to a driver at the Scan Station; drivers and packers scan there too.',
                             'Leads assign pickers with Assign to; the PDA starts picking when the pick list is scanned.')
+    if name == 'pick-board.html':
+        for a, b in [('Picking / Picked / Packed come from the Scan Station in the Pick Planner.', 'Picking / Picked / Packed come from the PDA in the WMS.'),
+                     ('Drivers show up here once the Scan Station assigns them a list.', 'Drivers show up here once they start a list on the PDA.'),
+                     ('<b>Status comes from the Scan Station.</b> Assign, Finish picking and Packing scans in the Pick Planner show here',
+                      '<b>Status comes from the PDA in the WMS.</b> Starting a pick list, finishing it and packing on the PDA show here')]:
+            html = must(name, html, a, b)
     return html
 
 
