@@ -956,6 +956,19 @@ async def main():
         req({'fn': 'saveBoardState', 'args': [json.dumps(board), st_r.get('updatedAt', '')], 'key': 'ont-e2e', 'warehouse': 'ONT'})
         await pg.select_option('#status-filter', 'open')
 
+        # --- Long Amazon VRID: shown short, whole ID on hover, click copies (doesn't open the order) ---
+        long_vrid = '9C2AE7F41EC54E2E9059594BF289E1A3'
+        req({'fn': 'upsertOrders', 'warehouse': 'ONT', 'key': 'wms-e2e', 'args': [[{'orderNumber': 'DN-VRID-1', 'customer': 'Amazon', 'carrier': 'UPS', 'vrid': long_vrid}], {}]})
+        await pg.evaluate("showView('orders')"); await pg.click('#refresh-btn'); await pg.wait_for_timeout(1500)
+        await pg.select_option('#status-filter', 'all'); await pg.fill('#search', 'DN-VRID-1'); await pg.dispatch_event('#search', 'input'); await pg.wait_for_timeout(400)
+        vb = await pg.evaluate("(() => { const b = document.querySelector('tr[data-order=\"DN-VRID-1\"] .vrid-btn'); const td = b && b.closest('td'); return b ? [b.textContent, b.title, td.scrollWidth <= td.clientWidth + 1] : null; })()")
+        record('long VRID shown short (first 8 … last 4) inside its column, whole ID on hover', vb and vb[0] == '9C2AE7F4…E1A3' and long_vrid in vb[1] and vb[2], vb)
+        await ctx.grant_permissions(['clipboard-read', 'clipboard-write'])
+        await pg.click('tr[data-order="DN-VRID-1"] .vrid-btn'); await pg.wait_for_timeout(300)
+        clip = await pg.evaluate("navigator.clipboard.readText()")
+        record('clicking the VRID copies the whole ID and does not open the order', clip == long_vrid and not await pg.is_visible('#view-form'), clip)
+        await pg.fill('#search', ''); await pg.dispatch_event('#search', 'input'); await pg.select_option('#status-filter', 'open')
+
         # --- Import: a pick list with two carriers comes as one row per carrier ------------------
         mc_csv = os.path.join(OUT, 'wms_multicarrier.csv')
         td = time.strftime('%Y-%m-%d')
