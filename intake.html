@@ -175,6 +175,11 @@
     table.fit .w-mid { max-width: 160px; overflow-wrap: anywhere; }
     table.fit .lanes { flex-wrap: wrap; max-width: 150px; }
     .two { display: block; line-height: 1.35; }
+    /* VRID: long Amazon IDs shown short (first 8 … last 4); the whole ID on hover, click copies it */
+    .copy-btn.vrid-btn { font: inherit; color: inherit; background: none; border: 0; border-bottom: 1px dotted currentColor; border-radius: 0;
+        width: auto; height: auto; margin: 0; padding: 0; display: inline; vertical-align: baseline; cursor: copy; }
+    .copy-btn.vrid-btn:hover { color: var(--text); background: none; }
+    .copy-btn.vrid-btn.done { color: var(--good); border-color: var(--good); }
     th.abbr-th { cursor: help; }
     @media (max-width: 1500px) {
         table.fit td, table.fit th { padding-left: 7px; padding-right: 7px; }
@@ -1021,7 +1026,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.79';
+    const APP_VERSION = '1.80';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1662,7 +1667,7 @@
                     <td class="nw"><span class="chip ${st.key}">${esc(st.label)}</span>${bar}${floorText}${since}${shippedAt}</td>
                     <td>${laneCell}</td>
                     <td class="w-mid">${pickerCell(o.picker)}</td>
-                    <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${isMultiCarrier(o) ? `<span class="mc-tag" title="More than one carrier on this pick list">${splitOf(o).length + floorOnlyCarriers(o).length || 2} carriers</span>` : ''}${splitOf(o).length > 1 ? `<div class="mc-split">${splitOf(o).map(x => `<b>${esc(x.carrier)}</b> ${x.cartons != null ? esc(x.cartons) + ' ctn' : ''}`).join(' · ')}</div>` : ''}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${o.vrid ? `<div class="sub2 mono">VRID ${esc(o.vrid)}</div>` : ''}</td>
+                    <td class="w-mid">${missingCarrier(o) ? '<span class="no-carrier">No carrier</span>' : esc(o.carrier || '')}${isMultiCarrier(o) ? `<span class="mc-tag" title="More than one carrier on this pick list">${splitOf(o).length + floorOnlyCarriers(o).length || 2} carriers</span>` : ''}${splitOf(o).length > 1 ? `<div class="mc-split">${splitOf(o).map(x => `<b>${esc(x.carrier)}</b> ${x.cartons != null ? esc(x.cartons) + ' ctn' : ''}`).join(' · ')}</div>` : ''}${o.scac ? ` <span class="sub2 mono">${esc(o.scac)}</span>` : ''}${vridHtml(o.vrid)}</td>
                     <td class="nw">${o.readyDate ? `<span class="two"><span class="sub2">Ready</span> ${esc(shortDay(o.readyDate))}</span>` : ''}${o.shipDate ? `<span class="two"><span class="sub2">Schedule</span> ${esc(shortDay(o.shipDate))}</span>` : $('status-filter').value === 'noship' ? '<span class="no-ship">No schedule date</span>' : ''}${o.shippedDate ? `<span class="two"><span class="sub2">Shipped</span> ${esc(shortDay(o.shippedDate))}</span>` : ''}</td>
                     <td class="w-mid sub2 src-cell">${esc(o.source || '—')}</td>
                 </tr>`;
@@ -1693,6 +1698,22 @@
     }
 
     /** Copies text to the clipboard (with a fallback for older browsers / plain http). */
+    /** VRID for a list cell: short when long, whole ID in the tooltip, click copies it. */
+    function vridHtml(v, prefix = 'VRID ') {
+        const id = String(v || '').trim();
+        if (!id) return '';
+        const short = id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+        return `<div class="sub2 mono nw">${prefix}<button type="button" class="copy-btn vrid-btn" data-copy="${esc(id)}" title="VRID ${esc(id)} — click to copy" aria-label="Copy VRID ${esc(id)}">${esc(short)}</button></div>`;
+    }
+    // VRID buttons outside the order list (import preview, reports)
+    document.addEventListener('click', async e => {
+        const b = e.target.closest && e.target.closest('.vrid-btn');
+        if (!b || b.closest('#orders-body')) return;
+        e.stopPropagation();
+        const ok = await copyText(b.dataset.copy);
+        toast(ok ? `Copied ${b.dataset.copy}` : 'Could not copy', !ok);
+        if (ok) { b.classList.add('done'); setTimeout(() => b.classList.remove('done'), 1200); }
+    });
     async function copyText(text) {
         try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back */ }
         const ta = document.createElement('textarea');
@@ -1816,7 +1837,7 @@
         if (btn) {
             e.stopPropagation();
             const ok = await copyText(btn.dataset.copy);
-            toast(ok ? `Copied ${btn.dataset.copy}` : 'Could not copy — select the order # instead', !ok);
+            toast(ok ? `Copied ${btn.dataset.copy}` : 'Could not copy — open the order to select it', !ok);
             if (ok) { btn.classList.add('done'); setTimeout(() => btn.classList.remove('done'), 1200); }
             return;
         }
@@ -2759,7 +2780,7 @@
             <td class="num nw">${p.o.pallets == null ? '' : `<b>${esc(p.o.pallets)}</b>`}${p.o.cartons == null ? '' : `<div class="sub2">${esc(p.o.cartons)} ctn</div>`}</td>
             <td class="w-mid">${esc([p.o.refType, p.o.reference].filter(Boolean).join(' '))}</td>
             <td>${esc(p.o.orderType || '')}</td>
-            <td class="w-mid">${esc(p.o.carrier || '')}${p.o.carrierSplit ? ` <span class="mc-tag">${splitOf(p.o).length} carriers</span><div class="mc-split">${esc(p.o.carrierSplit.replace(/;\s*/g, ' · '))}</div>` : ''}${p.note ? `<div class="sub2">${esc(p.note)}</div>` : ''}${p.o.vrid ? `<div class="sub2 mono">${esc(p.o.vrid)}</div>` : ''}</td>
+            <td class="w-mid">${esc(p.o.carrier || '')}${p.o.carrierSplit ? ` <span class="mc-tag">${splitOf(p.o).length} carriers</span><div class="mc-split">${esc(p.o.carrierSplit.replace(/;\s*/g, ' · '))}</div>` : ''}${p.note ? `<div class="sub2">${esc(p.note)}</div>` : ''}${vridHtml(p.o.vrid)}</td>
             <td class="w-mid">${pickerCell(p.o.picker)}</td>
             <td class="nw">${releasedCell(p.o)}</td>
         </tr>`).join('') + (imp.parsed.length > show.length ? `<tr><td colspan="10" class="sub2">…and ${imp.parsed.length - show.length} more row(s)</td></tr>` : '');
@@ -3115,7 +3136,7 @@
             <div class="rep-sec">
                 <h3>Shipped today <span>${shippedToday.length} order(s) · ${act.SHIP || 0} pallet(s) · ${cartonsShippedDay} carton(s)</span></h3>
                 ${shippedToday.length ? `<div class="rep-table"><table id="rep-shipped-today"><thead><tr><th>Order #</th><th>Customer</th><th>Carrier / VRID</th><th>Dock</th><th class="num">Pallets shipped today</th><th class="num">Pallets total / expected</th><th class="num" title="Cartons shipped / cartons on the order">Cartons shipped</th><th>Last pallet out</th><th>Release → shipped</th><th>Status</th></tr></thead><tbody>
-                ${shippedToday.map(v => `<tr><td class="ono">${esc(v.o.orderNumber)}</td><td>${esc(v.o.customer || '')}</td><td>${esc(v.o.carrier || '')}${v.o.vrid ? ` <span class="sub2 mono">${esc(v.o.vrid)}</span>` : ''}</td><td class="mono">${esc(v.docks.join(', '))}</td>
+                ${shippedToday.map(v => `<tr><td class="ono">${esc(v.o.orderNumber)}</td><td>${esc(v.o.customer || '')}</td><td>${esc(v.o.carrier || '')}${vridHtml(v.o.vrid)}</td><td class="mono">${esc(v.docks.join(', '))}</td>
                     <td class="num">${v.shippedInRange}</td><td class="num">${v.shipped}${v.expected != null ? ' / ' + v.expected : ''}</td><td class="num">${ctnCell(v)}</td><td>${esc(whenShort(v.lastShip, from))}</td>
                     <td class="${durClass(v.total, 24, 48)}">${esc(dur(v.total))}</td><td>${statusChip(v.status)}</td></tr>`).join('')}
                 </tbody></table></div>` : empty('Nothing shipped this day.')}
@@ -3218,7 +3239,7 @@
                     <td class="w-cust"><span class="ono">${esc(v.o.orderNumber)}</span><div class="sub2">${esc(v.o.customer || '')}</div></td>
                     <td class="w-mid">${esc(v.creator)}${v.o.picker ? `<div class="sub2">Picker ${esc(pickerShown(v.o.picker))}</div>` : ''}</td>
                     <td class="w-mid">${esc(v.o.orderType || '')}<div class="sub2">${esc([v.o.refType, v.o.reference].filter(Boolean).join(' '))}</div></td>
-                    <td class="w-mid">${esc(v.o.carrier || '')}${v.o.vrid ? `<div class="sub2 mono">${esc(v.o.vrid)}</div>` : ''}</td>
+                    <td class="w-mid">${esc(v.o.carrier || '')}${vridHtml(v.o.vrid)}</td>
                     <td class="nw">${whenTwo(v.released)}</td>
                     <td class="nw">${whenTwo(v.firstStaged)}${v.releaseToStage != null ? `<div class="sub2 ${durClass(v.releaseToStage, 8, 24)}">+${esc(dur(v.releaseToStage))}</div>` : ''}</td>
                     <td class="nw">${whenTwo(v.firstDock)}</td>
