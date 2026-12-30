@@ -43,6 +43,10 @@
         --teal: #0f766e;
         --teal-soft: #ccfbf1;
         --violet: #6d28d9;
+        --staged: #1d4ed8;        /* blue-700: staged on the floor */
+        --staged-soft: #dbeafe;
+        --dock: #a21caf;          /* fuchsia-700: at dock */
+        --dock-soft: #fae8ff;
         --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.06);
         --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
         --mono: 'JetBrains Mono', 'Consolas', ui-monospace, monospace;
@@ -151,8 +155,8 @@
     .tile .t { font-size: 11px; color: var(--muted); font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 2px; }
     .tile.today { border-top-color: var(--violet); }
     .tile.waiting { border-top-color: var(--amber); }
-    .tile.floor { border-top-color: var(--teal); }
-    .tile.dock { border-top-color: var(--sky); }
+    .tile.floor { border-top-color: var(--staged); }
+    .tile.dock { border-top-color: var(--dock); }
     .tile.shipped, .tile.shippedtoday { border-top-color: var(--good); }
     .tile.nocarrier { border-top-color: var(--bad); }
     .tile.nocarrier.has .n { color: var(--bad); }
@@ -210,8 +214,10 @@
 
     .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
     .chip.waiting { background: var(--warn-soft); color: var(--warn); }
-    .chip.partial, .chip.staged, .chip.new { background: var(--teal-soft); color: var(--teal); }
-    .chip.dock, .chip.update { background: var(--sky-soft); color: var(--sky); }
+    .chip.new { background: var(--teal-soft); color: var(--teal); }
+    .chip.partial, .chip.staged { background: var(--staged-soft); color: var(--staged); }
+    .chip.update { background: var(--sky-soft); color: var(--sky); }
+    .chip.dock { background: var(--dock-soft); color: var(--dock); }
     .chip.shipped { background: var(--good-soft); color: var(--good); }
     .chip.cancelled, .chip.skip { background: #e2e8f0; color: var(--muted); }
     .chip.error { background: var(--bad-soft); color: var(--bad); }
@@ -221,7 +227,7 @@
     .bar i.s { background: #10b981; }
     .bar i.f { background: #2563eb; }
     .lanes { display: flex; flex-wrap: wrap; gap: 3px; max-width: 220px; }
-    .lane-chip { font-family: var(--mono); font-size: 11px; font-weight: 800; background: var(--teal-soft); color: var(--teal); border-radius: 5px; padding: 1px 6px; }
+    .lane-chip { font-family: var(--mono); font-size: 11px; font-weight: 800; background: var(--staged-soft); color: var(--staged); border-radius: 5px; padding: 1px 6px; }
     .lane-chip.past { background: #e2e8f0; color: var(--muted); }
 
     /* Form */
@@ -1026,7 +1032,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.81';
+    const APP_VERSION = '1.82';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
