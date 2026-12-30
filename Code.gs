@@ -68,12 +68,12 @@ const ROLE_FUNCTIONS_ = {
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
-    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'putBackList', 'confirmPutBack'],
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack', 'setFinalPallets'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
-    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'putBackList', 'confirmPutBack'],
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack'],
   api: ['listOrders', 'upsertOrders']
 };
 let ACTIVE_WH_ = WAREHOUSES_.ONT; // set per request by api(); each request runs on its own
@@ -215,9 +215,11 @@ function runRequest_(req, role) {
     case 'savePickSettings': return savePickSettings_(args[0], args[1]);
     case 'setPickStatus': return setPickStatus_(args[0], args[1], args[2], args[3], args[4]);
     case 'combineParcel': return combineParcel_(args[0]);
-    case 'closeParcelPallet': return closeParcelPallet_(args[0], args[1]);
+    case 'closeParcelPallet': return closeParcelPallet_(args[0], args[1], args[2]);
     case 'removeFromParcelPallet': return removeFromParcelPallet_(args[0], args[1], args[2]);
     case 'listParcelPallets': return listParcelPallets_();
+    case 'loadParcelPallet': return loadParcelPallet_(args[0], args[1], args[2]);
+    case 'setFinalPallets': return setFinalPallets_(args[0], args[1]);
     case 'putBackList': return putBackList_();
     case 'confirmPutBack': return confirmPutBack_(args[0], args[1]);
     case 'clearPickStatus': return clearPickStatus_(args[0]);
@@ -375,7 +377,9 @@ function archiveShippedPallets_(options) {
     if (!cur.stateJson) return { ok: true, archived: 0, kept: 0 };
     const state = JSON.parse(cur.stateJson);
     const shipped = Array.isArray(state.shippedPallets) ? state.shippedPallets : [];
-    const old = shipped.filter(s => s && Number(s.shippedAt) > 0 && Number(s.shippedAt) < cutoff);
+    // Part shipped orders keep their shipped pallets on the board, or the count would start again when the rest ships
+    const part = partShippedOrders_(state);
+    const old = shipped.filter(s => s && Number(s.shippedAt) > 0 && Number(s.shippedAt) < cutoff && !part[normalizeOrderNumber_(s.orderNumber)]);
     if (!old.length) return { ok: true, archived: 0, kept: shipped.length };
 
     // Order Intake: make sure every order has its shipped count and date before the pallets leave the board
@@ -723,8 +727,9 @@ const ORDER_FIELDS_ = [
   { key: 'floorUpdatedAt', header: 'Floor Updated', type: 'datetime' },
   // Who first entered the order (set once, on create; "Entered By" is whoever saved it last)
   { key: 'createdBy', header: 'Created By', type: 'text' },
-  // When the order is picked and ready to stage / ship (YYYY-MM-DD)
-  { key: 'readyDate', header: 'Order Ready Date', type: 'text' },
+  // FRD date, typed or imported (YYYY-MM-DD): the Pick Planner orders Etek LTL lists by it. The key stays readyDate so
+  // older pages, import templates and the WMS still work; when packing was really done is readyAt.
+  { key: 'readyDate', header: 'FRD Date', type: 'text' },
   // CS hand-out window, e.g. "8:30am-10:00am" (Released to Warehouse holds the date + window start)
   { key: 'releaseWindow', header: 'Release Window', type: 'text' },
   // Written by "Check WMS shipped": the order's outbound status in the WMS, and when it was first seen shipped
@@ -747,7 +752,13 @@ const ORDER_FIELDS_ = [
   { key: 'cancelledBy', header: 'Cancelled By', type: 'text' },
   { key: 'putBackAt', header: 'Put Back At', type: 'date' },
   { key: 'putBackBy', header: 'Put Back By', type: 'text' },
-  { key: 'putBackNote', header: 'Put Back Note', type: 'text' }
+  { key: 'putBackNote', header: 'Put Back Note', type: 'text' },
+  // Written by the server when packing enters the pallet qty in the Pick Planner: when that was, and how many pallets.
+  // Not set by people or the WMS. An order in several pick lists is ready when the last one is packed.
+  { key: 'readyAt', header: 'Order Ready At', type: 'datetime' },
+  { key: 'palletsPacked', header: 'Pallets Packed', type: 'int' },
+  // The floor's own total from the staging page ("That's all"): wins over Pallets Packed and the count CS entered
+  { key: 'palletsFinal', header: 'Pallets Final', type: 'int' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
@@ -793,9 +804,11 @@ function readOrderRows_(sheet) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Combined parcel pallets: small parcel pick lists (P…, SUB…, SPK…) packed together, one pallet per carrier.
+// Combined parcel pallets: small parcel pick lists (P…, SUB…, SPK…) packed together, one PCL number per carrier,
+// on as many pallets as it takes.
 // ---------------------------------------------------------------------------------------------
 const PCL_PREFIX_ = 'PCL-';
+const PCL_MAX_PALLETS_ = 50;
 const isParcelPalletNumber_ = n => String(n || '').toUpperCase().indexOf(PCL_PREFIX_) === 0;
 const parseCombined_ = text => String(text || '').split(/[;\n]+/).map(part => {
   const m = /^\s*(.*?)\s*(?::\s*(\d+))?\s*$/.exec(part);
@@ -807,7 +820,7 @@ const listField_ = text => String(text || '').split(/[;,]\s*/).map(x => x.trim()
 const carrierCode_ = c => (String(c || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().split(/\s+/)[0] || 'PARCEL').slice(0, 5);
 
 function parcelPalletView_(o) {
-  return { orderNumber: o.orderNumber, carrier: o.carrier, cartons: Number(o.cartons) || 0, status: o.combineStatus || '',
+  return { orderNumber: o.orderNumber, carrier: o.carrier, cartons: Number(o.cartons) || 0, pallets: Math.max(1, Number(o.pallets) || 1), status: o.combineStatus || '',
     orders: parseCombined_(o.combinedOrders), createdAt: o.createdAt, createdBy: o.createdBy, updatedAt: o.updatedAt, cancelled: o.status === 'Cancelled' };
 }
 
@@ -840,7 +853,9 @@ function withOrdersLocked_(fn) {
 
 /**
  * Puts a pick list on its carrier's open parcel pallet (making one when none is open).
- * input: { orderNumber, carrier, cartons, by }. A pick list with two carriers is sent once per carrier.
+ * input: { orderNumber, carrier, cartons, by, takeOffFloor }. A pick list with two carriers is sent once per carrier.
+ * - The pick list is staged on its own already: nothing changes and { onFloor: [...] } comes back; sent again with
+ *   takeOffFloor its own pallets leave the board, so the cartons aren't on the floor twice.
  */
 function combineParcel_(input) {
   const inp = input || {};
@@ -851,7 +866,8 @@ function combineParcel_(input) {
   if (!ord) return { ok: false, error: 'Scan a pick list' };
   if (!carrier) return { ok: false, needCarrier: true, error: 'Which carrier?' };
   if (isParcelPalletNumber_(ord)) return { ok: false, error: ord + ' is a parcel pallet — scan the pick lists on it' };
-  return withOrdersLocked_(ctx => {
+  let floorIds = [];
+  const result = withOrdersLocked_(ctx => {
     const { rows, col, index, now } = ctx;
     const mi = index[ord];
     if (mi == null) return { ok: false, error: 'No order ' + ord + ' in Order Intake' };
@@ -861,7 +877,16 @@ function combineParcel_(input) {
     // already on a pallet of this carrier?
     const onPallets = listField_(member[col.combinedInto]);
     const already = onPallets.map(n => index[normalizeOrderNumber_(n)]).filter(i => i != null && rows[i][col.status] !== 'Cancelled' && sameCarrier(rows[i]));
-    if (already.length) return { ok: true, already: true, pallet: parcelPalletView_(rowToOrder_(rows[already[0]])) };
+    if (already.length) {
+      const on = rows[already.find(i => rows[i][col.combineStatus] === 'open') || already[already.length - 1]];
+      return { ok: true, already: true, combinedInto: String(member[col.combinedInto] || ''), pallet: parcelPalletView_(rowToOrder_(on)) };
+    } else if (Number(member[col.palletsOnFloor]) > 0 || Number(member[col.palletsShipped]) > 0) {
+      const own = ownPalletsOnBoard_(ord);
+      if (!own.ok) return own;
+      if (own.onFloor.length && !inp.takeOffFloor) return { ok: false, onFloor: own.onFloor, error: ord + ' is already staged on its own' };
+      if (!own.onFloor.length && own.shipped.some(c => !c || c === carrier.toLowerCase())) return { ok: false, shipped: true, error: ord + ' already shipped from the staging board' };
+      floorIds = own.onFloor.map(p => p.id);
+    }
     // the open pallet of this carrier, else a new one: PCL-UPS-1217-02
     let pi = rows.findIndex(r => isParcelPalletNumber_(r[0]) && r[col.combineStatus] === 'open' && r[col.status] !== 'Cancelled' && sameCarrier(r));
     let created = false;
@@ -904,19 +929,150 @@ function combineParcel_(input) {
     member[col.combinedInto] = onPallets.concat(String(pallet[col.orderNumber])).join('; ');
     member[col.updatedAt] = now;
     ctx.save(mi);
-    return { ok: true, created, pallet: parcelPalletView_(rowToOrder_(pallet)) };
+    return { ok: true, created, combinedInto: member[col.combinedInto], pallet: parcelPalletView_(rowToOrder_(pallet)) };
+  });
+  if (result.ok && floorIds.length) {
+    const off = takePalletsOffBoard_(ord, floorIds, result.pallet.orderNumber, by);
+    result.takenOff = off.ok ? off.removed : 0;
+    if (!off.ok) result.floorError = off.error || 'not saved';
+  }
+  return result;
+}
+
+/** A pick list's own pallets on the staging board, and the carriers (lower case) of the ones that shipped. */
+function ownPalletsOnBoard_(ord) {
+  const cur = loadBoardState_();
+  if (!cur.ok) return cur;
+  const state = cur.stateJson ? JSON.parse(cur.stateJson) : {};
+  const colName = {};
+  (state.columns || []).forEach(c => { colName[c.id] = c.name; });
+  const mine = list => (Array.isArray(list) ? list : []).filter(p => p && normalizeOrderNumber_(p.orderNumber) === ord);
+  return { ok: true,
+    onFloor: mine(state.pallets).map(p => ({ id: String(p.id), slp: p.slp || '', lane: colName[p.columnId] || '', dock: p.dockNumber || '' })),
+    shipped: mine(state.shippedPallets).map(p => String(p.carrier || '').trim().toLowerCase()) };
+}
+
+/**
+ * Reads the board, lets change(state) edit it and saves it, again if another device saved in between.
+ * change returns { ok: false, error } to stop, or { ok: true, events, … } (events go to the Scan Log).
+ */
+function changeBoard_(change) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cur = loadBoardState_();
+    if (!cur.ok) return cur;
+    if (!cur.stateJson) return { ok: false, error: 'The staging board is empty' };
+    const state = JSON.parse(cur.stateJson);
+    if (!Array.isArray(state.pallets)) state.pallets = [];
+    const r = change(state);
+    if (!r.ok) return r;
+    const saved = saveBoardState_(JSON.stringify(state), cur.updatedAt || '');
+    if (saved.conflict) continue;
+    if (!saved.ok) return saved;
+    try { logScanEvents_(r.events || []); } catch (e) { /* the board is already saved */ }
+    delete r.events;
+    return r;
+  }
+  return { ok: false, error: 'The board kept changing — try again' };
+}
+
+/** Takes a pick list's own pallets off the board: its cartons are on a parcel pallet now. */
+function takePalletsOffBoard_(ord, ids, palletNumber, by) {
+  return changeBoard_(state => {
+    const colName = {};
+    (state.columns || []).forEach(c => { colName[c.id] = c.name; });
+    const gone = state.pallets.filter(p => p && ids.indexOf(String(p.id)) !== -1 && normalizeOrderNumber_(p.orderNumber) === ord);
+    state.pallets = state.pallets.filter(p => gone.indexOf(p) === -1);
+    const now = Date.now();
+    return { ok: true, removed: gone.length, events: gone.map((p, i) => ({
+      id: 'evt-' + now + '-pcl-' + i + '-' + String(p.id).slice(-6), time: now, action: 'COMBINE', slp: p.slp || '', orderNumber: ord,
+      fromLane: colName[p.columnId] || '', toLane: palletNumber, doubleStacked: Boolean(p.doubleStacked), carrier: p.carrier || '',
+      destination: p.destination || '', dockNumber: p.dockNumber || '', device: 'Pick Planner', user: by })) };
   });
 }
 
-/** Closes a parcel pallet (the packer prints its label); the next scan for that carrier starts a new one. */
-function closeParcelPallet_(palletNumber, by) {
+// Parcel pallets loaded straight from packing are kept in this location, so they take no staging spot.
+// The pages know it by its name; "small parcel" keeps regular orders out of it on a page not refreshed yet.
+const LOADING_LANE_ = 'LOADING';
+const DEFAULT_DOCKS_ = ['DOCK-01', 'DOCK-02', 'DOCK-03', 'DOCK-04', 'DOCK-05', 'DOCK-06', 'DOCK-07', 'DOCK-08', 'DOCK-09', 'DOCK-10', 'DOCK-11', 'DOCK-12'];
+
+/**
+ * Load now: a parcel pallet goes from packing (or from its lane) straight to a dock. An open one is closed first.
+ * It is at the dock, not shipped: it ships with the dock when the truck leaves, like every other pallet.
+ * All its pallets go: the ones staged already move, the others are added.
+ * opts: { by, pallets }
+ */
+function loadParcelPallet_(palletNumber, dock, opts) {
   const pn = normalizeOrderNumber_(palletNumber);
+  const door = String(dock || '').trim().toUpperCase().slice(0, 30);
+  const by = String((opts && opts.by) || '').trim().slice(0, 80);
+  if (!door) return { ok: false, error: 'Which dock?' };
+  const row = readOrderRows_(getOrdersSheet_()).find(r => normalizeOrderNumber_(r[0]) === pn);
+  const order = row && isParcelPalletNumber_(pn) ? rowToOrder_(row) : null;
+  if (!order) return { ok: false, error: 'No parcel pallet ' + pn };
+  if (order.status === 'Cancelled') return { ok: false, error: pn + ' is cancelled' };
+  let view = parcelPalletView_(order);
+  if (!view.orders.length) return { ok: false, error: pn + ' is empty' };
+  const count = opts && opts.pallets != null ? opts.pallets : null;
+  if (view.status === 'open' || count != null) {
+    const c = closeParcelPallet_(pn, by, count);
+    if (!c.ok) return c;
+    view = c.pallet;
+  }
+  const r = changeBoard_(state => {
+    const gone = (state.shippedPallets || []).filter(s => s && normalizeOrderNumber_(s.orderNumber) === pn);
+    if (!Array.isArray(state.columns)) state.columns = [];
+    const now = Date.now();
+    let lane = state.columns.find(c => c && String(c.name || '').trim().toUpperCase() === LOADING_LANE_);
+    if (!lane) { lane = { id: 'col-loading', name: LOADING_LANE_, capacity: 50, smallParcel: true }; state.columns.push(lane); }
+    const mine = state.pallets.filter(p => p && normalizeOrderNumber_(p.orderNumber) === pn);
+    const from = {};
+    mine.forEach(p => { from[p.id] = (state.columns.find(c => c.id === p.columnId) || {}).name || ''; });
+    const labels = mine.concat(gone).map(p => String(p.slp || '').toUpperCase());
+    for (let n = 1; mine.length + gone.length < view.pallets; n++) {
+      const slp = pn + '-' + String(n).padStart(2, '0');
+      if (labels.indexOf(slp) !== -1) continue;
+      const p = { id: 'plt-' + now + '-' + n + Math.random().toString(36).slice(2, 6), slp, orderNumber: pn, carrier: view.carrier,
+        destination: '', notes: '', doubleStacked: false, createdAt: now, history: [] };
+      from[p.id] = 'PACKING';
+      mine.push(p);
+      state.pallets.push(p);
+    }
+    if (!mine.length) return { ok: false, error: pn + ' already shipped' };
+    mine.forEach(p => {
+      p.columnId = lane.id;
+      p.dockNumber = door;
+      p.history = (Array.isArray(p.history) ? p.history : []).concat({ time: now, text: 'Load now: ' + from[p.id] + ' → ' + door + (by ? ' by ' + by : '') });
+    });
+    return { ok: true, events: mine.map((p, i) => ({ id: 'evt-' + now + '-load-' + i + '-' + String(p.id).slice(-6), time: now, action: 'DOCK', slp: p.slp || '',
+      orderNumber: pn, fromLane: from[p.id], toLane: door, doubleStacked: Boolean(p.doubleStacked), carrier: p.carrier || '', destination: p.destination || '',
+      dockNumber: door, device: 'Pick Planner', user: by })) };
+  });
+  // closed but not on the board: the page shows it as closed, with Load now to try again
+  view.dock = r.ok ? door : '';
+  view.lane = r.ok ? LOADING_LANE_ : '';
+  return r.ok ? { ok: true, pallet: view } : { ok: false, error: r.error, pallet: view };
+}
+
+/**
+ * Closes a PCL (the packer prints its labels); the next scan for that carrier starts a new one.
+ * pallets: how many pallets its pick lists were packed on (one label each). A closed PCL can be sent again to change it.
+ */
+function closeParcelPallet_(palletNumber, by, pallets) {
+  const pn = normalizeOrderNumber_(palletNumber);
+  const count = pallets == null || pallets === '' ? null : Number(pallets);
+  if (count != null && !(Math.floor(count) === count && count >= 1 && count <= PCL_MAX_PALLETS_)) return { ok: false, error: 'Pallets: 1 to ' + PCL_MAX_PALLETS_ };
   return withOrdersLocked_(ctx => {
     const i = ctx.index[pn];
     if (i == null || !isParcelPalletNumber_(pn)) return { ok: false, error: 'No parcel pallet ' + pn };
     const r = ctx.rows[i];
     if (!parseCombined_(r[ctx.col.combinedOrders]).length) return { ok: false, error: pn + ' is empty' };
+    if (count != null) {
+      const onBoard = (Number(r[ctx.col.palletsOnFloor]) || 0) + (Number(r[ctx.col.palletsShipped]) || 0);
+      if (count < onBoard) return { ok: false, error: pn + ' has ' + onBoard + ' pallets on the staging board already' };
+      r[ctx.col.pallets] = count;
+    }
     r[ctx.col.combineStatus] = 'closed';
+    if (!r[ctx.col.readyAt]) r[ctx.col.readyAt] = ctx.now;   // packing done: the pallets are entered here
     r[ctx.col.updatedAt] = ctx.now;
     if (by) r[ctx.col.enteredBy] = String(by).slice(0, 80);
     ctx.save(i);
@@ -951,14 +1107,23 @@ function removeFromParcelPallet_(palletNumber, orderNumber, by) {
   });
 }
 
-/** Open parcel pallets, and the ones closed in the last 2 days (for reprinting labels). */
+/** Open parcel pallets, and the ones closed in the last 2 days (for reprinting labels) with where they are; the docks to load at. */
 function listParcelPallets_() {
   const sheet = getOrdersSheet_();
   const since = Date.now() - 2 * 86400000;
   const pallets = readOrderRows_(sheet).filter(r => isParcelPalletNumber_(r[0])).map(rowToOrder_)
     .filter(o => o.status !== 'Cancelled' && (o.combineStatus === 'open' || (Date.parse(o.updatedAt) || 0) >= since))
     .map(parcelPalletView_);
-  return { ok: true, pallets };
+  let state = {};
+  try { const b = loadBoardState_(); state = b.ok && b.stateJson ? JSON.parse(b.stateJson) : {}; } catch (e) { /* the list works without the board */ }
+  const progress = boardProgress_(state);
+  pallets.forEach(p => {
+    const g = progress[normalizeOrderNumber_(p.orderNumber)];
+    if (!g) return;
+    p.lane = g.lanes.join(', '); p.shipped = !g.staged && g.shipped >= p.pallets;
+    p.dock = g.staged && g.atDock === g.staged && g.staged + g.shipped >= p.pallets ? g.docks.join(', ') : '';   // all of it is at a dock
+  });
+  return { ok: true, pallets, docks: Array.isArray(state.docks) && state.docks.length ? state.docks : DEFAULT_DOCKS_ };
 }
 
 function rowToOrder_(row) {
@@ -1423,7 +1588,10 @@ function syncFloorToOrders_(progress) {
   rows.forEach(r => {
     const ord = normalizeOrderNumber_(r[0]);
     if (!isParcelPalletNumber_(ord) || r[col.status] === 'Cancelled') return;
-    palletDay[ord] = boardShippedDay_(progress[ord]) || String(r[shippedCol] || '');
+    // …and a PCL of several pallets shipped when none is left: not on the floor, and none still to stage
+    const g = progress[ord];
+    if (g && g.shipped > 0 && (g.staged > 0 || g.shipped < (Number(r[col.pallets]) || 1))) { palletDay[ord] = ''; return; }
+    palletDay[ord] = boardShippedDay_(g) || String(r[shippedCol] || '');
   });
   const memberDay = r => {
     const ps = listField_(r[col.combinedInto]).map(normalizeOrderNumber_).filter(n => Object.prototype.hasOwnProperty.call(palletDay, n));
@@ -1432,7 +1600,10 @@ function syncFloorToOrders_(progress) {
   };
   const shippedBlock = rows.map(r => {
     const ord = normalizeOrderNumber_(r[0]);
-    const day = boardShippedDay_(ord ? progress[ord] : null) || memberDay(r);
+    const p = ord ? progress[ord] : null;
+    // Packed on more pallets than shipped so far: part shipped, no Shipped Date yet
+    if (p && p.shipped > 0 && p.shipped < (Number(r[col.palletsFinal]) || Number(r[col.palletsPacked]) || 0)) return [r[shippedCol]];
+    const day = boardShippedDay_(p) || memberDay(r);
     const cur = String(r[shippedCol] || '');
     if (!day || cur === day) return [r[shippedCol]];
     shippedChanged++;
@@ -1442,6 +1613,44 @@ function syncFloorToOrders_(progress) {
   if (shippedChanged) sheet.getRange(2, shippedCol + 1, shippedBlock.length, 1).setNumberFormat('@').setValues(shippedBlock);
   if (changed || shippedChanged) SpreadsheetApp.flush();
   return changed + shippedChanged;
+}
+
+/** Staging page, "That's all": the order has this many pallets in all, whatever CS or packing entered. */
+function setFinalPallets_(orderNumber, count) {
+  const ord = normalizeOrderNumber_(orderNumber), n = Number(count);
+  if (!ord) return { ok: false, error: 'Order # is missing' };
+  if (!(Math.floor(n) === n && n >= 1 && n <= 999)) return { ok: false, error: 'Pallets: 1 to 999' };
+  if (isParcelPalletNumber_(ord)) return { ok: false, error: 'Change the pallets of a PCL in the Pick Planner' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const i = readOrderRows_(sheet).findIndex(r => normalizeOrderNumber_(r[0]) === ord);
+    if (i === -1) return { ok: false, error: 'Order ' + ord + ' not found' };
+    sheet.getRange(i + 2, ORDER_FIELDS_.findIndex(f => f.key === 'palletsFinal') + 1).setNumberFormat('0').setValue(n);
+    SpreadsheetApp.flush();
+    // All of them shipped already: the Shipped Date can be written now
+    const board = loadBoardState_();
+    if (board.ok && board.stateJson) syncFloorToOrders_(boardProgress_(JSON.parse(board.stateJson)));
+    return { ok: true, orderNumber: ord, palletsFinal: n };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** { ORDER: true } for orders packed on more pallets than shipped so far, and not closed by a Shipped Date or the WMS. */
+function partShippedOrders_(state) {
+  const out = {};
+  const sheet = ACTIVE_WH_.ordersSheet && SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet);
+  if (!sheet) return out;
+  const progress = boardProgress_(state);
+  readOrderRows_(sheet).map(rowToOrder_).forEach(o => {
+    const p = progress[normalizeOrderNumber_(o.orderNumber)];
+    if (p && p.shipped > 0 && p.shipped < (o.palletsFinal || o.palletsPacked || 0) && o.status !== 'Cancelled' && !o.shippedDate && !o.wmsShippedAt) out[normalizeOrderNumber_(o.orderNumber)] = true;
+  });
+  return out;
 }
 
 /** YYYY-MM-DD (warehouse time) of the last pallet shipped on the board, or '' when none shipped. */
@@ -3072,18 +3281,28 @@ function setPickStatus_(listId, status, by, pallets, driver) {
     const rows = readPickRows_(sheet);
     const doc = readPickDoc_(rows, 'status');
     const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
+    const wasPacked = Boolean(map[id] && map[id].s === 'packed');
     if (st === 'waiting') delete map[id];
     else {
       const prev = map[id] && typeof map[id] === 'object' ? map[id] : {};
       const now = new Date().toISOString(), who = pickText_(by);
       const e = Object.assign({}, prev, { s: st, by: who, at: now, pallets: qty });
+      const packedBefore = prev.s === 'packed' && st === 'packed' ? prev.packedAt : '';
       const d = pickText_(driver).trim();
       if (d) e.driver = d.slice(0, 80);
       const step = { picking: 'assigned', picked: 'picked', packed: 'packed' }[st];
       e[step + 'At'] = now; e[step + 'By'] = who;
+      if (packedBefore) e.packedAt = packedBefore;   // a corrected pallet qty: packing was done when it was first entered
       map[id] = e;
     }
     writePickDoc_(sheet, rows, 'status', map);
+    if (st === 'packed' || wasPacked) {
+      // The pick status is saved either way; the next packed list fills in what is missing here
+      try {
+        const plan = readPickDoc_(rows, 'plan');
+        syncReadyToOrders_(map, plan && plan.value && plan.value.lists, id);
+      } catch (err) { console.error('Order ready date for ' + id + ' not written: ' + err); }
+    }
     SpreadsheetApp.flush();
     return { ok: true, status: map };
   } catch (err) {
@@ -3091,6 +3310,60 @@ function setPickStatus_(listId, status, by, pallets, driver) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Order Intake's Order Ready At / Pallets Packed, from the pick statuses. The order of listId is brought up to date:
+ * filled when all its pick lists are packed, emptied when one goes back. Other packed orders only get a missing
+ * ready time (e.g. packed before this column existed); their pallet qty is left alone, so orders that shipped
+ * earlier don't turn into part shipped. The caller holds the lock.
+ */
+function syncReadyToOrders_(map, lists, listId) {
+  if (!ACTIVE_WH_.ordersSheet) return;
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet);
+  if (!sheet || sheet.getLastRow() < 2) return;
+  getOrdersSheet_();   // adds the headers to an older tab
+  const orderOf = {}, idsOf = {};
+  const put = (id, order) => {
+    const ord = normalizeOrderNumber_(order);
+    if (!ord || orderOf[id]) return;
+    orderOf[id] = ord;
+    (idsOf[ord] = idsOf[ord] || []).push(id);
+  };
+  (Array.isArray(lists) ? lists : []).forEach(l => { if (l && l.id) put(String(l.id), l.order); });
+  // Lists no longer in the plan: the id is the order number, "DN123#2" for a part. An order still in the plan goes by the plan.
+  const inPlan = Object.assign({}, idsOf);
+  Object.keys(map).concat(listId).forEach(id => {
+    const ord = String(id).replace(/#\d+$/, '');
+    if (!inPlan[normalizeOrderNumber_(ord)]) put(id, ord);
+  });
+  const target = orderOf[listId] || normalizeOrderNumber_(String(listId).replace(/#\d+$/, ''));
+  const col = {};
+  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+  const rows = readOrderRows_(sheet);
+  let changed = false;
+  const block = rows.map(r => {
+    const ord = normalizeOrderNumber_(r[0]);
+    const cur = [r[col.readyAt], r[col.palletsPacked]];
+    const ids = ord && idsOf[ord];
+    if (!ids && ord !== target) return cur;
+    const all = (ids || []).map(id => map[id]);
+    const done = all.length > 0 && all.every(e => e && e.s === 'packed');
+    const ms = done ? Math.max.apply(null, all.map(e => Date.parse(e.packedAt || e.at) || 0)) : 0;
+    const at = ms ? new Date(ms) : '';
+    if (ord !== target) {
+      if (cur[0] || !at) return cur;
+      changed = true;
+      return [at, cur[1]];
+    }
+    changed = true;
+    // 0 pallets (packed on a combined parcel pallet): the count is on the PCL
+    return [at, done ? all.reduce((n, e) => n + (Number(e.pallets) || 0), 0) || '' : ''];
+  });
+  if (!changed) return;
+  sheet.getRange(2, col.readyAt + 1, block.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+  sheet.getRange(2, col.palletsPacked + 1, block.length, 1).setNumberFormat('0');
+  sheet.getRange(2, col.readyAt + 1, block.length, 2).setValues(block);
 }
 
 /**

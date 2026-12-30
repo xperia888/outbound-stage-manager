@@ -805,7 +805,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.71';
+    const APP_VERSION = '1.72';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1075,7 +1075,12 @@
         const onFloor = {}, out = {};
         pallets.forEach(p => { const o = norm(p.orderNumber); if (o) onFloor[o] = (onFloor[o] || 0) + 1; });
         shipped.forEach(p => { const o = norm(p.orderNumber); if (o) out[o] = (out[o] || 0) + 1; });
-        const done = o => out[o] > 0 && !onFloor[o];
+        // Fewer pallets shipped than packing entered in the Pick Planner: not done (a Shipped date or the WMS closes it)
+        const part = new Set(intakeOrders.filter(o => {
+            const n = out[norm(o.orderNumber)] || 0, d = dayKey(o.shippedDate);
+            return n > 0 && n < (Number(o.palletsFinal) || Number(o.palletsPacked) || 0) && !o.wmsShippedAt && !(d && d <= today);
+        }).map(o => norm(o.orderNumber)));
+        const done = o => out[o] > 0 && !onFloor[o] && !part.has(o);
         const due = [], late = [];
         const parcelLate = Boolean(board && board.shipTodaySettings && board.shipTodaySettings.parcelLate);
         let lateParcel = 0;
@@ -1174,7 +1179,10 @@
         renderLaneFlashBanner();
         if (!board) return;
         tilesNow = new Set();
-        const cols = board.columns;
+        // LOADING (parcel pallets sent straight from packing to a dock) is not floor space: its pallets show at their dock only
+        const isLoading = c => norm(c.name) === 'LOADING';
+        const loadingIds = new Set(board.columns.filter(isLoading).map(c => c.id));
+        const cols = board.columns.filter(c => !isLoading(c));
         const pallets = board.pallets;
         const colByName = new Map(cols.map(c => [norm(c.name), c]));
         const colById = new Map(cols.map(c => [c.id, c]));
@@ -1204,7 +1212,7 @@
         parcelColIds = new Set(cols.filter(c => c.smallParcel || sideNames.has(norm(c.name))).map(c => c.id));
         parcelOf = findParcelPallets(pallets, colById);
         const parcelPallets = pallets.filter(p => parcelOf.has(p.id));
-        const overflow = parcelPallets.filter(p => !parcelColIds.has(p.columnId));
+        const overflow = parcelPallets.filter(p => !parcelColIds.has(p.columnId) && !loadingIds.has(p.columnId));
         const parcelCap = cols.filter(c => parcelColIds.has(c.id)).reduce((t, c) => t + (Number(c.capacity) || 0), 0);
         const parcelUsed = cols.filter(c => parcelColIds.has(c.id)).reduce((t, c) => t + floorSpotsUsed(palletsIn(c.id)), 0);
         const parcelState = overflow.length || (parcelCap && parcelUsed >= parcelCap) ? 'full' : parcelCap && parcelUsed / parcelCap >= 0.8 ? 'fill' : '';
@@ -1223,7 +1231,7 @@
         const t = dwellThresholds();
         const dw = (l, icon) => `<span class="dw ${l}${levels[l].length ? '' : ' zero'}" title="${{ warning: 'Aging', overdue: 'Overdue', overweek: 'Over a week' }[l]}"><i>${icon}</i>${levels[l].length}</span>`;
         document.getElementById('kpis').innerHTML = `
-            <div class="kpi"><div class="label">Pallets staged</div><div class="value">${pallets.length}</div></div>
+            <div class="kpi"><div class="label">Pallets staged</div><div class="value">${pallets.filter(p => !loadingIds.has(p.columnId)).length}</div></div>
             <div class="kpi"><div class="label">Floor spots used</div><div class="value">${usedSpots}<small> / ${totalSpots}</small></div>
                 <div class="meter"><i style="width:${Math.min(100, pct)}%"></i></div></div>
             <div class="kpi"><div class="label">Open orders</div><div class="value">${orders.size}</div></div>

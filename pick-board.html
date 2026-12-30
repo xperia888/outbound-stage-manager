@@ -292,7 +292,7 @@ body.hide-lists #listsWrap, body.hide-lists #gtabs { display: none; }
   <div class="plh"><h3>Pick lists by group</h3><span class="sub">summary cards and the three group cards</span><button class="sw" id="tLists" type="button" aria-pressed="false"><span class="dot"></span>Hide pick lists</button></div>
   <div id="listsWrap">
   <div class="summary" id="summary"></div>
-  <div class="legend"><span><span class="chip" style="background:var(--accent);color:#1B1400;font-weight:700">NEXT</span> the list each group or sub-team picks next</span><span id="lgGroup" hidden><span class="chip" style="border-left:3px solid var(--info)">bar</span> lists with the same item, picked back to back</span><span>Overview only: Picking / Picked / Packed come from the Scan Station in the Pick Planner.</span></div>
+  <div class="legend"><span><span class="chip" style="background:var(--accent);color:#1B1400;font-weight:700">NEXT</span> the list each group picks next</span><span id="lgGroup" hidden><span class="chip" style="border-left:3px solid var(--info)">bar</span> lists with the same item, picked back to back</span><span>Overview only: Picking / Picked / Packed come from the Scan Station in the Pick Planner.</span></div>
   <div class="qinfo" id="qInfo" aria-live="polite"></div>
   <div class="board" id="board"></div>
   <div class="notes">
@@ -300,7 +300,7 @@ body.hide-lists #listsWrap, body.hide-lists #gtabs { display: none; }
     <ul>
       <li><b>One set of pick lists.</b> The planner turns Order Intake orders into pick lists (the order number is the pick list number) and assigns pickers by group. This board shows those same lists, in the same priority order, from the same rules file.</li>
       <li><b>Status comes from the Scan Station.</b> Assign, Finish picking and Packing scans in the Pick Planner show here, and their times feed the leaderboards, the hourly charts and the exceptions. Signed in, both pages read the Pick Plan tab in the Google Sheet, so every device sees the same lists and statuses (the board refreshes every 20 seconds).</li>
-      <li><b>Every group:</b> previous-day lists first, oldest first. <b>Etek:</b> every VCDF order cuts in ahead of everything, then LTL (FRD date, carrier, SKU count) split across sub-teams ① and ②, then Drop: TikTok, all others. <b>MFYC:</b> Pena, SS scan, all others. <b>SS:</b> VC / B2C / THD, AVC, Repack, all others, Vira last.</li>
+      <li><b>Every group:</b> previous-day lists first, oldest first. <b>Etek:</b> every VCDF order cuts in ahead of everything, then LTL (FRD date, carrier, SKU count), then Drop: TikTok, all others. <b>MFYC:</b> Pena, SS scan, all others. <b>SS:</b> VC / B2C / THD, AVC, Repack, all others, Vira last.</li>
       <li><b>Not in Order Intake yet:</b> SKU count and item data, so LTL's 3rd key and "Group same item" have nothing to work with for now.</li>
     </ul>
   </div>
@@ -460,8 +460,10 @@ function render() {
   const hit = o => !q || [o.pl, o.order, o.channel, o.carrier, o.frd, o.picker, ui.groupItems ? o.item : ''].join(' ').toLowerCase().includes(q);
   let totL = 0, totC = 0, prevL = 0, cutL = 0, picking = 0;
   const cols = PR.GROUPS.map(g => {
-    const lanes = PR.arrange(g, lists.filter(o => o.group === g.id), { groupItems: ui.groupItems });
-    const all = lanes.flatMap(l => l.items), next = PR.nextMap(g, lanes, st);
+    // LTL sub-teams only in an automatically scheduled plan (its lists have start times)
+    const split = !!g.teams && PR.AUTO_SCHEDULE_READY && lists.some(o => o.start);
+    const lanes = PR.arrange(g, lists.filter(o => o.group === g.id), { groupItems: ui.groupItems, teams: split });
+    const all = lanes.flatMap(l => l.items), next = PR.nextMap(g, lanes, st, split);
     const d = all.filter(o => st(o) === 'picked').length, p = all.filter(o => st(o) === 'picking').length;
     const ctn = all.reduce((s, o) => s + o.cartons, 0), ctnLeft = all.filter(o => st(o) !== 'picked').reduce((s, o) => s + o.cartons, 0);
     totL += all.length - d; totC += ctnLeft; picking += p;
@@ -481,7 +483,7 @@ function render() {
         <span class="meta">${chips(o, l, g)}</span></li>`;
     };
     const view = ui.horiz ? lanes.flatMap(l => {
-      if (l.ltl && g.teams) return g.teams.map(t => ({ ...l, ltl: false, team: t, t: `LTL ${PR.TEAM_MARK[t]} sub-team`, rule: 'FRD date · Carrier · SKU count', items: l.items.filter(o => o.team === t) }));
+      if (l.ltl && split) return g.teams.map(t => ({ ...l, ltl: false, team: t, t: `LTL ${PR.TEAM_MARK[t]} sub-team`, rule: 'FRD date · Carrier · SKU count', items: l.items.filter(o => o.team === t) }));
       if (l.subs) { const subs = [...new Set(l.items.map(o => o.sub))].sort(); if (subs.length) return subs.map(sb => ({ ...l, subs: null, t: `${l.t} · ${l.subs[sb]}`, rule: `Sub-step ${sb + 1}`, items: l.items.filter(o => o.sub === sb) })); }
       return [l];
     }) : lanes;
@@ -493,7 +495,7 @@ function render() {
       if ((q || ui.kf) && !shown.length) return '';
       matches += shown.length;
       let body = '';
-      if (l.ltl && g.teams) {
+      if (l.ltl && split) {
         body = g.teams.map(t => { lastG = null; const mine = shown.filter(o => o.team === t), tAll = l.items.filter(o => o.team === t);
           if (q && !mine.length) return '';
           return `<li class="sub team-h"><span class="mini">${t}</span>LTL ${PR.TEAM_MARK[t]} sub-team<span class="c">${tAll.filter(o => st(o) !== 'picked').reduce((s, o) => s + o.cartons, 0)} ctn left</span></li>` + mine.map(o => row(o, l)).join(''); }).join('');
@@ -509,10 +511,10 @@ function render() {
     }).join('');
     groupHits[g.id] = matches;
     const crew = (feed.pickers || []).filter(x => PR.groupsOf(x).includes(g.id));
-    const teams = g.teams ? `<div class="teams">${g.teams.map(t => { const id = Object.keys(next).find(k => next[k] === t); const o = all.find(x => x.id === id); const who = crew.filter(x => x.team === t).map(x => x.name).join(', ');
+    const teams = split ? `<div class="teams">${g.teams.map(t => { const id = Object.keys(next).find(k => next[k] === t); const o = all.find(x => x.id === id); const who = crew.filter(x => x.team === t).map(x => x.name).join(', ');
       return `<span class="team" title="${esc(who)}"><span class="lbl">LTL ${PR.TEAM_MARK[t]} next</span><b>${esc(o ? o.pl : 'done')}</b></span>`; }).join('')}</div>` : '';
     return `<article class="col ${g.id === ui.tab ? 'on' : ''} ${ui.horiz ? 'h' : ''}" style="--gc:${COLORS[g.id]}">
-      <div class="col-h"><div class="row1"><h2>${esc(g.name)}<small>Picker Group</small></h2><span class="kind">${esc(g.kind)}</span><span class="crew" title="${esc(crew.map(x => x.name).join(', '))}">${crew.length} picker${crew.length === 1 ? '' : 's'}${g.teams ? ' · 2 sub-teams' : ''}</span></div>
+      <div class="col-h"><div class="row1"><h2>${esc(g.name)}<small>Picker Group</small></h2><span class="kind">${esc(g.kind)}</span><span class="crew" title="${esc(crew.map(x => x.name).join(', '))}">${crew.length} picker${crew.length === 1 ? '' : 's'}${split ? ' · 2 sub-teams' : ''}</span></div>
       <div class="stats"><span><b>${all.length - d}</b> lists left</span><span><b>${ctnLeft}</b> of ${ctn} ctn left</span><span><b>${p}</b> picking</span></div>
       <div class="prog"><i class="d" style="width:${all.length ? d / all.length * 100 : 0}%"></i><i class="p" style="width:${all.length ? p / all.length * 100 : 0}%"></i></div>${teams}</div>
       <div class="lanes">${lanesHtml || `<div class="empty">${q ? 'No match in ' + esc(g.name) : ui.kf ? 'None here' : 'No lists for this group'}</div>`}</div></article>`;

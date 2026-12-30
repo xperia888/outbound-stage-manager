@@ -35,10 +35,12 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     ok(cx.ok, 'cancel DN-X9');
 
     const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, args: ['--no-sandbox'] } : {});
-    const mk = async (name) => {
+    // Automatic scheduling is locked off in pick-rules.js. Most checks below still test it, so those pages get it unlocked;
+    // mk(name, true) opens the pages as they are on the floor.
+    const mk = async (name, asIs) => {
       const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 } });
       await ctx.addInitScript(n => { if (!localStorage.getItem('outbound_intake_code_v1')) { localStorage.setItem('outbound_intake_code_v1', 'ont-e2e'); localStorage.setItem('outbound_intake_user', n); } }, name);
-      await ctx.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); const ct = f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8'; r.fulfill({ body: fs.readFileSync(f), contentType: ct }); });
+      await ctx.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); const ct = f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8'; let body = fs.readFileSync(f); if (!asIs && f.endsWith('pick-rules.js')) body = String(body).replace('AUTO_SCHEDULE_READY = false', 'AUTO_SCHEDULE_READY = true'); r.fulfill({ body, contentType: ct }); });
       await ctx.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));
       await ctx.route('https://script.google.com/**', async r => { const res = await fetch(`http://127.0.0.1:${PORT}/exec`, { method: 'POST', body: r.request().postData() }); r.fulfill({ body: await res.text(), contentType: 'application/json' }); });
       const page = await ctx.newPage(); page.errs = []; page.on('pageerror', e => page.errs.push(String(e))); page.on('dialog', d => d.accept());
@@ -195,7 +197,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
     await board.click('#tLive'); await sleep(1000);
     ok((await board.$$eval('li.pl', els => els.map(e => e.dataset.id))).join(',') === 'DN-P1', 'manual assignment can be undone');
     // sign-in box when no code
-    const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); r.fulfill({ body: fs.readFileSync(f), contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
+    const fresh = await browser.newContext(); await fresh.route('http://pick.test/**', r => { const f = path.join(REPO, new URL(r.request().url()).pathname); let body = fs.readFileSync(f); if (f.endsWith('pick-rules.js')) body = String(body).replace('AUTO_SCHEDULE_READY = false', 'AUTO_SCHEDULE_READY = true'); r.fulfill({ body, contentType: f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8' }); });
     await fresh.route('https://fonts.googleapis.com/**', r => r.fulfill({ body: '', contentType: 'text/css' }));
     await fresh.addInitScript(() => { if (!localStorage.getItem('opp.settings')) localStorage.setItem('opp.settings', JSON.stringify({ autoSchedule: true })); });
     const fp = await fresh.newPage(); const ferr = []; fp.on('pageerror', e => ferr.push(String(e)));
@@ -300,6 +302,72 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       ok(sw <= 0, `Released orders fits ${w}px without sideways scrolling (${sw})`);
     }
     await fp.setViewportSize({ width: 1440, height: 900 });
+    // As on the floor: scheduling is locked off even though the Sheet and this PC have it saved as on
+    {
+      const lp = await mk('Floor Lead', true);
+      await lp.goto('http://pick.test/pick-planner.html'); await sleep(1500);
+      const sheetOn = await lp.evaluate(() => JSON.parse(localStorage.getItem('opp.settings')).autoSchedule);
+      const groups0 = await lp.evaluate(() => { const p = JSON.parse(localStorage.getItem('opp.pickers')).find(x => x.name === 'Ana P.'); return p && String(p.groups || p.group); });
+      await lp.evaluate(() => {
+        const g = k => JSON.parse(localStorage.getItem(k) || 'null'), set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+        const d = g('opp.data'), base = d.orders.find(o => o.orderNumber === 'DN-A1');
+        d.orders = [['DN-L1', 700, ''], ['DN-L2', 90, 'Ana P.'], ['DN-L3', 80, '']].map(([orderNumber, cartons, picker]) => ({ ...base, orderNumber, cartons, picker }));
+        d.arranged = d.orders.map(o => o.orderNumber); d.adjust = {}; d.runs = [];
+        set('opp.data', d); set('opp.mode', 'offline'); set('opp.settings', { ...g('opp.settings'), autoSchedule: true }); set('pg.status', {}); set('opp.packed', {}); set('opp.pickinfo', {});
+      });
+      await lp.reload(); await sleep(500);
+      const feed = await lp.evaluate(() => JSON.parse(localStorage.getItem('pg.feed')).lists);
+      ok(sheetOn === false && feed.length === 3 && feed.every(l => !l.start && l.pl === l.order), 'locked: a saved "on" is ignored, nothing is scheduled or split: ' + feed.map(l => l.pl).join(','));
+      await lp.click('nav.tabs button[data-view="rules"]');
+      ok(await lp.$eval('#s-autoSchedule', e => e.disabled && !e.checked) && /Locked off/.test(await lp.textContent('#v-rules')), 'locked: the switch in Rules is off and greyed out');
+      await lp.screenshot({ path: path.join(OUT, 'locked-rules.png') });
+      const groups1 = await lp.evaluate(() => { const p = JSON.parse(localStorage.getItem('opp.pickers')).find(x => x.name === 'Ana P.'); return p && String(p.groups || p.group); });
+      ok(groups0 && groups1 === groups0, "an Etek order with Ana P. as picker doesn't change her groups: " + groups0 + ' → ' + groups1);
+      const state = () => lp.evaluate(() => (JSON.parse(localStorage.getItem('pg.status') || '{}'))['DN-L2'] || 'waiting');
+      await lp.click('nav.tabs button[data-view="scan"]'); await lp.click('[data-smode="auto"]');
+      for (let i = 0; i < 2; i++) { await lp.fill('#scanIn', 'DN-L2'); await lp.press('#scanIn', 'Enter'); await sleep(300); }
+      ok(await state() === 'waiting' && /Assign to Ana P\./.test(await lp.textContent('#presetDriver')) && await lp.evaluate(() => document.activeElement.id === 'scanIn'), 'a list with a picker already set is not assigned by scanning (even twice): that picker is offered');
+      await lp.screenshot({ path: path.join(OUT, 'locked-preset.png') });
+      await lp.click('#presetDriver'); await sleep(300);
+      const drv = await lp.evaluate(() => (JSON.parse(localStorage.getItem('opp.pickinfo')) || {})['DN-L2']);
+      ok(await state() === 'picking' && drv.driver === 'Ana P.', 'one tap assigns it');
+      await lp.fill('#scanIn', 'DN-L1'); await lp.press('#scanIn', 'Enter'); await sleep(200);
+      ok(!(await lp.$('#presetDriver')) && !!(await lp.$('.drivers button')), 'a list without a picker shows only the drivers');
+      const lb = await lp.context().newPage(); lb.errs = []; lb.on('pageerror', e => lb.errs.push(String(e)));
+      await lb.goto('http://pick.test/pick-board.html'); await sleep(1500);
+      ok(!/sub-team/.test(await lb.textContent('#board')) && (await lb.$$('li.pl')).length > 0, 'board: LTL is one list, no sub-teams');
+      ok(lp.errs.length + lb.errs.length === 0, 'no page errors with scheduling locked ' + lp.errs.concat(lb.errs).join(' | '));
+      await lp.context().close();
+    }
+    // Big orders: auto-scheduling on splits them; off keeps one order = one picklist, except splits already on the floor
+    {
+      const bp = await mk('Split Test');
+      await bp.goto('http://pick.test/pick-planner.html'); await sleep(1500);
+      const lists = async (auto, status) => {
+        await bp.evaluate(([auto, status]) => {
+          const g = k => JSON.parse(localStorage.getItem(k) || 'null'), set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+          const d = g('opp.data'), big = (n, picker = '') => ({ ...d.orders[0], orderNumber: n, cartons: 700, picker, carrier: 'Saia' });
+          d.orders = [big('DN-BIG1'), big('DN-BIG2'), big('DN-BIG3', 'David L.')]; d.arranged = d.orders.map(o => o.orderNumber); d.adjust = {}; d.runs = [];
+          set('opp.data', d); set('opp.mode', 'offline'); set('opp.settings', { ...g('opp.settings'), autoSchedule: auto }); set('pg.status', status); set('opp.packed', {});
+        }, [auto, status]);
+        await bp.reload(); await sleep(500);
+        return bp.evaluate(() => JSON.parse(localStorage.getItem('pg.feed')).lists.map(l => l.pl).sort().join(','));
+      };
+      const got = {}, started = { 'DN-BIG2#1': 'picking', 'DN-BIG3#2': 'picking' };
+      got.on = await lists(true, started);
+      got.after = await lists(false, { 'DN-BIG2': 'picking', 'DN-BIG2#1': 'picking' });
+      got.off = await lists(false, started);
+      await bp.click('nav.tabs button[data-view="scan"]');
+      await bp.fill('#scanIn', 'DN-BIG1-2'); await bp.press('#scanIn', 'Enter'); await sleep(200); got.slip = await bp.textContent('#v-scan .msg');
+      await bp.fill('#scanIn', 'dn-big1'); await bp.press('#scanIn', 'Enter'); await sleep(200); got.whole = /700/.test(await bp.textContent('.scan-card')) ? 700 : 0;
+      ok(/DN-BIG1-1,DN-BIG1-2/.test(got.on), 'auto-scheduling on: a big order is still split: ' + got.on);
+      ok(/^DN-BIG1,DN-BIG2-1,DN-BIG2-2/.test(got.off), 'auto-scheduling off: one order = one picklist; a split already started stays split: ' + got.off);
+      ok(/DN-BIG3-1,DN-BIG3-2/.test(got.off), 'a started split stays split when its driver was saved as the Picker');
+      ok(got.whole === 700 && /Scan DN-BIG1\./.test(got.slip), 'scanning the order number finds all 700 cartons; an old -2 slip says what to scan: ' + got.slip);
+      ok(got.after === 'DN-BIG1,DN-BIG2,DN-BIG3', 'whole order already assigned under its own number is not split: ' + got.after);
+      ok(bp.errs.length === 0, 'no page errors in the split test ' + bp.errs.join(' | '));
+      await bp.context().close();
+    }
     // Scan Station (auto-scheduling off): lead assigns a driver, driver confirms picking, packer enters pallets; all saved to the Sheet
     await planner.click('nav.tabs button[data-view="rules"]'); await planner.uncheck('#s-autoSchedule'); await sleep(300);
     ok(/Picklists/.test(await planner.textContent('nav.tabs [data-view="dash"]')), 'auto-scheduling off: Plan tab becomes Picklists');
@@ -368,9 +436,11 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       // a picklist whose order already has a picker in Order Intake: the 1st scan assigns that picker
       const preId = await planner.evaluate(() => { const r = [...document.querySelectorAll('#v-dash tbody tr')].find(tr => /Not assigned/.test(tr.textContent) && /DN-P1/.test(tr.textContent)); return r && r.querySelector('td').textContent.trim(); });
       if (preId) {
-        await planner.fill('#scanIn', preId); await planner.press('#scanIn', 'Enter'); await sleep(1000);
+        await planner.fill('#scanIn', preId); await planner.press('#scanIn', 'Enter'); await sleep(400);
+        const before = ((await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status[preId] || {}).s || 'waiting';
+        await planner.click('#presetDriver'); await sleep(1000);
         const sp = (await post({ fn: 'loadPickPlan', key: 'ont-e2e', args: [] })).status[preId] || {};
-        ok(/assigned to/.test(await planner.textContent('#v-scan .msg')) && sp.s === 'picking' && sp.driver, 'auto: 1st scan of a pre-assigned list assigns its picker: ' + sp.driver);
+        ok(/assigned to/.test(await planner.textContent('#v-scan .msg')) && before === 'waiting' && sp.s === 'picking' && sp.driver, 'auto: a list with its picker already set waits for one tap, then goes to that picker: ' + sp.driver);
       } else ok(false, 'DN-P1 not on the Picklists board as Not assigned');
       // Many lists, one driver: tap the driver once, then every scan goes to them; a packed list is left alone
       await planner.click('[data-smode="many"]');
