@@ -1037,7 +1037,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.83';
+    const APP_VERSION = '1.84';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1368,10 +1368,10 @@
      *  into that field) doesn't make the order shipped. */
     const shippedDateReached = o => /^\d{4}-\d{2}-\d{2}/.test(String(o.shippedDate || '')) && String(o.shippedDate).slice(0, 10) <= localDay(Date.now());
 
-    /** Pallets the order should have: what packing entered in the Pick Planner, else the count CS gave. */
-    const expectedPallets = o => Number(o.palletsPacked) || Number(o.pallets) || 0;
+    /** Pallets the order should have: the floor's own total, else what packing entered, else the count CS gave. */
+    const expectedPallets = o => Number(o.palletsFinal) || Number(o.palletsPacked) || Number(o.pallets) || 0;
     /** Fewer pallets shipped than packed. A Shipped date (typed by CS) or the WMS showing it shipped closes it. */
-    const isPartShipped = (o, shipped) => shipped > 0 && shipped < (Number(o.palletsPacked) || 0) && !shippedDateReached(o) && !o.wmsShippedAt;
+    const isPartShipped = (o, shipped) => shipped > 0 && shipped < (Number(o.palletsFinal) || Number(o.palletsPacked) || 0) && !shippedDateReached(o) && !o.wmsShippedAt;
     /** Floor status of an order, from the staging board's progress. */
     // ---- Combined parcel pallets (Pick Planner → Combine parcels): "PCL-UPS-1217-02" carries several pick lists ----
     const isParcelPallet = o => /^PCL-/i.test(String((o && o.orderNumber) || '').trim());
@@ -1681,7 +1681,7 @@
                     <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><div class="sub2 nw">${shipTypeCell(o)}</div></td>
                     <td class="w-cust"><div class="cust" title="${esc(o.customer)}">${esc(o.customer)}</div>${o.destination ? `<div class="sub2">${esc(o.destination)}</div>` : ''}</td>
                     <td class="w-mid">${o.reference ? `<span class="sub2">${esc(o.refType || '')}</span> <span class="mono">${esc(o.reference)}</span>` : (o.refType ? esc(o.refType) : '')}</td>
-                    <td class="num nw">${o.pallets == null ? '' : `<b>${o.pallets}</b>`}${o.cartons == null ? '' : `<div class="sub2">${o.cartons} ctn</div>`}${o.palletsPacked && Number(o.palletsPacked) !== Number(o.pallets) ? `<div class="sub2" title="Pallets entered at packing">${o.palletsPacked} packed</div>` : ''}</td>
+                    <td class="num nw">${o.pallets == null ? '' : `<b>${o.pallets}</b>`}${o.cartons == null ? '' : `<div class="sub2">${o.cartons} ctn</div>`}${o.palletsFinal ? `<div class="sub2" title="Total set by the floor on the staging page">${o.palletsFinal} by floor</div>` : ''}${o.palletsPacked && Number(o.palletsPacked) !== Number(o.pallets) ? `<div class="sub2" title="Pallets entered at packing">${o.palletsPacked} packed</div>` : ''}</td>
                     <td class="nw"><span class="chip ${st.key}">${esc(st.label)}</span>${bar}${floorText}${since}${shippedAt}</td>
                     <td>${laneCell}</td>
                     <td class="w-mid">${pickerCell(o.picker)}</td>

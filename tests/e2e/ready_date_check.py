@@ -63,7 +63,7 @@ async def main():
     proc.stdout.readline()
     try:
         base = {'customer': 'Etekcity', 'carrier': 'Saia', 'orderType': 'LTL', 'cartons': 50, 'pallets': 4}
-        call('upsertOrders', [dict(base, orderNumber=n, readyDate='2026-12-20') for n in ('A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7')], {'enteredBy': 'Amy'}, key='cs-e2e')
+        call('upsertOrders', [dict(base, orderNumber=n, readyDate='2026-12-20') for n in ('A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'B1', 'B2')], {'enteredBy': 'Amy'}, key='cs-e2e')
         # old shipped pallets: the first board load of the day archives them; part shipped orders stay on the board
         call('setPickStatus', 'A6', 'packed', 'Lee', 5); call('setPickStatus', 'A7', 'packed', 'Lee', 2)
         old = int(time.time() * 1000) - 9 * 86400000
@@ -120,8 +120,31 @@ async def main():
             await sg.evaluate("new Promise(res => loadIntakeOrders({ force: true, onDone: res }))"); await sg.wait_for_timeout(300)
             av = await sg.evaluate("availableIntakeOrders().map(o => [o.orderNumber, o.remaining])")
             record('staging page: Select Order still offers the 3 left of A1, not the shipped ones', ['A1', 3] in av and not {'A3', 'A4', 'A5'} & {x[0] for x in av}, av)
+            # The floor's own total: CS gave 4
+            async def pick(num):
+                await sg.evaluate("openOrderPickerModal()"); await sg.wait_for_timeout(500)
+                await sg.evaluate(f"selectOrderFromPicker('{num}')"); await sg.wait_for_timeout(300)
+            await pick('B1')
+            record('Select Order starts from the CS count', await sg.input_value('#order-picker-count-input') == '4' and 'from customer service' in await sg.inner_text('#order-picker-selected') and not await sg.is_visible('#order-picker-final-box'))
+            await sg.fill('#order-picker-count-input', '3')
+            record('fewer: "That\'s all" is offered', "3 pallets, not 4" in await sg.inner_text('#order-picker-final-box'), await sg.inner_text('#order-picker-final-box'))
+            await sg.check('#order-picker-final'); await sg.screenshot(path=str(OUT / 'final_add.png'))
+            await sg.click('#order-picker-add-step button[type=submit]'); await sg.wait_for_timeout(2500)
+            o = orders()['B1']; record('staged 3, total 3, CS count kept', (o['palletsFinal'], o['palletsOnFloor'], o['pallets']) == (3, 3, 4), o)
+            av = await sg.evaluate("availableIntakeOrders().map(o => o.orderNumber)"); record('it leaves Select Order', 'B1' not in av, av)
+            await pick('B2'); await sg.fill('#order-picker-count-input', '2'); await sg.click('#order-picker-add-step button[type=submit]'); await sg.wait_for_timeout(2000)
+            record('fewer without the tick: still 2 to stage', orders()['B2']['palletsFinal'] is None and ['B2', 2] in await sg.evaluate("availableIntakeOrders().map(o => [o.orderNumber, o.remaining])"))
+            await pick('B2'); await sg.screenshot(path=str(OUT / 'final_button.png'))
+            await sg.click('#order-picker-thatsall'); await sg.wait_for_timeout(1500)
+            record('"That\'s all" on a staged order sets the total', orders()['B2']['palletsFinal'] == 2, orders()['B2'])
+            await sg.reload(); await sg.wait_for_timeout(1500); await sg.evaluate("new Promise(res => loadIntakeOrders({ force: true, onDone: res }))")
+            await pick('A1'); await sg.click('#order-picker-thatsall'); await sg.wait_for_timeout(1500)
+            o = orders()['A1']; record('part shipped, no more coming: Shipped date filled', o['palletsFinal'] == 2 and o['shippedDate'] != '', o)
+            put('B1', 1); await pg.evaluate("loadOrders()"); await pg.wait_for_timeout(1500); await pg.evaluate("showView('orders')"); t = await pg.inner_text('tr[data-order="B1"]')
+            record('4th pallet after "That\'s all" still counts, list shows the floor total', '4/3 plt' in t and '3 by floor' in t, t)
+            record('no page errors (staging)', not sg.errs and not pg.errs, (sg.errs, pg.errs))
             await b.close()
-        put('A1', 3); ship('A1'); record('the rest shipped: Shipped date filled', orders()['A1']['shippedDate'] != '', orders()['A1'])
+        put('A6', 3); ship('A6'); record('the rest shipped: Shipped date filled', orders()['A6']['shippedDate'] != '', orders()['A6'])
     finally:
         proc.terminate(); site.shutdown()
     print(f'\n{sum(results)}/{len(results)} checks passed'); sys.exit(0 if all(results) else 1)
