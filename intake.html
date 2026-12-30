@@ -1384,6 +1384,8 @@
         const p = progress[norm(o.orderNumber)] || {};
         const staged = p.staged || 0, shipped = p.shipped || 0, atDock = p.atDock || 0;
         const expected = Number(o.pallets) || 0;
+        // a PCL of several pallets: shipped once all of them left
+        if (isParcelPallet(o) && shipped > 0 && staged === 0 && shipped < expected) return { key: 'partial', label: 'Part shipped' };
         if (shipped > 0 && staged === 0) return { key: 'shipped', label: 'Shipped' };
         // Shipped in the WMS ("Check WMS shipped") and nothing of it on the board: shipped
         if (o.wmsShippedAt && staged === 0 && atDock === 0) return { key: 'shipped', label: 'Shipped (WMS)' };
