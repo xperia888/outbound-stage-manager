@@ -1075,7 +1075,12 @@
         const onFloor = {}, out = {};
         pallets.forEach(p => { const o = norm(p.orderNumber); if (o) onFloor[o] = (onFloor[o] || 0) + 1; });
         shipped.forEach(p => { const o = norm(p.orderNumber); if (o) out[o] = (out[o] || 0) + 1; });
-        const done = o => out[o] > 0 && !onFloor[o];
+        // Fewer pallets shipped than packing entered in the Pick Planner: not done (a Shipped date or the WMS closes it)
+        const part = new Set(intakeOrders.filter(o => {
+            const n = out[norm(o.orderNumber)] || 0, d = dayKey(o.shippedDate);
+            return n > 0 && n < (Number(o.palletsPacked) || 0) && !o.wmsShippedAt && !(d && d <= today);
+        }).map(o => norm(o.orderNumber)));
+        const done = o => out[o] > 0 && !onFloor[o] && !part.has(o);
         const due = [], late = [];
         const parcelLate = Boolean(board && board.shipTodaySettings && board.shipTodaySettings.parcelLate);
         let lateParcel = 0;
