@@ -5,7 +5,7 @@
 
   const GROUPS = [
     { id: 'etek', name: 'Etek', kind: 'LTL + Drop', teams: ['1', '2'], lanes: [
-      { id: 'ltl', n: '1', t: 'LTL', rule: 'Sorted by ① FRD date · ② Carrier · ③ SKU count, split across 2 sub-teams', ltl: true },
+      { id: 'ltl', n: '1', t: 'LTL', rule: 'Sorted by FRD date · Carrier · SKU count', ltl: true },
       { id: 'drop', n: '2', t: 'Drop', rule: '② TikTok · ③ All others (① VCDF is in the cut-in lane)', subs: ['VCDF', 'TikTok', 'All others'] } ] },
     { id: 'mfyc', name: 'MFYC', kind: 'Drop', lanes: [
       { id: 'pena', n: '1', t: 'Pena' }, { id: 'ssscan', n: '2', t: 'SS scan' }, { id: 'other', n: '3', t: 'All others' } ] },
@@ -77,7 +77,8 @@
 
   /* items of one group: { id, group, lane, sub, channel, prev (days old), frd, carrier, skus, rel, cartons, item, prio }
      → lanes in priority order: Rush (set by hand), VCDF cut-in (Etek), previous orders, the whiteboard lanes, then On hold (set by hand).
-     Sets item.team for LTL. */
+     opts.teams (auto-scheduling only): LTL is shared out between the two sub-teams, setting item.team. Without it LTL is
+     one list: the lead decides who picks what. */
   function arrange(g, items, opts) {
     opts = opts || {};
     const on = !!opts.groupItems;
@@ -102,7 +103,8 @@
       if (lane.ltl) {
         li = cluster(li.sort((a, b) => String(a.frd || '9').localeCompare(String(b.frd || '9')) || String(a.carrier || '').localeCompare(String(b.carrier || '')) || (a.skus || 0) - (b.skus || 0) || byRel(a, b)), o => o.frd + o.carrier, on);
         const load = { 1: 0, 2: 0 }; let t = '1';
-        li.forEach(o => { if (o.gpos === 0) t = load[1] <= load[2] ? '1' : '2'; o.team = t; load[t] += o.cartons || 0; });
+        if (!opts.teams) li.forEach(o => { o.team = ''; });
+        else li.forEach(o => { if (o.gpos === 0) t = load[1] <= load[2] ? '1' : '2'; o.team = t; load[t] += o.cartons || 0; });
       } else if (lane.subs) li = cluster(li.sort((a, b) => (a.sub || 0) - (b.sub || 0) || byRel(a, b)), o => o.sub, on);
       else li = cluster(li.sort(byRel), () => 0, on);
       out.push(Object.assign({}, lane, { items: li }));
@@ -132,10 +134,10 @@
     return out;
   }
 
-  /* Who picks what next: one NEXT per group, one per LTL sub-team in Etek. st(o) → 'waiting' | 'picking' | 'picked' */
-  function nextMap(g, lanes, st) {
+  /* Who picks what next: one NEXT per group (with split: one per LTL sub-team in Etek). st(o) → 'waiting' | 'picking' | 'picked' */
+  function nextMap(g, lanes, st, split) {
     const map = {};
-    if (!g.teams) { const n = lanes.flatMap(l => l.items).find(o => st(o) === 'waiting'); if (n) map[n.id] = ''; return map; }
+    if (!g.teams || !split) { const n = lanes.flatMap(l => l.items).find(o => st(o) === 'waiting'); if (n) map[n.id] = ''; return map; }
     for (const t of g.teams) {
       const q = lanes.flatMap(l => l.items.filter(o => !l.ltl || o.team === t));
       const n = q.find(o => st(o) === 'waiting' && !(o.id in map));
@@ -144,6 +146,10 @@
     return map;
   }
 
-  root.PickRules = { GROUPS, TEAM_MARK, DEFAULT_KEYS, words, groupsOf, canPick, classify, arrange, rank, nextMap,
+  // Automatic scheduling (the planner choosing pickers, times, sub-teams and splitting big orders) isn't ready for the
+  // floor: locked off on every page, whatever is saved in Rules. Set to true to bring the switch in Rules back.
+  const AUTO_SCHEDULE_READY = false;
+
+  root.PickRules = { AUTO_SCHEDULE_READY, GROUPS, TEAM_MARK, DEFAULT_KEYS, words, groupsOf, canPick, classify, arrange, rank, nextMap,
     FEED_KEY: 'pg.feed', STATUS_KEY: 'pg.status', PACKED_KEY: 'opp.packed', UI_KEY: 'pgb.ui' };
 })(window);

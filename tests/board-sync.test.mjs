@@ -1880,15 +1880,21 @@ test('pick-rules: VCDF cuts in, previous-day lists next, LTL split across sub-te
         { id: 'vcdf', group: 'etek', lane: 'drop', sub: 0, channel: 'VCDF', rel: 900 }
     ];
     const plain = v => JSON.parse(JSON.stringify(v));
-    const lanes = PR.arrange(etek, items, {});
+    const lanes = PR.arrange(etek, items, { teams: true });
     assert.deepEqual(plain(lanes.map(l => l.id)), ['rush', 'cut', 'prev', 'ltl', 'drop', 'hold'], 'Rush and On hold lanes are empty unless set by hand');
     assert.deepEqual(plain(lanes.flatMap(l => l.items).map(o => o.id)), ['vcdf', 'old', 'ltlC', 'ltlB', 'ltlA', 'tik'], 'FRD then carrier');
     assert.deepEqual(['ltlC', 'ltlB', 'ltlA'].map(id => items.find(o => o.id === id).team), ['1', '2', '1'], 'dealt to the sub-team with fewer cartons');
-    const next = PR.nextMap(etek, lanes, () => 'waiting');
+    const next = PR.nextMap(etek, lanes, () => 'waiting', true);
     assert.deepEqual(plain(next), { vcdf: '1', old: '2' }, 'one NEXT per sub-team');
     const ssLanes = PR.arrange(ss, [{ id: 'v', group: 'ss', lane: 'vira' }, { id: 'a', group: 'ss', lane: 'avc' }, { id: 'b', group: 'ss', lane: 'vc' }], {});
     assert.deepEqual(plain(ssLanes.flatMap(l => l.items).map(o => o.id)), ['b', 'a', 'v']);
     assert.deepEqual(PR.rank(items, {}).vcdf, 1);
+    // without auto-scheduling: same order, but LTL is one list and the group has one NEXT
+    const one = PR.arrange(etek, items, {});
+    assert.deepEqual(plain(one.flatMap(l => l.items).map(o => o.id + o.team)), ['vcdf', 'old', 'ltlC', 'ltlB', 'ltlA', 'tik'], 'no sub-team is set');
+    assert.deepEqual(plain(PR.nextMap(etek, one, () => 'waiting')), { vcdf: '' });
+    assert.deepEqual(plain(PR.nextMap(etek, one, o => (['vcdf', 'old'].includes(o.id) ? 'picked' : 'waiting'))), { ltlC: '' }, 'an LTL list can be NEXT');
+    assert.equal(PR.AUTO_SCHEDULE_READY, false, 'automatic scheduling stays locked off until it is ready');
 });
 
 test('pick-cloud: Order Intake order → planner row; cancelled and staged orders are left out', () => {
@@ -1957,10 +1963,10 @@ test('pick-rules: adjusted by hand: Rush goes first, On hold last, moved group w
         { id: 'ltl', group: 'etek', lane: 'ltl', channel: 'LTL', frd: '2026-12-04', carrier: 'Saia', rel: 510, cartons: 50 },
         { id: 'vc2', group: 'etek', lane: 'drop', sub: 0, channel: 'VCDF', rel: 950, prio: 'hold' }
     ];
-    const lanes = PR.arrange(etek, items, {});
+    const lanes = PR.arrange(etek, items, { teams: true });
     assert.deepEqual(plain(lanes.flatMap(l => l.items).map(o => o.id)), ['tik', 'vcdf', 'ltl', 'old', 'vc2'], 'rush beats the VCDF cut-in, hold goes after everything');
     assert.equal(items.find(o => o.id === 'tik').team, '', 'a rushed list is open to both LTL sub-teams');
-    assert.deepEqual(plain(PR.nextMap(etek, lanes, () => 'waiting')), { tik: '1', vcdf: '2' });
+    assert.deepEqual(plain(PR.nextMap(etek, lanes, () => 'waiting', true)), { tik: '1', vcdf: '2' });
     assert.equal(PR.classify({ customer: 'Etekcity', orderType: 'SUB - AVC' }, null, 'ss').lane, 'avc', 'moved to SS: lane follows SS rules');
     assert.equal(PR.classify({ customer: 'Etekcity' }, null, 'nope').group, 'etek', 'unknown group is ignored');
 });
