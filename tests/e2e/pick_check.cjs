@@ -300,6 +300,35 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
       ok(sw <= 0, `Released orders fits ${w}px without sideways scrolling (${sw})`);
     }
     await fp.setViewportSize({ width: 1440, height: 900 });
+    // Big orders: auto-scheduling on splits them; off keeps one order = one picklist, except splits already on the floor
+    {
+      const bp = await mk('Split Test');
+      await bp.goto('http://pick.test/pick-planner.html'); await sleep(1500);
+      const lists = async (auto, status) => {
+        await bp.evaluate(([auto, status]) => {
+          const g = k => JSON.parse(localStorage.getItem(k) || 'null'), set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+          const d = g('opp.data'), big = (n, picker = '') => ({ ...d.orders[0], orderNumber: n, cartons: 700, picker, carrier: 'Saia' });
+          d.orders = [big('DN-BIG1'), big('DN-BIG2'), big('DN-BIG3', 'David L.')]; d.arranged = d.orders.map(o => o.orderNumber); d.adjust = {}; d.runs = [];
+          set('opp.data', d); set('opp.mode', 'offline'); set('opp.settings', { ...g('opp.settings'), autoSchedule: auto }); set('pg.status', status); set('opp.packed', {});
+        }, [auto, status]);
+        await bp.reload(); await sleep(500);
+        return bp.evaluate(() => JSON.parse(localStorage.getItem('pg.feed')).lists.map(l => l.pl).sort().join(','));
+      };
+      const got = {}, started = { 'DN-BIG2#1': 'picking', 'DN-BIG3#2': 'picking' };
+      got.on = await lists(true, started);
+      got.after = await lists(false, { 'DN-BIG2': 'picking', 'DN-BIG2#1': 'picking' });
+      got.off = await lists(false, started);
+      await bp.click('nav.tabs button[data-view="scan"]');
+      await bp.fill('#scanIn', 'DN-BIG1-2'); await bp.press('#scanIn', 'Enter'); await sleep(200); got.slip = await bp.textContent('#v-scan .msg');
+      await bp.fill('#scanIn', 'dn-big1'); await bp.press('#scanIn', 'Enter'); await sleep(200); got.whole = /700/.test(await bp.textContent('.scan-card')) ? 700 : 0;
+      ok(/DN-BIG1-1,DN-BIG1-2/.test(got.on), 'auto-scheduling on: a big order is still split: ' + got.on);
+      ok(/^DN-BIG1,DN-BIG2-1,DN-BIG2-2/.test(got.off), 'auto-scheduling off: one order = one picklist; a split already started stays split: ' + got.off);
+      ok(/DN-BIG3-1,DN-BIG3-2/.test(got.off), 'a started split stays split when its driver was saved as the Picker');
+      ok(got.whole === 700 && /Scan DN-BIG1\./.test(got.slip), 'scanning the order number finds all 700 cartons; an old -2 slip says what to scan: ' + got.slip);
+      ok(got.after === 'DN-BIG1,DN-BIG2,DN-BIG3', 'whole order already assigned under its own number is not split: ' + got.after);
+      ok(bp.errs.length === 0, 'no page errors in the split test ' + bp.errs.join(' | '));
+      await bp.context().close();
+    }
     // Scan Station (auto-scheduling off): lead assigns a driver, driver confirms picking, packer enters pallets; all saved to the Sheet
     await planner.click('nav.tabs button[data-view="rules"]'); await planner.uncheck('#s-autoSchedule'); await sleep(300);
     ok(/Picklists/.test(await planner.textContent('nav.tabs [data-view="dash"]')), 'auto-scheduling off: Plan tab becomes Picklists');
