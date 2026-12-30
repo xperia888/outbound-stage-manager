@@ -2044,7 +2044,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.75';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.76';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4967,7 +4967,7 @@
                 if (parcel && (!parcelLateOn() || day === today)) return;
                 const floor = floorBy[ono] || [];
                 const shippedCount = shippedBy[ono] || 0;
-                const done = shippedCount > 0 && floor.length === 0;
+                const done = shippedCount > 0 && floor.length === 0 && !isPartShipped(o, shippedCount);
                 if (day < today && done) return;   // an earlier date that shipped: nothing to do
                 const docks = [...new Set(floor.map(p => String(p.dockNumber || '').trim()).filter(Boolean))];
                 const lanes = [...new Set(floor.map(p => { const c = appState.columns.find(x => x.id === p.columnId); return c ? c.name : ''; }).filter(Boolean))];
@@ -5039,7 +5039,7 @@
             };
             list.innerHTML = rows.length ? rows.map(r => {
                 const o = r.order;
-                const expected = o.pallets == null || o.pallets === '' ? '' : ` · expected ${escapeHtml(o.pallets)} plts`;
+                const expected = expectedPallets(o) ? ` · expected ${expectedPallets(o)} plts` : '';
                 return `<div class="flex items-center gap-2 border rounded-xl px-3 py-2 ${r.late ? 'border-red-300 bg-red-50' : r.status === 'shipped' ? 'border-emerald-200 bg-emerald-50/40 opacity-75' : 'border-slate-200 bg-white'}" data-ship-order="${escapeHtml(r.ono)}">
                     <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-2">
@@ -5218,9 +5218,18 @@
             return { staged, shipped };
         }
 
-        /** Pallets still to stage (expected − staged − shipped); null when CS gave no pallet count. */
+        /** Pallets an order should have: what packing entered in the Pick Planner, else the count CS gave. */
+        const expectedPallets = o => Number(o && o.palletsPacked) || Number(o && o.pallets) || 0;
+        /** Fewer pallets shipped than packed. A Shipped date or the WMS showing it shipped closes it. */
+        function isPartShipped(o, shipped) {
+            const d = String(o.shippedDate || '');
+            return shipped > 0 && shipped < (Number(o.palletsPacked) || 0) && !o.wmsShippedAt
+                && !(/^\d{4}-\d{2}-\d{2}/.test(d) && d.slice(0, 10) <= localDayStr(Date.now()));
+        }
+
+        /** Pallets still to stage (expected − staged − shipped); null when nobody gave a pallet count. */
         function intakeRemaining(o) {
-            const expected = Number(o && o.pallets);
+            const expected = expectedPallets(o);
             if (!(expected > 0)) return null;
             const { staged, shipped } = boardCountsForOrder(o.orderNumber);
             return Math.max(0, expected - staged - shipped);
@@ -5234,7 +5243,7 @@
          * carrier stays while one of its carriers has no pallets yet.
          */
         function intakeOrderShipped(o, staged, shipped) {
-            if (staged > 0) return false;
+            if (staged > 0 || isPartShipped(o, shipped)) return false;
             const ord = normalizeOrderNumber(o.orderNumber);
             const shippedDate = String(o.shippedDate || '');
             const isShipped = shipped > 0 || Boolean(o.wmsShippedAt) || /^shipped/i.test(String(o.wmsStatus || ''))
@@ -5336,7 +5345,7 @@
                 return;
             }
             list.innerHTML = shown.map(o => {
-                const expected = Number(o.pallets) || 0;
+                const expected = expectedPallets(o);
                 const done = o.staged + o.shipped;
                 const pct = expected ? Math.min(100, Math.round(done / expected * 100)) : 0;
                 const released = Date.parse(o.releasedAt);
@@ -5375,7 +5384,7 @@
             const o = availableIntakeOrders().find(x => x.orderNumber === normalizeOrderNumber(orderNumber));
             if (!o) return;
             orderPickerSelected = o;
-            const expected = Number(o.pallets) || 0;
+            const expected = expectedPallets(o);
             document.getElementById('order-picker-selected').innerHTML = `
                 <div class="flex items-start justify-between gap-2">
                     <div class="min-w-0">
@@ -5441,7 +5450,7 @@
             if (o.remaining != null && n > o.remaining) {
                 openConfirmModal(
                     `More pallets than expected`,
-                    `${o.orderNumber} has ${o.remaining} pallet(s) left of ${o.pallets} expected. Add ${n} anyway?`,
+                    `${o.orderNumber} has ${o.remaining} pallet(s) left of ${expectedPallets(o)} expected. Add ${n} anyway?`,
                     proceed,
                     `Add ${n}`,
                     'emerald',

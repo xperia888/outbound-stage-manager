@@ -218,6 +218,7 @@ async def main():
             record('3 pallets at DOCK-03 in LOADING, no staging lane', len(mine) == 3 and all(x['dockNumber'] == 'DOCK-03' and x['columnId'] == load.get('id') for x in mine) and len({x['slp'] for x in mine}) == 3, mine)
             o = orders()
             record('loaded is not shipped', o['P501']['shippedDate'] == '' and o[usps]['combineStatus'] == 'closed' and o[usps]['pallets'] == 3, o[usps])
+            record('closing the PCL sets its order ready date', bool(o[usps]['readyAt']), o[usps])
             record('the closed list shows the dock', 'At DOCK-03' in await pl.text_content('.pcl-closed'))
             r = call('loadParcelPallet', usps, 'DOCK-04', {'by': 'x'})
             record('Load now again only changes the dock', r.get('ok') and len([x for x in board()['pallets'] if x['orderNumber'] == usps]) == 3, r)

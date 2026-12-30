@@ -222,7 +222,7 @@ async def main():
         o = next((x for x in rows if x.get('Order #') == 'DN-E2E-1'), {})
         record('new order saved to the Orders tab', o.get('Customer') == 'Acme Corp' and o.get('Pallets') == 6 and o.get('Reference Type') == 'ARN#'
                and o.get('SCAC') == 'SAIA' and o.get('Entered By') == 'Amy' and o.get('Source') == 'Manual' and o.get('Status') == 'Released'
-               and o.get('Picker') == 'Jose M.' and o.get('VRID') == '115XYZ7AB' and o.get('Order Ready Date') == '2026-11-25', o)
+               and o.get('Picker') == 'Jose M.' and o.get('VRID') == '115XYZ7AB' and o.get('FRD Date') == '2026-11-25', o)
         record('release date + window saved (window start + label)', str(o.get('Released to Warehouse', '')).startswith(await local_iso(pg, '2026-11-24T12:30'))
                and o.get('Release Window') == '12:30pm-14:00pm', (o.get('Released to Warehouse'), o.get('Release Window')))
         await pg.click('tr[data-order="DN-E2E-1"]'); await pg.wait_for_timeout(200)
@@ -337,7 +337,7 @@ async def main():
         g = rows.get('DN-IMP-1', {})
         record('imported order saved with mapped fields', g.get('Customer') == 'Globex, Inc.' and g.get('Cartons') == 120 and g.get('Pallets') == 6
                and g.get('Reference') == 'ARN-1001' and g.get('Reference Type') == 'ARN#' and g.get('Source') == 'WMS import'
-               and g.get('Picker') == 'Maria' and g.get('VRID') == 'VR-001' and g.get('Order Ready Date') == '2026-11-25', g)
+               and g.get('Picker') == 'Maria' and g.get('VRID') == 'VR-001' and g.get('FRD Date') == '2026-11-25', g)
         record('quoted CSV text kept', rows.get('DN-IMP-2', {}).get('Notes') == 'Call "before" pickup', rows.get('DN-IMP-2'))
         e1 = rows.get('DN-E2E-1', {})
         record('import update changes only columns that have values', e1.get('Pallets') == 7 and e1.get('Customer') == 'Acme Corp' and e1.get('Cartons') == 250, e1)
