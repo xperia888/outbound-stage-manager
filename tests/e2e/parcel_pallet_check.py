@@ -3,7 +3,7 @@ Combined parcel pallets end to end: Pick Planner (Combine parcels) → PCL label
 PCL number → Order Intake shows its pick lists shipped. Runs the real Code.gs in fake-apps-script.mjs.
 Usage: python3 parcel_pallet_check.py
 """
-import asyncio, functools, http.server, json, subprocess, threading, urllib.request
+import asyncio, functools, http.server, json, re, subprocess, threading, urllib.request
 from pathlib import Path
 from playwright.async_api import async_playwright
 
@@ -108,7 +108,7 @@ async def main():
             await pl.screenshot(path=str(OUT / 'planner_combine.png'), full_page=True)
             await pl.click(f'[data-pclclose="{pcl}"]'); await pl.wait_for_timeout(1500)
             label = await pl.evaluate("document.getElementById('pclPrintFrame').srcdoc")
-            record('Close & print label: a 4x6 label with the PCL number, a barcode, a QR code and the pick lists',
+            record('Close & print labels: a 4x6 label with the PCL number, a barcode, a QR code and the pick lists',
                    pcl in label and '<svg' in label and 'size: 4in 6in' in label and 'P100' in label and 'SPK300' in label and '3 pick lists' in label and '47 cartons' in label and label.count('<svg') == 2, label[:300])
             record('the print frame is on the page', await pl.evaluate("!!document.getElementById('pclPrintFrame')"))
             o = orders()
@@ -187,6 +187,58 @@ async def main():
             record('Parcel pallets filter lists the PCLs', pcl in rows and all(r.startswith('PCL-') for r in rows), rows)
             await it.screenshot(path=str(OUT / 'intake_pcl.png'))
             record('no Order Intake page errors', not it.errs, it.errs)
+
+            # ---------------- several pallets per PCL, staged already, Load now ----------------
+            def call(fn, *args): return gas({'fn': fn, 'warehouse': 'ONT', 'key': 'ont-e2e', 'args': list(args)})
+            def board(): return json.loads(call('loadBoardState')['stateJson'])
+            call('upsertOrders', [{'orderNumber': n, 'customer': 'C', 'carrier': 'USPS', 'cartons': 10, 'orderType': 'Drop'} for n in ('P501', 'P502', 'P503')], {'enteredBy': 'Amy'})
+            await sg.evaluate("loadState({ isBackgroundPoll: true })"); await sg.wait_for_timeout(800)
+            await sg.evaluate("new Promise(res => loadIntakeOrders({ force: true, onDone: res }))")
+            st = board(); lane = st['columns'][3]
+            st['pallets'].append({'id': 'plt-own', 'slp': 'P502-01', 'orderNumber': 'P502', 'columnId': lane['id'], 'carrier': 'USPS', 'dockNumber': '', 'createdAt': 1, 'history': []})
+            r = call('saveBoardState', json.dumps(st), call('loadBoardState')['updatedAt'])
+            record('P502 staged on its own', r.get('ok'), r)
+            await pl.reload(); await pl.wait_for_function("() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent)", timeout=10000)
+            await pl.click('nav.tabs button[data-view="scan"]'); await pl.click('[data-smode="combine"]'); await pl.wait_for_timeout(500)
+            await scan(pl, 'P501'); await scan(pl, 'P502')
+            record('a pick list staged on its own asks first, nothing saved yet', await pl.is_visible('#pclFloorYes') and not orders()['P502']['combinedInto'], await pl.text_content('#combineCard'))
+            await pl.screenshot(path=str(OUT / 'planner_staged_ask.png'), full_page=True)
+            await pl.click('#pclFloorYes'); await pl.wait_for_timeout(1500)
+            o = orders(); usps = o['P502']['combinedInto']
+            record('yes: on the PCL, its own pallet off the board', usps.startswith('PCL-USPS') and not any(x['orderNumber'] == 'P502' for x in board()['pallets']), (usps, await pl.text_content('.pcl-flash')))
+            await scan(pl, 'P503')
+            await pl.fill(f'[data-pclcount="{usps}"]', '3')
+            await pl.screenshot(path=str(OUT / 'planner_pallets.png'), full_page=True)
+            await pl.click(f'[data-pclload="{usps}"]'); await pl.wait_for_timeout(500)
+            record('Load now asks for the dock, 3 pallets', '3 pallets' in await pl.text_content('#combineCard') and await pl.is_visible('[data-pcldock="DOCK-03"]'))
+            await pl.screenshot(path=str(OUT / 'planner_load_now.png'), full_page=True)
+            await pl.click('[data-pcldock="DOCK-03"]'); await pl.wait_for_timeout(1500)
+            b = board(); load = next((c for c in b['columns'] if c['name'] == 'LOADING'), {})
+            mine = [x for x in b['pallets'] if x['orderNumber'] == usps]
+            record('3 pallets at DOCK-03 in LOADING, no staging lane', len(mine) == 3 and all(x['dockNumber'] == 'DOCK-03' and x['columnId'] == load.get('id') for x in mine) and len({x['slp'] for x in mine}) == 3, mine)
+            o = orders()
+            record('loaded is not shipped', o['P501']['shippedDate'] == '' and o[usps]['combineStatus'] == 'closed' and o[usps]['pallets'] == 3, o[usps])
+            record('the closed list shows the dock', 'At DOCK-03' in await pl.text_content('.pcl-closed'))
+            r = call('loadParcelPallet', usps, 'DOCK-04', {'by': 'x'})
+            record('Load now again only changes the dock', r.get('ok') and len([x for x in board()['pallets'] if x['orderNumber'] == usps]) == 3, r)
+            record('fewer pallets than on the board is refused', not call('closeParcelPallet', usps, 'x', 2).get('ok'))
+            await sg.evaluate("loadState({ isBackgroundPoll: true })"); await sg.wait_for_timeout(1000)
+            s2 = await sg.evaluate("({ n: appState.pallets.filter(p => appState.columns.find(c => c.id === p.columnId).name === 'LOADING').length, best: getBestAvailableLocationForOrder('P999', false, 'USPS', 1), total: buildEodReportDataset().totalCapacity, all: appState.columns.reduce((t, c) => t + c.capacity, 0) })")
+            record('staging page: in LOADING, never suggested, not in the capacity', s2['n'] == 3 and 'LOADING' not in json.dumps(s2['best']) and s2['all'] - s2['total'] == 50, s2)
+            ids = [x['id'] for x in board()['pallets'] if x['orderNumber'] == usps]
+            call('shipDock', 'DOCK-04', {'palletIds': ids[:2], 'by': 'x'})
+            record('2 of 3 pallets left: its pick lists are not shipped yet', orders()['P501']['shippedDate'] == '', orders()['P501'])
+            call('shipDock', 'DOCK-04', {'palletIds': ids[2:], 'by': 'x'})
+            o = orders()
+            record('the last pallet left: all its pick lists shipped', all(o[n]['shippedDate'] for n in ('P501', 'P502', 'P503')), o['P501'])
+            record('a shipped PCL cannot be loaded again', not call('loadParcelPallet', usps, 'DOCK-01', {}).get('ok'))
+            await pl.click(f'[data-pclprint="{usps}"]'); await pl.wait_for_timeout(500)
+            html = await pl.evaluate("document.getElementById('pclPrintFrame').srcdoc")
+            lp = await browser.new_page(viewport={'width': 384, 'height': 576}); await lp.set_content(html)
+            await lp.pdf(path=str(OUT / 'pcl_labels.pdf'), prefer_css_page_size=True); await lp.close()
+            pages = (OUT / 'pcl_labels.pdf').read_bytes(); pages = len(re.findall(rb'/Type\s*/Page\b', pages))
+            record('3 pallets: 3 labels, one per page', 'Pallet 3 of 3' in html and pages == 3, pages)
+            record('no page errors after Load now', not pl.errs and not sg.errs, (pl.errs, sg.errs))
             await browser.close()
     finally:
         proc.terminate(); site.shutdown()

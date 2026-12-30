@@ -221,7 +221,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.74</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.75</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -2044,7 +2044,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.74';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.75';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -3665,11 +3665,11 @@
             const orderSlpMap = buildOrderSlpMap();
             const totalPallets = appState.pallets.length;
             const totalDoubleStacked = appState.pallets.filter(p => p.doubleStacked).length;
-            const totalUsedSpots = appState.columns.reduce((sum, col) => {
+            const totalUsedSpots = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, col) => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 return sum + computeFloorSpotsUsed(colPallets);
             }, 0);
-            const totalCapacity = appState.columns.reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
+            const totalCapacity = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
             const openSlots = Math.max(0, totalCapacity - totalUsedSpots);
 
             const statUsedSpotsEl = document.getElementById('stat-used-spots');
@@ -4199,7 +4199,10 @@
         }
 
         /** Is this lane allowed as a suggestion for this order? Parcel lanes only take small parcel orders. */
-        const laneSuitsOrder = (col, smallParcel) => !col.smallParcel || smallParcel;
+        // LOADING: parcel pallets sent straight from packing to a dock (Pick Planner → Load now). Not floor space:
+        // never suggested and left out of the capacity totals.
+        const isLoadingLane = col => String(col && col.name || '').trim().toUpperCase() === 'LOADING';
+        const laneSuitsOrder = (col, smallParcel) => !isLoadingLane(col) && (!col.smallParcel || smallParcel);
 
         // ---- Small parcel by carrier: parcel lanes usually hold one carrier; when they're full, parcel
         //      pallets overflow into S / N09 lanes (kept together by carrier) ----
@@ -5394,7 +5397,7 @@
             if (countInp) countInp.value = o.remaining ? String(o.remaining) : '';
             const laneSel = document.getElementById('order-picker-lane');
             if (laneSel) {
-                laneSel.innerHTML = appState.columns.map(c => {
+                laneSel.innerHTML = appState.columns.filter(c => !isLoadingLane(c)).map(c => {
                     const used = computeFloorSpotsUsed(appState.pallets.filter(p => p.columnId === c.id));
                     return `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${used}/${Number(c.capacity) || 0})</option>`;
                 }).join('');
@@ -6569,7 +6572,7 @@
             const spotsNeeded = is2x ? Math.ceil(minSlots / 2) : minSlots;
             // With an order typed in, parcel lanes only show for small parcel orders (and come first)
             const targetSp = targetOrd !== 'UNASSIGNED' ? isSmallParcelCarrier(carrierForOrder(targetOrd)) : null;
-            let matches = appState.columns.filter(col => targetSp == null || laneSuitsOrder(col, targetSp)).map(col => {
+            let matches = appState.columns.filter(col => (targetSp == null ? !isLoadingLane(col) : laneSuitsOrder(col, targetSp))).map(col => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 const cap = Number(col.capacity) || 8;
                 const usedSpots = computeFloorSpotsUsed(colPallets);
@@ -6877,8 +6880,8 @@
                 };
             });
 
-            const totalCapacity = appState.columns.reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
-            const usedFloorSpots = appState.columns.reduce((sum, col) => {
+            const totalCapacity = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
+            const usedFloorSpots = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, col) => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 return sum + computeFloorSpotsUsed(colPallets);
             }, 0);
