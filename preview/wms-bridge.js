@@ -212,7 +212,7 @@
       case 'setPickStatus': return { ok: false, error: 'In the WMS the PDA does this: scanning the pick list starts picking, packing on the PDA makes the pallets.' };
       case 'setOrderPicker': return notHere('Assign pickers with "Assign to" in the plan;');
       case 'listParcelPallets': return { ok: true, pallets: [] };
-      case 'combineParcel': case 'closeParcelPallet': case 'removeFromParcelPallet': return notHere('Parcel pallets are made at packing on the PDA;');
+      case 'combineParcel': case 'closeParcelPallet': case 'loadParcelPallet': case 'removeFromParcelPallet': return notHere('Parcel pallets are made at packing on the PDA;');
       case 'confirmPutBack': return notHere('Putting a cancelled order back');
       case 'loadBoardState': {
         const b = await wmsBoard(o);
