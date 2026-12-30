@@ -221,7 +221,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.74</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.77</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -632,10 +632,17 @@
                         <span>2x Double-Stacked</span>
                     </label>
                 </div>
+                <label id="order-picker-final-box" class="hidden items-center gap-2 bg-emerald-50 border border-emerald-300 text-emerald-950 font-bold text-xs px-2.5 py-2 rounded-lg cursor-pointer select-none">
+                    <input type="checkbox" id="order-picker-final" class="accent-emerald-700 rounded">
+                    <span id="order-picker-final-text"></span>
+                </label>
                 <p id="order-picker-hint" class="text-[11px] font-semibold text-slate-500"></p>
                 <div class="flex items-center justify-between gap-2 pt-1">
                     <button type="button" onclick="showOrderPickerList()" class="text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer">← Back to orders</button>
-                    <button type="submit" class="bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-sm px-4 py-2 rounded-lg cursor-pointer">+ Add Shipment</button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="order-picker-thatsall" onclick="handleOrderPickerThatsAll()" class="hidden bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm px-3 py-2 rounded-lg cursor-pointer"></button>
+                        <button type="submit" class="bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-sm px-4 py-2 rounded-lg cursor-pointer">+ Add Shipment</button>
+                    </div>
                 </div>
             </form>
         </div>
@@ -2044,7 +2051,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.74';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.77';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -3665,11 +3672,11 @@
             const orderSlpMap = buildOrderSlpMap();
             const totalPallets = appState.pallets.length;
             const totalDoubleStacked = appState.pallets.filter(p => p.doubleStacked).length;
-            const totalUsedSpots = appState.columns.reduce((sum, col) => {
+            const totalUsedSpots = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, col) => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 return sum + computeFloorSpotsUsed(colPallets);
             }, 0);
-            const totalCapacity = appState.columns.reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
+            const totalCapacity = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
             const openSlots = Math.max(0, totalCapacity - totalUsedSpots);
 
             const statUsedSpotsEl = document.getElementById('stat-used-spots');
@@ -4199,7 +4206,10 @@
         }
 
         /** Is this lane allowed as a suggestion for this order? Parcel lanes only take small parcel orders. */
-        const laneSuitsOrder = (col, smallParcel) => !col.smallParcel || smallParcel;
+        // LOADING: parcel pallets sent straight from packing to a dock (Pick Planner → Load now). Not floor space:
+        // never suggested and left out of the capacity totals.
+        const isLoadingLane = col => String(col && col.name || '').trim().toUpperCase() === 'LOADING';
+        const laneSuitsOrder = (col, smallParcel) => !isLoadingLane(col) && (!col.smallParcel || smallParcel);
 
         // ---- Small parcel by carrier: parcel lanes usually hold one carrier; when they're full, parcel
         //      pallets overflow into S / N09 lanes (kept together by carrier) ----
@@ -4964,7 +4974,7 @@
                 if (parcel && (!parcelLateOn() || day === today)) return;
                 const floor = floorBy[ono] || [];
                 const shippedCount = shippedBy[ono] || 0;
-                const done = shippedCount > 0 && floor.length === 0;
+                const done = shippedCount > 0 && floor.length === 0 && !isPartShipped(o, shippedCount);
                 if (day < today && done) return;   // an earlier date that shipped: nothing to do
                 const docks = [...new Set(floor.map(p => String(p.dockNumber || '').trim()).filter(Boolean))];
                 const lanes = [...new Set(floor.map(p => { const c = appState.columns.find(x => x.id === p.columnId); return c ? c.name : ''; }).filter(Boolean))];
@@ -5036,7 +5046,7 @@
             };
             list.innerHTML = rows.length ? rows.map(r => {
                 const o = r.order;
-                const expected = o.pallets == null || o.pallets === '' ? '' : ` · expected ${escapeHtml(o.pallets)} plts`;
+                const expected = expectedPallets(o) ? ` · expected ${expectedPallets(o)} plts` : '';
                 return `<div class="flex items-center gap-2 border rounded-xl px-3 py-2 ${r.late ? 'border-red-300 bg-red-50' : r.status === 'shipped' ? 'border-emerald-200 bg-emerald-50/40 opacity-75' : 'border-slate-200 bg-white'}" data-ship-order="${escapeHtml(r.ono)}">
                     <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-2">
@@ -5215,9 +5225,18 @@
             return { staged, shipped };
         }
 
-        /** Pallets still to stage (expected − staged − shipped); null when CS gave no pallet count. */
+        /** Pallets an order should have: the floor's own total ("That's all"), else what packing entered, else the count CS gave. */
+        const expectedPallets = o => Number(o && o.palletsFinal) || Number(o && o.palletsPacked) || Number(o && o.pallets) || 0;
+        /** Fewer pallets shipped than packed. A Shipped date or the WMS showing it shipped closes it. */
+        function isPartShipped(o, shipped) {
+            const d = String(o.shippedDate || '');
+            return shipped > 0 && shipped < (Number(o.palletsFinal) || Number(o.palletsPacked) || 0) && !o.wmsShippedAt
+                && !(/^\d{4}-\d{2}-\d{2}/.test(d) && d.slice(0, 10) <= localDayStr(Date.now()));
+        }
+
+        /** Pallets still to stage (expected − staged − shipped); null when nobody gave a pallet count. */
         function intakeRemaining(o) {
-            const expected = Number(o && o.pallets);
+            const expected = expectedPallets(o);
             if (!(expected > 0)) return null;
             const { staged, shipped } = boardCountsForOrder(o.orderNumber);
             return Math.max(0, expected - staged - shipped);
@@ -5231,7 +5250,7 @@
          * carrier stays while one of its carriers has no pallets yet.
          */
         function intakeOrderShipped(o, staged, shipped) {
-            if (staged > 0) return false;
+            if (staged > 0 || isPartShipped(o, shipped)) return false;
             const ord = normalizeOrderNumber(o.orderNumber);
             const shippedDate = String(o.shippedDate || '');
             const isShipped = shipped > 0 || Boolean(o.wmsShippedAt) || /^shipped/i.test(String(o.wmsStatus || ''))
@@ -5333,7 +5352,7 @@
                 return;
             }
             list.innerHTML = shown.map(o => {
-                const expected = Number(o.pallets) || 0;
+                const expected = expectedPallets(o);
                 const done = o.staged + o.shipped;
                 const pct = expected ? Math.min(100, Math.round(done / expected * 100)) : 0;
                 const released = Date.parse(o.releasedAt);
@@ -5372,7 +5391,7 @@
             const o = availableIntakeOrders().find(x => x.orderNumber === normalizeOrderNumber(orderNumber));
             if (!o) return;
             orderPickerSelected = o;
-            const expected = Number(o.pallets) || 0;
+            const expected = expectedPallets(o);
             document.getElementById('order-picker-selected').innerHTML = `
                 <div class="flex items-start justify-between gap-2">
                     <div class="min-w-0">
@@ -5385,7 +5404,7 @@
                         ${o.notes ? `<div class="text-xs text-amber-900 mt-1">📝 ${escapeHtml(o.notes)}</div>` : ''}
                     </div>
                     <div class="text-right shrink-0 text-xs font-semibold text-slate-600">
-                        ${expected ? `<div><b class="font-mono-code text-base text-slate-900">${expected}</b> expected</div>` : ''}
+                        ${expected ? `<div><b class="font-mono-code text-base text-slate-900">${expected}</b> expected</div><div class="text-[10px]">${expectedFrom(o)}</div>` : ''}
                         <div>${o.staged} staged · ${o.shipped} shipped</div>
                         ${o.cartons != null ? `<div>${o.cartons} cartons</div>` : ''}
                     </div>
@@ -5394,10 +5413,19 @@
             if (countInp) countInp.value = o.remaining ? String(o.remaining) : '';
             const laneSel = document.getElementById('order-picker-lane');
             if (laneSel) {
-                laneSel.innerHTML = appState.columns.map(c => {
+                laneSel.innerHTML = appState.columns.filter(c => !isLoadingLane(c)).map(c => {
                     const used = computeFloorSpotsUsed(appState.pallets.filter(p => p.columnId === c.id));
                     return `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${used}/${Number(c.capacity) || 0})</option>`;
                 }).join('');
+            }
+            const finalChk = document.getElementById('order-picker-final');
+            if (finalChk) finalChk.checked = false;
+            // Some of it is staged or shipped and no more is coming: close it at that number without adding any
+            const allBtn = document.getElementById('order-picker-thatsall');
+            const have = o.staged + o.shipped;
+            if (allBtn) {
+                allBtn.textContent = `That's all: ${have} pallet${have === 1 ? '' : 's'}`;
+                allBtn.classList.toggle('hidden', !(have > 0 && o.remaining > 0) || isParcelPalletNo(o.orderNumber));
             }
             const chk = document.getElementById('order-picker-2x');
             if (chk) chk.checked = Boolean(document.getElementById('quick-doublestack-chk')?.checked);
@@ -5411,11 +5439,50 @@
             if (!orderPickerSelected) return;
             const is2x = Boolean(document.getElementById('order-picker-2x')?.checked);
             const n = parseInt(document.getElementById('order-picker-count-input')?.value || '', 10) || orderPickerSelected.remaining || 1;
+            updateOrderPickerFinal();
             const rec = getBestAvailableLocationForOrder(orderPickerSelected.orderNumber, is2x, orderPickerSelected.carrier || '', n);
             const laneSel = document.getElementById('order-picker-lane');
             if (rec && rec.col && laneSel) laneSel.value = rec.col.id;
             const hint = document.getElementById('order-picker-hint');
             if (hint) hint.textContent = rec && rec.reason ? `Lane suggested: ${rec.reason}. If the pallets don't fit, you'll be offered the next lanes.` : '';
+        }
+
+        const expectedFrom = o => Number(o.palletsFinal) ? 'set by floor' : Number(o.palletsPacked) ? 'from packing' : 'from customer service';
+
+        /** Fewer pallets typed than left: offer to make that the order's total. */
+        function updateOrderPickerFinal() {
+            const o = orderPickerSelected;
+            const box = document.getElementById('order-picker-final-box');
+            if (!o || !box) return;
+            const n = parseInt(document.getElementById('order-picker-count-input')?.value || '', 10);
+            const less = o.remaining != null && n >= 1 && n < o.remaining && !isParcelPalletNo(o.orderNumber);
+            box.classList.toggle('hidden', !less);
+            box.classList.toggle('inline-flex', less);
+            if (!less) document.getElementById('order-picker-final').checked = false;
+            const total = o.staged + o.shipped + (n || 0);
+            document.getElementById('order-picker-final-text').textContent = `That's all: ${total} pallet${total === 1 ? '' : 's'}, not ${expectedPallets(o)}`;
+        }
+
+        /** The floor's total for an order wins over the count from packing or customer service. */
+        function saveFinalPallets(ord, total) {
+            const failed = msg => showToast(`${ord}: the total of ${total} was not saved (${msg}). Open it in Select Order and press "That's all" again.`, 'warning');
+            if (!isAppsScriptAvailable()) { failed('offline'); return; }
+            callCloud('setFinalPallets', [ord, total], res => {
+                if (!res || !res.ok) { failed((res && res.error) || 'no answer'); return; }
+                const o = findIntakeOrder(ord);
+                if (o) o.palletsFinal = total;
+                showToast(`${ord}: total set to ${total} pallet${total === 1 ? '' : 's'}`, 'success');
+                loadIntakeOrders({ force: true });
+            }, err => failed((err && err.message) || 'connection'));
+        }
+
+        function handleOrderPickerThatsAll() {
+            const o = orderPickerSelected;
+            if (!o) return;
+            const { staged, shipped } = boardCountsForOrder(o.orderNumber);
+            if (!(staged + shipped > 0)) return;
+            closeOrderPickerModal();
+            saveFinalPallets(o.orderNumber, staged + shipped);
         }
 
         function handleOrderPickerAdd(event) {
@@ -5424,6 +5491,7 @@
             if (!o) return;
             const countInp = document.getElementById('order-picker-count-input');
             const n = parseInt(String(countInp?.value || ''), 10);
+            const thatsAll = Boolean(document.getElementById('order-picker-final')?.checked);
             const proceed = () => requestAddShipment({
                 orderNumber: o.orderNumber,
                 count: countInp?.value,
@@ -5433,12 +5501,13 @@
                 doubleStacked: Boolean(document.getElementById('order-picker-2x')?.checked)
             }, () => {
                 closeOrderPickerModal();
+                if (thatsAll) { const c = boardCountsForOrder(o.orderNumber); saveFinalPallets(o.orderNumber, c.staged + c.shipped); }
                 updateOrderPickerBadge();
             }, () => countInp?.focus?.());
             if (o.remaining != null && n > o.remaining) {
                 openConfirmModal(
                     `More pallets than expected`,
-                    `${o.orderNumber} has ${o.remaining} pallet(s) left of ${o.pallets} expected. Add ${n} anyway?`,
+                    `${o.orderNumber} has ${o.remaining} pallet(s) left of ${expectedPallets(o)} expected. Add ${n} anyway?`,
                     proceed,
                     `Add ${n}`,
                     'emerald',
@@ -6569,7 +6638,7 @@
             const spotsNeeded = is2x ? Math.ceil(minSlots / 2) : minSlots;
             // With an order typed in, parcel lanes only show for small parcel orders (and come first)
             const targetSp = targetOrd !== 'UNASSIGNED' ? isSmallParcelCarrier(carrierForOrder(targetOrd)) : null;
-            let matches = appState.columns.filter(col => targetSp == null || laneSuitsOrder(col, targetSp)).map(col => {
+            let matches = appState.columns.filter(col => (targetSp == null ? !isLoadingLane(col) : laneSuitsOrder(col, targetSp))).map(col => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 const cap = Number(col.capacity) || 8;
                 const usedSpots = computeFloorSpotsUsed(colPallets);
@@ -6877,8 +6946,8 @@
                 };
             });
 
-            const totalCapacity = appState.columns.reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
-            const usedFloorSpots = appState.columns.reduce((sum, col) => {
+            const totalCapacity = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, c) => sum + (Number(c.capacity) || 8), 0);
+            const usedFloorSpots = appState.columns.filter(c => !isLoadingLane(c)).reduce((sum, col) => {
                 const colPallets = appState.pallets.filter(p => p.columnId === col.id);
                 return sum + computeFloorSpotsUsed(colPallets);
             }, 0);

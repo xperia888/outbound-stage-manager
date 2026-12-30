@@ -72,6 +72,11 @@ jobs:
         working-directory: tests/e2e
         run: python3 intake_check.py 2>&1 | tee out/intake_check.log
 
+      - name: Order ready date and part shipped check
+        if: success() || failure()
+        working-directory: tests/e2e
+        run: python3 ready_date_check.py
+
       # 只截图、不判断对错，截图放进下面的 Artifacts 里人工查看
       - name: Dashboard screenshots
         if: success() || failure()

@@ -213,6 +213,7 @@
       case 'setOrderPicker': return notHere('Assign pickers with "Assign to" in the plan;');
       case 'listParcelPallets': return { ok: true, pallets: [] };
       case 'combineParcel': case 'closeParcelPallet': case 'loadParcelPallet': case 'removeFromParcelPallet': return notHere('Parcel pallets are made at packing on the PDA;');
+      case 'setFinalPallets': return notHere('The pallet total comes from packing on the PDA;');
       case 'confirmPutBack': return notHere('Putting a cancelled order back');
       case 'loadBoardState': {
         const b = await wmsBoard(o);

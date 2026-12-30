@@ -360,7 +360,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
       </div>
       <div style="margin-top:14px" class="field">
         <label for="pasteIn">Or paste the rows here (copying from the Orders tab in Google Sheets works too)</label>
-        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,Order ready date,Schedule pickup date,Destination,Notes,Status"></textarea>
+        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,FRD date,Schedule pickup date,Destination,Notes,Status"></textarea>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn primary" id="importBtn" type="button">Load into Order Intake</button>
@@ -384,7 +384,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
           <tr><td>Status, Floor status</td><td>Cancelled orders and orders already staged, at the dock or shipped are left out.</td></tr>
           <tr><td>Customer</td><td>Picker group (Etek, MFYC, SS), matched by the words set in Rules.</td></tr>
           <tr><td>Order type, Reference, Notes, Customer</td><td>Lane inside the group: VCDF, TikTok, Pena, SS scan, VC / B2C / THD, AVC, Repack, Vira, or All others.</td></tr>
-          <tr><td>Order ready date</td><td>FRD date for Etek LTL order.</td></tr>
+          <tr><td>FRD date</td><td>Order of Etek LTL (Schedule pickup date if blank).</td></tr>
         </tbody>
       </table></div>
     </div>
@@ -539,7 +539,8 @@ let data = store.get('opp.data', null);
 if (!data || !data.orders || (data.source === 'sample' && data.v !== 2)) data = genSample(today);
 let pickers = store.get('opp.pickers', null);
 if (!pickers || pickers.some(p => !('group' in p))) pickers = structuredClone(DEFAULT_PICKERS);
-let settings = Object.assign({}, DEFAULT_SETTINGS, store.get('opp.settings', {}));
+const lockAuto = s => { if (!PR.AUTO_SCHEDULE_READY) s.autoSchedule = false; return s; };   // not ready: off, whatever was saved
+let settings = lockAuto(Object.assign({}, DEFAULT_SETTINGS, store.get('opp.settings', {})));
 settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
 let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
 let packed = store.get('opp.packed', {}) || {};
@@ -590,6 +591,7 @@ async function loadLive(quiet) {
   const orders = r.orders.filter(PC.isOpen).map(PC.toPlannerOrder);
   // cancelled in Order Intake and not put back yet: a scan of one says "put back"
   cancelledOrders = r.orders.filter(o => o.status === 'Cancelled' && !o.putBackAt).map(o => ({ orderNumber: String(o.orderNumber).trim(), cancelledBy: o.cancelledBy || '', customer: o.customer || '' }));
+  stagedOrders = r.orders.filter(o => o.status !== 'Cancelled' && Number(o.palletsOnFloor) > 0 && !/^PCL-/i.test(o.orderNumber)).map(PC.toPlannerOrder);
   const keepArranged = new Set(saved ? saved.arranged || [] : (data.source === 'live' && data.day === day ? data.arranged || [] : []));
   data = { day, orders, pending: [], source: 'live', fileName: '', arranged: orders.map(o => o.orderNumber).filter(n => keepArranged.has(n)),
     runs: saved ? saved.runs || [] : (data.source === 'live' && data.day === day ? data.runs || [] : []),
@@ -600,7 +602,7 @@ async function loadLive(quiet) {
   boardStatus = sp.status; packed = sp.packed; pickInfo = sp.info || {};
   store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed); store.set('opp.pickinfo', pickInfo);
   if (p.settings) {
-    if (p.settings.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, p.settings.settings); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
+    if (p.settings.settings) { settings = lockAuto(Object.assign({}, DEFAULT_SETTINGS, p.settings.settings)); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
     if (Array.isArray(p.settings.pickers) && p.settings.pickers.length) pickers = p.settings.pickers;
     if (p.settings.nameFixes && typeof p.settings.nameFixes === 'object') nameFixes = p.settings.nameFixes;
     store.set('opp.settings', settings); store.set('opp.pickers', pickers); store.set('opp.namefixes', nameFixes);
@@ -749,13 +751,19 @@ function makePlan() {
   const key = s => String(s || '').trim().toLowerCase();
   for (const o of orders) if ((settings.keepCsPicker || o.manualPicker) && o.picker && !ps.some(p => key(p.name) === key(o.picker))) ps.push({ id: 'x-' + key(o.picker), name: o.picker.trim(), speed: 1, note: 'From intake', auto: true });
 
-  // split big orders into parts by cartons so two or more people can pick them in parallel
+  // auto-scheduling on: split big orders into parts by cartons so two or more people can pick them in parallel.
+  // Off (a lead assigns each picklist): one order = one picklist, under its own number.
+  const partsStarted = o => {   // highest part already assigned, picked or packed (0: none), from before orders stopped being split
+    if (boardStatus[o.orderNumber] || packed[o.orderNumber] != null) return 0;
+    return [4, 3, 2, 1].find(n => boardStatus[o.orderNumber + '#' + n] || packed[o.orderNumber + '#' + n] != null) || 0;
+  };
   const tasks = [];
   for (const o of orders) {
     const lock = (settings.keepCsPicker || o.manualPicker) && o.picker ? ps.find(p => key(p.name) === key(o.picker))?.id : null;
     let parts = Math.max(1, Math.ceil(o.work / settings.maxTaskMin));
-    if (lock) parts = 1;
+    if (lock && settings.autoSchedule) parts = 1;
     parts = Math.min(parts, Math.max(1, Math.floor(o.cartons / 20)), 4);
+    if (!settings.autoSchedule) { const n = partsStarted(o); parts = n ? Math.max(parts, n) : 1; }   // a split already on the floor is finished as it is
     for (let i = 0; i < parts; i++) {
       const ctn = Math.round(o.cartons * (i + 1) / parts) - Math.round(o.cartons * i / parts);
       const work = (i === 0 ? settings.minPerOrder : 2) + ctn * settings.secPerCarton / 60 + estPallets(ctn) * settings.minPerPallet;
@@ -766,7 +774,7 @@ function makePlan() {
   // priority from the Picker Group Board rules (shared pick-rules.js): cut-ins, previous orders, then the whiteboard lanes
   const items = tasks.map(t => ({ id: t.id, group: t.order.group, lane: t.order.lane, sub: t.order.sub, channel: t.order.channel, prev: t.order.prev,
     frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons, prio: t.order.prio }));
-  const ranks = PR.rank(items, {});
+  const ranks = PR.rank(items, { teams: settings.autoSchedule });
   items.forEach((it, i) => { tasks[i].rank = ranks[it.id]; tasks[i].team = it.team; });
   // numbered priority tier of each ticket, in the order of the group's rules (Etek: 1 VCDF cut-in, 2 Previous orders, 3 LTL, 4 Drop);
   // Rush (R) comes before 1 and On hold (H) after the last
@@ -820,7 +828,7 @@ function makePlan() {
       t.picker = p.id;
     }
   }
-  // pick list # = the order number; a big order split across pickers adds the part: DN123-1, DN123-2
+  // pick list # = the order number; with auto-scheduling on, a big order split across pickers adds the part: DN123-1, DN123-2
   for (const t of tasks) t.pl = t.order.orderNumber + (t.parts > 1 ? '-' + t.part : '');
 
   for (const o of orders) {
@@ -883,7 +891,8 @@ function buildFeed() {
 const boardSt = t => taskDone(t) ? 'picked' : (boardStatus[t.id] || 'waiting');
 
 // Pickers named in Order Intake (or chosen by hand) join the roster, and a picker set on an order
-// from another group gets that group added, so the list and the groups stay up to date by themselves
+// from another group gets that group added when scheduling is automatic. Otherwise groups only change in Rules:
+// helping out once in another group doesn't move a driver there.
 // ---------- one name per person: "David L.", "david l" and "DAVID  L" are the same picker ----------
 const nameKey = v => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 let nameFixes = store.get('opp.namefixes', {}) || {};
@@ -971,7 +980,7 @@ function syncPickers() {
     const p = pickers.find(x => key(x.name) === key(name));
     if (!p) { pickers.push({ id: 'p' + Date.now().toString(36) + pickers.length, name, speed: 1, note: 'Added from Order Intake', group: g, groups: [g], team: '' }); added++; continue; }
     const gs = PR.groupsOf(p);
-    if (!gs.includes(g)) { p.groups = PR.GROUPS.map(x => x.id).filter(x => gs.includes(x) || x === g); p.group = p.groups[0]; widened++; }
+    if (settings.autoSchedule && !gs.includes(g)) { p.groups = PR.GROUPS.map(x => x.id).filter(x => gs.includes(x) || x === g); p.group = p.groups[0]; widened++; }
   }
   if (added || widened) { saveRules(); toast([added && `${plural(added, 'picker')} added from Order Intake`, widened && `${plural(widened, 'picker')} got a new group`].filter(Boolean).join(' · ')); }
 }
@@ -1364,6 +1373,7 @@ const SCAN_MODES = {
 };
 let batchDriver = '', batchLists = [];   // "Many lists, one driver": the chosen driver and the picklists given to them in this batch
 let cancelledOrders = [];
+let stagedOrders = [];       // staged on their own: out of the plan, but Combine parcels can still take them
 let putBackAsk = null;   // { orderNumber, by }: a cancelled pick list was scanned
 function findList(code, again) {
   const c = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -1379,6 +1389,9 @@ function findList(code, again) {
   // released in Order Intake but not arranged yet: scanning it puts it in the plan (pick list # = order #, DN-2 part = its order)
   const o = (data.orders || []).find(x => String(x.orderNumber).trim().toUpperCase().replace(/\s+/g, '') === c)
     || (data.orders || []).find(x => String(x.orderNumber).trim().toUpperCase().replace(/\s+/g, '') === c.replace(/-\d{1,2}$/, ''));
+  // a slip printed when big orders were still split (DN123-2): the order is one picklist now
+  const whole = o && String(o.orderNumber).trim().toUpperCase().replace(/\s+/g, '') !== c ? plan.tasks.filter(x => x.order.orderNumber === o.orderNumber) : [];
+  if (whole.length === 1) return { err: `${code} is not split any more: the whole order is one picklist. Scan ${whole[0].pl}.` };
   if (o && !again) {
     const n = o.orderNumber;
     if (!(data.arranged || []).includes(n)) data.arranged = [...(data.arranged || []), n];
@@ -1423,8 +1436,10 @@ function renderScan(keepFocus) {
       : `<div class="muted" style="font-size:12px;margin-bottom:6px">Tap the driver first. Then scan each of their picklists, one after another.</div>${driverGrid([], '', 'data-batchdriver')}`;
   } else if (t && mode === 'assign') {
     const mine = roster.filter(x => PR.canPick(x, t.order.group, t.team));
+    const preset = st[0] === 'waiting' ? String(t.order.picker || '').trim() : '';
     body = `${st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg bad">This picklist is already ${st[1].toLowerCase()}. Picking a driver sends it back to picking.</div>` : ''}
-      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' + (t.order.picker ? ` (Order Intake says ${esc(t.order.picker)})` : '') : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && mine.length < roster.length ? ` · amber edge = ${esc(groupOf(t.order.group).name)} driver` : ''}</div>
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && mine.length < roster.length ? ` · amber edge = ${esc(groupOf(t.order.group).name)} driver` : ''}</div>
+      ${preset ? `<div style="margin-bottom:10px"><button class="btn primary big" type="button" id="presetDriver" data-driver="${esc(preset)}">Assign to ${esc(preset)}</button> <span class="muted" style="font-size:12px">set in Order Intake, or tap another driver below</span></div>` : ''}
       ${driverGrid(mine, st[0] !== 'waiting' ? i.driver : '', 'data-driver')}</div>`;
   } else if (t && mode === 'finish') {
     body = st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg ok">Picking was already confirmed${i.pickedAt ? ' at ' + clock(i.pickedAt) : ''}${i.driver ? ' by ' + esc(i.driver) : ''}.</div>`
@@ -1461,7 +1476,11 @@ function renderScan(keepFocus) {
 }
 function scanLookup(code) {
   if (scanMode === 'combine') {
-    const r = findList(code);
+    let r = findList(code);
+    if (r.err && !r.cancelled) {
+      const n = String(code || '').trim().toUpperCase().replace(/\s+/g, ''), o = stagedOrders.find(x => x.orderNumber.toUpperCase().replace(/\s+/g, '') === n);
+      if (o) r = { t: { id: o.orderNumber, pl: o.orderNumber, order: o, cartons: o.cartons } };
+    }
     scanCur = null;
     if (r.err) { combineFlash = { bad: true, text: r.err }; renderScan(); return; }
     combineScan(r.t);
@@ -1494,10 +1513,11 @@ function scanLookup(code) {
       scanDone(`${r.t.pl} picking finished${d ? ' · ' + d : ''}. Scan it again after packing to enter the pallets.`);
       return;
     }
-    // 1st scan of a list that already has its picker (from Order Intake or Adjust): that picker is assigned by the scan.
-    // Without one, the list stays at the 1st step until a driver is tapped, so scanning it again can't skip ahead.
+    // 1st scan of a list that already has its picker (from Order Intake or Adjust): with auto-scheduling the scan
+    // assigns that picker; otherwise that picker is offered as the first button and the lead taps it.
+    // The list stays at the 1st step until a driver is tapped, so scanning it again can't skip ahead.
     const pre = stg === 'waiting' ? String(r.t.order.picker || '').trim() : '';
-    if (pre) {
+    if (pre && settings.autoSchedule) {
       setListStatus(r.t.id, 'picking', { driver: pre });
       pushIntakePicker([r.t.order.orderNumber], pre);
       scanStep = null;
@@ -1517,41 +1537,54 @@ let combineFlash = null;     // { text, sub, bad, pallet }
 let combinePending = null;   // a picklist without a carrier: { t }
 let combineUndo = [];        // last scans: { orderNumber, pl, taskIds, parts: [{ pallet }] }
 let combineBusy = false;
+let combineFloor = null;     // a picklist staged on its own already: { t, carrier, onFloor }
+let combineLoad = null;      // Load now: the PCL whose dock is being chosen
+let combineDocks = [];
+let combinePalletsOf = null; // a closed PCL whose number of pallets is being changed
+const combineCount = {};     // pallets typed for a PCL: { 'PCL-…': '3' }
+const pclCount = num => { const n = Number(combineCount[num]); return n >= 1 ? Math.floor(n) : ((parcelPallets || []).find(x => x.orderNumber === num) || {}).pallets || 1; };
 const splitParts = o => String(o.carrierSplit || '').split(/[;\n]+/).map(x => { const m = /^\s*(.*?)\s*(?::\s*(\d+))?\s*$/.exec(x); return m && m[1] ? { carrier: m[1], cartons: m[2] == null ? 0 : +m[2] } : null; }).filter(Boolean);
 const openPallets = () => (parcelPallets || []).filter(x => x.status === 'open');
 function upsertPallet(pl) { if (!pl) return; parcelPallets = (parcelPallets || []).filter(x => x.orderNumber !== pl.orderNumber).concat(pl.cancelled ? [] : [pl]); }
 async function loadParcelPallets() {
   if (!live) return;
   const r = await PC.call('listParcelPallets');
-  if (r.ok) { parcelPallets = r.pallets; if (scanMode === 'combine') renderScan(true); }
+  if (r.ok) { parcelPallets = r.pallets; combineDocks = r.docks || []; if (scanMode === 'combine') renderScan(true); }
 }
 function combineCarrierChoices() {
   const names = [...openPallets().map(x => x.carrier), ...(settings.parcelPickups || []).map(x => x.carrier), 'UPS', 'FedEx', 'USPS', 'DHL'];
   const seen = new Set();
   return names.map(x => String(x || '').trim()).filter(x => x && !/\s\+\s/.test(x) && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
 }
-async function combineScan(t, chosenCarrier) {
+async function combineScan(t, chosenCarrier, opts = {}) {
   if (!live) { combineFlash = { bad: true, text: 'Combine parcels works with live orders: sign in first.' }; renderScan(); return; }
   if (combineBusy) return;
+  combineFloor = combinePalletsOf = combineLoad = null;
   const o = t.order;
   const split = splitParts(o);
   let parts = split.length > 1 ? split : [{ carrier: chosenCarrier || String(o.carrier || '').trim(), cartons: o.cartons || t.cartons }];
   if (!parts[0].carrier || (split.length < 2 && /\s\+\s/.test(parts[0].carrier))) { combinePending = { t }; combineFlash = null; renderScan(); return; }
   combinePending = null; combineBusy = true;
-  const done = [];
+  const done = [], notes = [];
+  let floorBad = false;
   for (const part of parts) {
-    const r = await PC.call('combineParcel', [{ orderNumber: o.orderNumber, carrier: part.carrier, cartons: part.cartons, by: PC.userName() }]);
+    const r = await PC.call('combineParcel', [{ orderNumber: o.orderNumber, carrier: part.carrier, cartons: part.cartons, by: PC.userName(), takeOffFloor: !!opts.takeOffFloor }]);
+    if (r.onFloor) { combineBusy = false; combineFloor = { t, carrier: chosenCarrier, onFloor: r.onFloor }; combineFlash = null; renderScan(); return; }
+    if (r.shipped && parts.length > 1) { notes.push(`${part.carrier} already shipped.`); continue; }   // the other carrier's cartons still go on
     if (!r.ok) { combineBusy = false; combineFlash = { bad: true, text: `${t.pl}: ${r.error || 'not saved'}` }; renderScan(); return; }
     upsertPallet(r.pallet);
-    done.push({ pallet: r.pallet, already: r.already });
+    done.push({ pallet: r.pallet, already: r.already, combinedInto: r.combinedInto });
+    if (r.takenOff) notes.push(`${plural(r.takenOff, 'pallet')} of its own taken off the staging board.`);
+    if (r.floorError) { floorBad = true; notes.push(`Its own pallets are STILL on the staging board (${r.floorError}): take them off there.`); }
   }
   combineBusy = false;
+  if (!done.length) { combineFlash = { bad: true, text: `${t.pl} already shipped from the staging board` }; renderScan(); return; }
   const src = (data.orders || []).find(x => x.orderNumber === o.orderNumber);
   if (chosenCarrier) {   // remember the carrier in Order Intake
     o.carrier = chosenCarrier; if (src) src.carrier = chosenCarrier;
     PC.call('upsertOrders', [[{ orderNumber: o.orderNumber, carrier: chosenCarrier }], { enteredBy: PC.userName() }]);
   }
-  o.combinedInto = done.map(d => d.pallet.orderNumber).join('; ');
+  o.combinedInto = done[done.length - 1].combinedInto || done.map(d => d.pallet.orderNumber).join('; ');
   if (src) src.combinedInto = o.combinedInto;
   saveData();
   // every picklist of the order is packed (0 pallets of its own: the PCL is the pallet)
@@ -1564,13 +1597,14 @@ async function combineScan(t, chosenCarrier) {
   }
   const line = d => `${d.pallet.carrier} → ${d.pallet.orderNumber}`;
   const sub = done.map(d => `${d.pallet.carrier}: ${plural(d.pallet.orders.length, 'pick list')} · ${d.pallet.cartons} ctn`).join(' · ');
-  combineFlash = { text: done.map(line).join('   ·   '), sub: (newOnes.length ? `${t.pl} added. ` : `${t.pl} is already on it. `) + sub, pallet: done[0].pallet.orderNumber };
+  combineFlash = { text: done.map(line).join('   ·   '), sub: (newOnes.length ? `${t.pl} added. ` : `${t.pl} is already on it. `) + (notes.length ? notes.join(' ') + ' ' : '') + sub, bad: floorBad, pallet: done[0].pallet.orderNumber };
   logScan(`${t.pl} → ${done.map(d => d.pallet.orderNumber).join(', ')}`);
   renderAllKeep(); renderScan();
 }
 async function combineUndoLast() {
   const u = combineUndo.shift();
   if (!u) return;
+  combineFloor = combinePalletsOf = combineLoad = null;
   for (const part of u.parts) {
     const r = await PC.call('removeFromParcelPallet', [part.pallet.orderNumber, u.orderNumber, PC.userName()]);
     if (!r.ok) { toast(r.error || 'Not undone'); combineUndo.unshift(u); return; }
@@ -1582,14 +1616,41 @@ async function combineUndoLast() {
   logScan(`Undo ${u.pl}`); renderAllKeep(); renderScan();
 }
 async function combineClose(num) {
-  const r = await PC.call('closeParcelPallet', [num, PC.userName()]);
+  const r = await PC.call('closeParcelPallet', [num, PC.userName(), pclCount(num)]);
   if (!r.ok) { toast(r.error || 'Not closed'); return; }
   upsertPallet(r.pallet);
   combineUndo = combineUndo.filter(u => !u.parts.some(p => p.pallet.orderNumber === num));
-  combineFlash = { text: `${r.pallet.orderNumber} closed`, sub: `Label printing — put it on top of the pallet. The next ${r.pallet.carrier} scan starts a new pallet.`, pallet: num };
+  combineFlash = { text: `${r.pallet.orderNumber} closed`, sub: `${plural(r.pallet.pallets, 'label')} printing — one on top of each pallet. The next ${r.pallet.carrier} scan starts a new PCL.`, pallet: num };
   logScan(`${num} closed (${plural(r.pallet.orders.length, 'pick list')} · ${r.pallet.cartons} ctn)`);
   printPclLabel(r.pallet);
   renderScan();
+}
+async function combineLoadAt(num, dock) {
+  if (combineBusy) return;
+  combineBusy = true;
+  const r = await PC.call('loadParcelPallet', [num, dock, { by: PC.userName(), pallets: pclCount(num) }]);
+  combineBusy = false;
+  if (r.pallet) {   // closed by Load now, even when the board could not be saved
+    upsertPallet(r.pallet);
+    combineUndo = combineUndo.filter(u => !u.parts.some(p => p.pallet.orderNumber === num));
+  }
+  if (!r.ok) { combineFlash = { bad: true, text: `${num} not loaded`, sub: r.error || 'Try again' }; renderScan(); return; }
+  combineLoad = null;
+  combineFlash = { text: `${num} → ${dock}`, sub: `${plural(r.pallet.pallets, 'pallet')}. ` + 'On the truck, no staging. It counts as shipped when the truck leaves: ship that dock on the staging page or the TV dashboard.', pallet: num };
+  logScan(`${num} loaded at ${dock}`);
+  renderScan();
+}
+const pclWhere = p => (p.shipped ? 'Shipped' : p.dock ? `At ${p.dock}` : p.lane ? `Staged ${p.lane}` : '');
+/** The questions of Combine parcels: staged already, the rest on another pallet, which dock. */
+function combineAskHtml() {
+  let h = '';
+  if (combineFloor) h += `<div class="msg bad"><b>${esc(combineFloor.t.pl)}</b> is already staged on its own: ${combineFloor.onFloor.map(p => esc([p.slp, p.lane, p.dock].filter(Boolean).join(' · '))).join(', ')}. Combine it only if all of it goes on the parcel pallet.</div>
+    <div class="pcl-carriers"><button type="button" id="pclFloorYes">Combine it, take ${combineFloor.onFloor.length > 1 ? 'those ' + combineFloor.onFloor.length + ' pallets' : 'that pallet'} off the board</button><button type="button" id="pclAskNo">Leave it on the floor</button></div>`;
+  if (combinePalletsOf) h += `<div class="msg"><b>${esc(combinePalletsOf)}</b>: how many pallets?</div>
+    <form class="scan-form" id="pclPalletsForm" autocomplete="off"><input type="number" min="1" max="50" step="1" required value="${pclCount(combinePalletsOf)}" aria-label="Pallets"><button class="btn primary big" type="submit">Save &amp; print labels</button><button class="btn" type="button" id="pclAskNo">Cancel</button></form>`;
+  if (combineLoad) h += `<div class="msg"><b>Load ${esc(combineLoad)} now.</b> ${plural(pclCount(combineLoad), 'pallet')}, all of them. Tap the dock where the truck is:</div>
+    <div class="pcl-carriers">${combineDocks.map(d => `<button type="button" data-pcldock="${esc(d)}">${esc(d)}</button>`).join('')}<button type="button" id="pclAskNo">Cancel</button></div>`;
+  return h;
 }
 function combineHtml() {
   if (parcelPallets == null) { loadParcelPallets(); }
@@ -1604,16 +1665,18 @@ function combineHtml() {
     (splitParts(x.order).length > 1 ? splitParts(x.order) : [{ carrier: x.order.carrier, cartons: x.cartons }]).forEach(pt => { const w = waiting[pt.carrier] = waiting[pt.carrier] || { n: 0, c: 0 }; w.n++; w.c += pt.cartons || 0; });
   });
   const waitLine = Object.keys(waiting).length ? `<div class="muted" style="font-size:13px"><b>Picked, waiting to combine:</b> ${Object.entries(waiting).map(([c, w]) => `${esc(c)} ${plural(w.n, 'list')} · ${w.c} ctn`).join(' · ')}</div>` : '';
-  return `${flash}${pending}${waitLine}
+  return `${flash}${pending}${combineAskHtml()}${waitLine}
     ${live ? '' : '<div class="msg bad">Sign in (Use live orders) to combine parcels: the pallets are saved in Order Intake.</div>'}
-    <div class="muted" style="font-size:12px">Scan each small parcel picklist: it goes on its carrier's open pallet. A picklist with two carriers goes on both. Tap <b>Close &amp; print label</b> when a pallet is full; the next scan for that carrier starts a new pallet.</div>
+    <div class="muted" style="font-size:12px">Scan each small parcel picklist: it goes on its carrier's open pallet. A picklist with two carriers goes on both. Several pallets? Keep scanning, and enter <b>Pallets</b> once at the end. <b>Close &amp; print labels</b> prints one per pallet; the next scan for that carrier starts a new PCL. The truck is at the door? Tap <b>Load now</b> instead: no staging.</div>
     ${open.length ? `<div class="pcl-open">${open.map(p => `<div class="pcl-card${combineFlash && combineFlash.pallet === p.orderNumber ? ' hot' : ''}">
         <div class="car">${esc(p.carrier)}</div><div class="num">${esc(p.orderNumber)}</div>
         <div class="muted">${plural(p.orders.length, 'pick list')} · ${p.cartons} ctn</div>
         <ul title="Newest first">${p.orders.slice().reverse().map(x => `<li>${esc(x.orderNumber)} <span class="muted">${x.cartons} ctn</span></li>`).join('')}</ul>
-        <button class="btn primary" type="button" data-pclclose="${esc(p.orderNumber)}">Close &amp; print label</button></div>`).join('')}</div>` : '<p class="muted" style="margin:0">No open pallets. Scan a picklist to start one.</p>'}
+        <label style="display:flex;align-items:center;gap:8px;font-weight:700">Pallets <input type="number" min="1" max="50" step="1" data-pclcount="${esc(p.orderNumber)}" value="${pclCount(p.orderNumber)}" style="width:80px"></label>
+        <button class="btn primary" type="button" data-pclclose="${esc(p.orderNumber)}">Close &amp; print labels</button>
+        <button class="btn" type="button" data-pclload="${esc(p.orderNumber)}">Load now</button></div>`).join('')}</div>` : '<p class="muted" style="margin:0">No open pallets. Scan a picklist to start one.</p>'}
     <div><button class="btn" type="button" id="pclUndo" ${combineUndo.length ? '' : 'disabled'}>Undo last scan${combineUndo.length ? ` (${esc(combineUndo[0].pl)})` : ''}</button></div>
-    ${closed.length ? `<div><b style="font-size:13px">Closed pallets</b><ul class="pcl-closed">${closed.map(p => `<li><span class="mono">${esc(p.orderNumber)}</span><span class="muted">${plural(p.orders.length, 'pick list')} · ${p.cartons} ctn</span><button class="btn small" type="button" data-pclprint="${esc(p.orderNumber)}">Reprint label</button></li>`).join('')}</ul></div>` : ''}`;
+    ${closed.length ? `<div><b style="font-size:13px">Closed pallets</b><ul class="pcl-closed">${closed.map(p => `<li><span class="mono">${esc(p.orderNumber)}</span><span class="muted">${plural(p.orders.length, 'pick list')} · ${p.cartons} ctn · ${plural(p.pallets || 1, 'pallet')}${pclWhere(p) ? ' · <b>' + esc(pclWhere(p)) + '</b>' : ''}</span>${p.shipped || p.dock ? '' : `<button class="btn small" type="button" data-pclload="${esc(p.orderNumber)}">Load now</button>`}<button class="btn small" type="button" data-pclprint="${esc(p.orderNumber)}">Reprint labels</button>${p.shipped ? '' : `<button class="btn small" type="button" data-pclpallets="${esc(p.orderNumber)}">Pallets…</button>`}</li>`).join('')}</ul></div>` : ''}`;
 }
 
 // ---------- PCL label: 4×6 in, big number, Code 128 barcode, carrier, the pick lists on it ----------
@@ -1658,8 +1721,11 @@ function pclLabelHtml(p) {
     table { width: 100%; border-collapse: collapse; font-family: 'Courier New', monospace; font-size: 9.5pt; text-align: left; }
     td { padding: 1px 3px; border-bottom: 1px solid #ccc; } td.n { text-align: right; }
     .cols { columns: 2; column-gap: 0.15in; width: 100%; }
-  </style></head><body><div class="lbl">
-    <div class="tag">Parcel pallet</div><div class="car">${esc(p.carrier)}</div>
+    .lbl + .lbl { break-before: page; }
+    body { flex-direction: column; justify-content: flex-start; align-items: center; height: auto; padding: 0; } html { height: auto; }
+    .lbl { margin: 0.2in 0; }
+  </style></head><body>${Array.from({ length: p.pallets || 1 }, (_, n) => `<div class="lbl">
+    <div class="tag">${(p.pallets || 1) > 1 ? `<b style="font-size:16pt">Pallet ${n + 1} of ${p.pallets}</b>` : 'Parcel pallet'}</div><div class="car">${esc(p.carrier)}</div>
     <div class="num">${esc(p.orderNumber)}</div>
     <div class="bar">${code128Svg(p.orderNumber)}</div>
     <div class="mid">${qrSvg(p.orderNumber)}<div class="info">
@@ -1668,7 +1734,7 @@ function pclLabelHtml(p) {
       ${p.createdBy ? `<div class="tag">${esc(p.createdBy)}</div>` : ''}</div></div>
     <div class="cols"><table>${rows.map(x => `<tr><td>${esc(x.orderNumber)}</td><td class="n">${x.cartons}</td></tr>`).join('')}</table></div>
     ${p.orders.length > rows.length ? `<div class="meta">+ ${p.orders.length - rows.length} more</div>` : ''}
-  </div></body></html>`;
+  </div>`).join('')}</body></html>`;
 }
 function printPclLabel(p) {
   lastPclLabelHtml = pclLabelHtml(p);
@@ -1785,7 +1851,7 @@ function renderRules() {
   </div>
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
-    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''}><label for="s-autoSchedule"><b>Schedule pickers automatically</b><div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
+    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''} ${PR.AUTO_SCHEDULE_READY ? '' : 'disabled'}><label for="s-autoSchedule"><b>Schedule pickers automatically</b>${PR.AUTO_SCHEDULE_READY ? '' : ' <span class="pill warn">Locked off: not ready yet</span>'}<div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, it goes straight into the plan and only that person picks it (no run needed). Turn off to let the planner hand everything out.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-workSaturday" data-s="workSaturday" ${s.workSaturday ? 'checked' : ''}><label for="s-workSaturday"><b>Work on Saturday</b><div class="muted" style="font-size:12px">Work that doesn't fit before shift end rolls to the next work day. With this off, Friday's leftovers roll to Monday. Sunday is always off.</div></label></div>
     <div class="form-grid">
@@ -1805,17 +1871,17 @@ function renderRules() {
       ${nf('cartonsPerPallet', 'Cartons per pallet (estimate)', 'Only for the time estimate; real pallet qty is entered at packing', 5, 500)}
       ${nf('minPerPallet', 'Minutes per pallet', 'Build, wrap and label', 0, 60, 0.5)}
       ${nf('minPerOrder', 'Minutes per order', 'Paperwork, travel, staging', 0, 60, 0.5)}
-      ${nf('maxTaskMin', 'Split orders longer than (min)', 'Big orders are split by pallets across pickers', 15, 480, 5)}
+      ${nf('maxTaskMin', 'Split orders longer than (min)', 'Only when pickers are scheduled automatically. Off: one order is always one picklist', 15, 480, 5)}
       </div></details>
   </div>
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) found in Order type, Reference type, Reference, Notes or the Customer name, with the same rules.</span></div>
     <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><textarea id="gk-${g.id}" data-gk="${g.id}" rows="3" spellcheck="false" style="min-height:64px;font-family:var(--f-body);font-size:13px">${esc(s.groupKeys[g.id] || '')}</textarea><span class="help">Paste a column from Excel (one customer per line) or type names separated by commas. ${PR.words(s.groupKeys[g.id]).length} name${PR.words(s.groupKeys[g.id]).length === 1 ? '' : 's'}; part of a name matches.</span></div>`).join('')}</div>
     <div class="prio-grid">
-      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date (Order ready date), carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
+      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date, carrier, SKU count</li><li>Drop: TikTok, then all others</li></ol></div>
       <div><h3 style="color:var(--g-mfyc)">MFYC (Drop)</h3><ol><li>Previous-day lists</li><li>Pena</li><li>SS scan</li><li>All others</li></ol></div>
       <div><h3 style="color:var(--g-ss)">SS (SUB)</h3><ol><li>Previous-day lists</li><li>VC / B2C / THD</li><li>AVC</li><li>Repack</li><li>All others</li><li>Vira</li></ol></div>
     </div>
-    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date is read from Order ready date (Schedule pickup date if blank).</p>
+    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date comes from Order Intake (Schedule pickup date if blank).</p>
   </div>
   <div class="panel"><div class="panel-h"><h2>Pickers on shift</h2><span class="hint">Tick more than one group for a driver who works across groups: they get the most urgent list in any of them. Speed 1.0 is standard; experienced pickers 1.1–1.3, new hires 0.8–0.9. Names should match the Picker field in Order Intake.</span><div class="right"><button class="btn small" type="button" id="addPicker">Add picker</button></div></div>
     <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Name</th><th>Groups</th><th>LTL sub-team</th><th>Speed</th><th>Note</th><th></th></tr></thead>
@@ -1859,7 +1925,7 @@ const FIELDS = {
   refType: ['referencetype', 'reftype'], reference: ['reference', 'ref', 'po', 'ponumber', 'arn', 'arnnumber'],
   orderType: ['ordertype', 'type', 'shipmenttype', 'service', 'mode'],
   carrier: ['carrier', 'carriername', 'shipvia'], scac: ['scac'], proBol: ['probol', 'pro', 'bol', 'pronumber', 'bolnumber'], vrid: ['vrid', 'loadid'],
-  readyDate: ['orderreadydate', 'readydate', 'orderready'], shipDate: ['schedulepickupdate', 'shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
+  readyDate: ['frddate', 'frd', 'orderreadydate', 'readydate', 'orderready'], shipDate: ['schedulepickupdate', 'shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
   destination: ['destination', 'dest', 'shiptocity', 'city'], notes: ['notes', 'note', 'comments', 'remarks'],
   status: ['status', 'statusreleasedcancelled', 'orderstatus'], floorStatus: ['floorstatus'],
 };
@@ -1899,7 +1965,7 @@ function importText(text, fileName) {
   return { n: out.length, skipped, day };
 }
 function toCSV() {
-  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'Order ready date'], ['shipDate', 'Schedule pickup date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
+  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'FRD date'], ['shipDate', 'Schedule pickup date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
   const q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return [cols.map(c => c[1]).join(',')].concat(data.orders.map(o => cols.map(([k]) => q(o[k])).join(','))).join('\n');
 }
@@ -1931,6 +1997,11 @@ document.addEventListener('click', e => {
   const pp = e.target.closest('[data-pclprint]'); if (pp) { const x = (parcelPallets || []).find(y => y.orderNumber === pp.dataset.pclprint); if (x) printPclLabel(x); return; }
   const pk = e.target.closest('[data-pclcarrier]'); if (pk && combinePending) { combineScan(combinePending.t, pk.dataset.pclcarrier); return; }
   if (e.target.closest('#pclUndo')) { combineUndoLast(); return; }
+  if (e.target.closest('#pclFloorYes') && combineFloor) { combineScan(combineFloor.t, combineFloor.carrier, { takeOffFloor: true }); return; }
+  if (e.target.closest('#pclAskNo')) { combineFloor = combinePalletsOf = combineLoad = null; renderScan(); return; }
+  const pn = e.target.closest('[data-pclpallets]'); if (pn) { combinePalletsOf = pn.dataset.pclpallets; combineFloor = combineLoad = combineFlash = null; delete combineCount[combinePalletsOf]; renderScan(); return; }
+  const pl = e.target.closest('[data-pclload]'); if (pl) { combineLoad = pl.dataset.pclload; combinePalletsOf = combineFloor = combineFlash = null; renderScan(); if (!combineDocks.length) loadParcelPallets(); return; }
+  const pd = e.target.closest('[data-pcldock]'); if (pd && combineLoad) { combineLoadAt(combineLoad, pd.dataset.pcldock); return; }
   if (e.target.closest('#putBackBtn') && putBackAsk) { confirmPutBackHere(putBackAsk); return; }
   const sm = e.target.closest('[data-smode]'); if (sm) { if (sm.dataset.smode !== scanMode) { batchDriver = ''; batchLists = []; } scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); if (scanMode === 'combine') { combineFlash = null; combinePending = null; loadParcelPallets(); } scanCur = null; scanMsg = null; renderScan(); return; }
   const nm = e.target.closest('[data-namemerge]');
@@ -2014,6 +2085,7 @@ document.addEventListener('change', e => {
     saveRules(); renderAll(); toast('Assignments updated');
   }
 });
+document.addEventListener('input', e => { const n = e.target.dataset && e.target.dataset.pclcount; if (n) combineCount[n] = e.target.value; });
 document.addEventListener('submit', e => {
   if (e.target.id === 'fixNameForm') {
     e.preventDefault();
@@ -2024,6 +2096,7 @@ document.addEventListener('submit', e => {
     mergeNames([from], to).then(() => { nameReview = null; renderAll(); toast(`"${from}" corrected to "${to}"`); });
     return;
   }
+  if (e.target.id === 'pclPalletsForm') { e.preventDefault(); const num = combinePalletsOf; combineCount[num] = e.target.querySelector('input').value; combinePalletsOf = null; combineClose(num); return; }
   if (e.target.id === 'scanForm') { e.preventDefault(); const v = $('#scanIn').value; scanLookup(v); return; }
   if (e.target.id === 'palForm') {
     e.preventDefault();
