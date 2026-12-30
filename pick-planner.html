@@ -539,7 +539,8 @@ let data = store.get('opp.data', null);
 if (!data || !data.orders || (data.source === 'sample' && data.v !== 2)) data = genSample(today);
 let pickers = store.get('opp.pickers', null);
 if (!pickers || pickers.some(p => !('group' in p))) pickers = structuredClone(DEFAULT_PICKERS);
-let settings = Object.assign({}, DEFAULT_SETTINGS, store.get('opp.settings', {}));
+const lockAuto = s => { if (!PR.AUTO_SCHEDULE_READY) s.autoSchedule = false; return s; };   // not ready: off, whatever was saved
+let settings = lockAuto(Object.assign({}, DEFAULT_SETTINGS, store.get('opp.settings', {})));
 settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys);
 let boardStatus = store.get(PR.STATUS_KEY, {}) || {};
 let packed = store.get('opp.packed', {}) || {};
@@ -601,7 +602,7 @@ async function loadLive(quiet) {
   boardStatus = sp.status; packed = sp.packed; pickInfo = sp.info || {};
   store.set(PR.STATUS_KEY, boardStatus); store.set('opp.packed', packed); store.set('opp.pickinfo', pickInfo);
   if (p.settings) {
-    if (p.settings.settings) { settings = Object.assign({}, DEFAULT_SETTINGS, p.settings.settings); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
+    if (p.settings.settings) { settings = lockAuto(Object.assign({}, DEFAULT_SETTINGS, p.settings.settings)); settings.groupKeys = Object.assign({}, PR.DEFAULT_KEYS, settings.groupKeys); }
     if (Array.isArray(p.settings.pickers) && p.settings.pickers.length) pickers = p.settings.pickers;
     if (p.settings.nameFixes && typeof p.settings.nameFixes === 'object') nameFixes = p.settings.nameFixes;
     store.set('opp.settings', settings); store.set('opp.pickers', pickers); store.set('opp.namefixes', nameFixes);
@@ -773,7 +774,7 @@ function makePlan() {
   // priority from the Picker Group Board rules (shared pick-rules.js): cut-ins, previous orders, then the whiteboard lanes
   const items = tasks.map(t => ({ id: t.id, group: t.order.group, lane: t.order.lane, sub: t.order.sub, channel: t.order.channel, prev: t.order.prev,
     frd: t.order.readyDate || t.order.shipDate, carrier: t.order.carrier, rel: (t.order.releaseDate === planDay ? t.order.relMin || 0 : 0) + t.part / 100, cartons: t.cartons, prio: t.order.prio }));
-  const ranks = PR.rank(items, {});
+  const ranks = PR.rank(items, { teams: settings.autoSchedule });
   items.forEach((it, i) => { tasks[i].rank = ranks[it.id]; tasks[i].team = it.team; });
   // numbered priority tier of each ticket, in the order of the group's rules (Etek: 1 VCDF cut-in, 2 Previous orders, 3 LTL, 4 Drop);
   // Rush (R) comes before 1 and On hold (H) after the last
@@ -890,7 +891,8 @@ function buildFeed() {
 const boardSt = t => taskDone(t) ? 'picked' : (boardStatus[t.id] || 'waiting');
 
 // Pickers named in Order Intake (or chosen by hand) join the roster, and a picker set on an order
-// from another group gets that group added, so the list and the groups stay up to date by themselves
+// from another group gets that group added when scheduling is automatic. Otherwise groups only change in Rules:
+// helping out once in another group doesn't move a driver there.
 // ---------- one name per person: "David L.", "david l" and "DAVID  L" are the same picker ----------
 const nameKey = v => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 let nameFixes = store.get('opp.namefixes', {}) || {};
@@ -978,7 +980,7 @@ function syncPickers() {
     const p = pickers.find(x => key(x.name) === key(name));
     if (!p) { pickers.push({ id: 'p' + Date.now().toString(36) + pickers.length, name, speed: 1, note: 'Added from Order Intake', group: g, groups: [g], team: '' }); added++; continue; }
     const gs = PR.groupsOf(p);
-    if (!gs.includes(g)) { p.groups = PR.GROUPS.map(x => x.id).filter(x => gs.includes(x) || x === g); p.group = p.groups[0]; widened++; }
+    if (settings.autoSchedule && !gs.includes(g)) { p.groups = PR.GROUPS.map(x => x.id).filter(x => gs.includes(x) || x === g); p.group = p.groups[0]; widened++; }
   }
   if (added || widened) { saveRules(); toast([added && `${plural(added, 'picker')} added from Order Intake`, widened && `${plural(widened, 'picker')} got a new group`].filter(Boolean).join(' · ')); }
 }
@@ -1434,8 +1436,10 @@ function renderScan(keepFocus) {
       : `<div class="muted" style="font-size:12px;margin-bottom:6px">Tap the driver first. Then scan each of their picklists, one after another.</div>${driverGrid([], '', 'data-batchdriver')}`;
   } else if (t && mode === 'assign') {
     const mine = roster.filter(x => PR.canPick(x, t.order.group, t.team));
+    const preset = st[0] === 'waiting' ? String(t.order.picker || '').trim() : '';
     body = `${st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg bad">This picklist is already ${st[1].toLowerCase()}. Picking a driver sends it back to picking.</div>` : ''}
-      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' + (t.order.picker ? ` (Order Intake says ${esc(t.order.picker)})` : '') : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && mine.length < roster.length ? ` · amber edge = ${esc(groupOf(t.order.group).name)} driver` : ''}</div>
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">${st[0] === 'waiting' ? 'Choose the driver' : 'Assigned to ' + esc(i.driver || '—') + '. Tap another driver to reassign.'}${mine.length && mine.length < roster.length ? ` · amber edge = ${esc(groupOf(t.order.group).name)} driver` : ''}</div>
+      ${preset ? `<div style="margin-bottom:10px"><button class="btn primary big" type="button" id="presetDriver" data-driver="${esc(preset)}">Assign to ${esc(preset)}</button> <span class="muted" style="font-size:12px">set in Order Intake, or tap another driver below</span></div>` : ''}
       ${driverGrid(mine, st[0] !== 'waiting' ? i.driver : '', 'data-driver')}</div>`;
   } else if (t && mode === 'finish') {
     body = st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg ok">Picking was already confirmed${i.pickedAt ? ' at ' + clock(i.pickedAt) : ''}${i.driver ? ' by ' + esc(i.driver) : ''}.</div>`
@@ -1509,10 +1513,11 @@ function scanLookup(code) {
       scanDone(`${r.t.pl} picking finished${d ? ' · ' + d : ''}. Scan it again after packing to enter the pallets.`);
       return;
     }
-    // 1st scan of a list that already has its picker (from Order Intake or Adjust): that picker is assigned by the scan.
-    // Without one, the list stays at the 1st step until a driver is tapped, so scanning it again can't skip ahead.
+    // 1st scan of a list that already has its picker (from Order Intake or Adjust): with auto-scheduling the scan
+    // assigns that picker; otherwise that picker is offered as the first button and the lead taps it.
+    // The list stays at the 1st step until a driver is tapped, so scanning it again can't skip ahead.
     const pre = stg === 'waiting' ? String(r.t.order.picker || '').trim() : '';
-    if (pre) {
+    if (pre && settings.autoSchedule) {
       setListStatus(r.t.id, 'picking', { driver: pre });
       pushIntakePicker([r.t.order.orderNumber], pre);
       scanStep = null;
@@ -1846,7 +1851,7 @@ function renderRules() {
   </div>
   <div class="panel"><div class="panel-h"><h2>Arrangement rules</h2><span class="hint">Changes re-plan immediately.</span><div class="right"><button class="btn small" type="button" id="resetRules">Restore defaults</button></div></div>
     <div class="switch" style="margin-bottom:10px"><input type="checkbox" id="s-batchFitShift" data-s="batchFitShift" ${s.batchFitShift ? 'checked' : ''}><label for="s-batchFitShift"><b>Arrange in batches that fit the shift</b><div class="muted" style="font-size:12px">Each run adds only the new orders that can be picked before shift end (past-due orders always go in). The rest stay Not planned for the next run, instead of squeezing the whole day into one plan.</div></label></div>
-    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''}><label for="s-autoSchedule"><b>Schedule pickers automatically</b><div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
+    <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-autoSchedule" data-s="autoSchedule" ${s.autoSchedule ? 'checked' : ''} ${PR.AUTO_SCHEDULE_READY ? '' : 'disabled'}><label for="s-autoSchedule"><b>Schedule pickers automatically</b>${PR.AUTO_SCHEDULE_READY ? '' : ' <span class="pill warn">Locked off: not ready yet</span>'}<div class="muted" style="font-size:12px">Off (for now): the planner only makes the picklists in priority order. A lead assigns each one to a driver at the Scan Station. On: the planner hands out the tickets and times itself.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-keepCsPicker" data-s="keepCsPicker" ${s.keepCsPicker ? 'checked' : ''}><label for="s-keepCsPicker"><b>Keep the picker customer service assigned</b><div class="muted" style="font-size:12px">When an order has a Picker in Order Intake, it goes straight into the plan and only that person picks it (no run needed). Turn off to let the planner hand everything out.</div></label></div>
     <div class="switch" style="margin-bottom:16px"><input type="checkbox" id="s-workSaturday" data-s="workSaturday" ${s.workSaturday ? 'checked' : ''}><label for="s-workSaturday"><b>Work on Saturday</b><div class="muted" style="font-size:12px">Work that doesn't fit before shift end rolls to the next work day. With this off, Friday's leftovers roll to Monday. Sunday is always off.</div></label></div>
     <div class="form-grid">
@@ -1872,7 +1877,7 @@ function renderRules() {
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) found in Order type, Reference type, Reference, Notes or the Customer name, with the same rules.</span></div>
     <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><textarea id="gk-${g.id}" data-gk="${g.id}" rows="3" spellcheck="false" style="min-height:64px;font-family:var(--f-body);font-size:13px">${esc(s.groupKeys[g.id] || '')}</textarea><span class="help">Paste a column from Excel (one customer per line) or type names separated by commas. ${PR.words(s.groupKeys[g.id]).length} name${PR.words(s.groupKeys[g.id]).length === 1 ? '' : 's'}; part of a name matches.</span></div>`).join('')}</div>
     <div class="prio-grid">
-      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date, carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
+      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date, carrier, SKU count</li><li>Drop: TikTok, then all others</li></ol></div>
       <div><h3 style="color:var(--g-mfyc)">MFYC (Drop)</h3><ol><li>Previous-day lists</li><li>Pena</li><li>SS scan</li><li>All others</li></ol></div>
       <div><h3 style="color:var(--g-ss)">SS (SUB)</h3><ol><li>Previous-day lists</li><li>VC / B2C / THD</li><li>AVC</li><li>Repack</li><li>All others</li><li>Vira</li></ol></div>
     </div>
