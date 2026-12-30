@@ -127,8 +127,8 @@ async def main():
                   and chk['lateTiles']==24 and chk['lateTileOrders']==['SO-40122'] and 'SO-40122' in chk['lateSpan'] and chk['firstLanes']==['USPS','DHL','S60','S61'] and chk['dhlDim']=='0.45'
                   and not chk['sHasParcel'] and not chk['aside'] and chk['ver'].startswith('v1.')
                   and any('Dwell' in k for k in chk['kpis']) and 'Staged today' in chk['kpis'] and (w < 900 or chk['floorToBottom'] <= 20)
-                  and {'S60','S61','USPS'} <= set(chk['pcl']) and chk['staged'] in ('rgb(21, 128, 61)',) and chk['halvesSame'] and chk['lone']>=1)
-            print(f"    {'PASS' if ok else 'FAIL'} Parcel block (USPS, DHL, S60, S61) on the right of the S lanes (lanes as narrow as S lanes), N08 (incl. not-yet-renamed N8.xx) left of N09, no bottom cards, dwell + staged today on top, version, floor fills the screen, dark-green staged, equal 2x halves:", chk)
+                  and {'S60','S61','USPS'} <= set(chk['pcl']) and chk['staged'] in ('rgb(29, 78, 216)',) and chk['halvesSame'] and chk['lone']>=1)
+            print(f"    {'PASS' if ok else 'FAIL'} Parcel block (USPS, DHL, S60, S61) on the right of the S lanes (lanes as narrow as S lanes), N08 (incl. not-yet-renamed N8.xx) left of N09, no bottom cards, dwell + staged today on top, version, floor fills the screen, blue staged, equal 2x halves:", chk)
             pc=await pg.evaluate("""() => ({
                 tiles: [...document.querySelectorAll('.tile.pcl')].map(t => t.dataset.carrier + ':' + t.textContent + (t.classList.contains('pcl-old') ? ':old' : '')).sort(),
                 ovf: [...document.querySelectorAll('.lane.ovf')].map(l => l.querySelector('.lname').textContent + '|' + (l.querySelector('.ovf-tag') || {}).textContent),
