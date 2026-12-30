@@ -750,13 +750,19 @@ function makePlan() {
   const key = s => String(s || '').trim().toLowerCase();
   for (const o of orders) if ((settings.keepCsPicker || o.manualPicker) && o.picker && !ps.some(p => key(p.name) === key(o.picker))) ps.push({ id: 'x-' + key(o.picker), name: o.picker.trim(), speed: 1, note: 'From intake', auto: true });
 
-  // split big orders into parts by cartons so two or more people can pick them in parallel
+  // auto-scheduling on: split big orders into parts by cartons so two or more people can pick them in parallel.
+  // Off (a lead assigns each picklist): one order = one picklist, under its own number.
+  const partsStarted = o => {   // highest part already assigned, picked or packed (0: none), from before orders stopped being split
+    if (boardStatus[o.orderNumber] || packed[o.orderNumber] != null) return 0;
+    return [4, 3, 2, 1].find(n => boardStatus[o.orderNumber + '#' + n] || packed[o.orderNumber + '#' + n] != null) || 0;
+  };
   const tasks = [];
   for (const o of orders) {
     const lock = (settings.keepCsPicker || o.manualPicker) && o.picker ? ps.find(p => key(p.name) === key(o.picker))?.id : null;
     let parts = Math.max(1, Math.ceil(o.work / settings.maxTaskMin));
-    if (lock) parts = 1;
+    if (lock && settings.autoSchedule) parts = 1;
     parts = Math.min(parts, Math.max(1, Math.floor(o.cartons / 20)), 4);
+    if (!settings.autoSchedule) { const n = partsStarted(o); parts = n ? Math.max(parts, n) : 1; }   // a split already on the floor is finished as it is
     for (let i = 0; i < parts; i++) {
       const ctn = Math.round(o.cartons * (i + 1) / parts) - Math.round(o.cartons * i / parts);
       const work = (i === 0 ? settings.minPerOrder : 2) + ctn * settings.secPerCarton / 60 + estPallets(ctn) * settings.minPerPallet;
@@ -821,7 +827,7 @@ function makePlan() {
       t.picker = p.id;
     }
   }
-  // pick list # = the order number; a big order split across pickers adds the part: DN123-1, DN123-2
+  // pick list # = the order number; with auto-scheduling on, a big order split across pickers adds the part: DN123-1, DN123-2
   for (const t of tasks) t.pl = t.order.orderNumber + (t.parts > 1 ? '-' + t.part : '');
 
   for (const o of orders) {
@@ -1381,6 +1387,9 @@ function findList(code, again) {
   // released in Order Intake but not arranged yet: scanning it puts it in the plan (pick list # = order #, DN-2 part = its order)
   const o = (data.orders || []).find(x => String(x.orderNumber).trim().toUpperCase().replace(/\s+/g, '') === c)
     || (data.orders || []).find(x => String(x.orderNumber).trim().toUpperCase().replace(/\s+/g, '') === c.replace(/-\d{1,2}$/, ''));
+  // a slip printed when big orders were still split (DN123-2): the order is one picklist now
+  const whole = o && String(o.orderNumber).trim().toUpperCase().replace(/\s+/g, '') !== c ? plan.tasks.filter(x => x.order.orderNumber === o.orderNumber) : [];
+  if (whole.length === 1) return { err: `${code} is not split any more: the whole order is one picklist. Scan ${whole[0].pl}.` };
   if (o && !again) {
     const n = o.orderNumber;
     if (!(data.arranged || []).includes(n)) data.arranged = [...(data.arranged || []), n];
@@ -1857,7 +1866,7 @@ function renderRules() {
       ${nf('cartonsPerPallet', 'Cartons per pallet (estimate)', 'Only for the time estimate; real pallet qty is entered at packing', 5, 500)}
       ${nf('minPerPallet', 'Minutes per pallet', 'Build, wrap and label', 0, 60, 0.5)}
       ${nf('minPerOrder', 'Minutes per order', 'Paperwork, travel, staging', 0, 60, 0.5)}
-      ${nf('maxTaskMin', 'Split orders longer than (min)', 'Big orders are split by pallets across pickers', 15, 480, 5)}
+      ${nf('maxTaskMin', 'Split orders longer than (min)', 'Only when pickers are scheduled automatically. Off: one order is always one picklist', 15, 480, 5)}
       </div></details>
   </div>
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) found in Order type, Reference type, Reference, Notes or the Customer name, with the same rules.</span></div>
