@@ -68,7 +68,7 @@ const ROLE_FUNCTIONS_ = {
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
-    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack'],
+    'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack', 'setFinalPallets'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
     'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
@@ -219,6 +219,7 @@ function runRequest_(req, role) {
     case 'removeFromParcelPallet': return removeFromParcelPallet_(args[0], args[1], args[2]);
     case 'listParcelPallets': return listParcelPallets_();
     case 'loadParcelPallet': return loadParcelPallet_(args[0], args[1], args[2]);
+    case 'setFinalPallets': return setFinalPallets_(args[0], args[1]);
     case 'putBackList': return putBackList_();
     case 'confirmPutBack': return confirmPutBack_(args[0], args[1]);
     case 'clearPickStatus': return clearPickStatus_(args[0]);
@@ -755,7 +756,9 @@ const ORDER_FIELDS_ = [
   // Written by the server when packing enters the pallet qty in the Pick Planner: when that was, and how many pallets.
   // Not set by people or the WMS. An order in several pick lists is ready when the last one is packed.
   { key: 'readyAt', header: 'Order Ready At', type: 'datetime' },
-  { key: 'palletsPacked', header: 'Pallets Packed', type: 'int' }
+  { key: 'palletsPacked', header: 'Pallets Packed', type: 'int' },
+  // The floor's own total from the staging page ("That's all"): wins over Pallets Packed and the count CS entered
+  { key: 'palletsFinal', header: 'Pallets Final', type: 'int' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
@@ -1599,7 +1602,7 @@ function syncFloorToOrders_(progress) {
     const ord = normalizeOrderNumber_(r[0]);
     const p = ord ? progress[ord] : null;
     // Packed on more pallets than shipped so far: part shipped, no Shipped Date yet
-    if (p && p.shipped > 0 && p.shipped < (Number(r[col.palletsPacked]) || 0)) return [r[shippedCol]];
+    if (p && p.shipped > 0 && p.shipped < (Number(r[col.palletsFinal]) || Number(r[col.palletsPacked]) || 0)) return [r[shippedCol]];
     const day = boardShippedDay_(p) || memberDay(r);
     const cur = String(r[shippedCol] || '');
     if (!day || cur === day) return [r[shippedCol]];
@@ -1612,6 +1615,31 @@ function syncFloorToOrders_(progress) {
   return changed + shippedChanged;
 }
 
+/** Staging page, "That's all": the order has this many pallets in all, whatever CS or packing entered. */
+function setFinalPallets_(orderNumber, count) {
+  const ord = normalizeOrderNumber_(orderNumber), n = Number(count);
+  if (!ord) return { ok: false, error: 'Order # is missing' };
+  if (!(Math.floor(n) === n && n >= 1 && n <= 999)) return { ok: false, error: 'Pallets: 1 to 999' };
+  if (isParcelPalletNumber_(ord)) return { ok: false, error: 'Change the pallets of a PCL in the Pick Planner' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const i = readOrderRows_(sheet).findIndex(r => normalizeOrderNumber_(r[0]) === ord);
+    if (i === -1) return { ok: false, error: 'Order ' + ord + ' not found' };
+    sheet.getRange(i + 2, ORDER_FIELDS_.findIndex(f => f.key === 'palletsFinal') + 1).setNumberFormat('0').setValue(n);
+    SpreadsheetApp.flush();
+    // All of them shipped already: the Shipped Date can be written now
+    const board = loadBoardState_();
+    if (board.ok && board.stateJson) syncFloorToOrders_(boardProgress_(JSON.parse(board.stateJson)));
+    return { ok: true, orderNumber: ord, palletsFinal: n };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** { ORDER: true } for orders packed on more pallets than shipped so far, and not closed by a Shipped Date or the WMS. */
 function partShippedOrders_(state) {
   const out = {};
@@ -1620,7 +1648,7 @@ function partShippedOrders_(state) {
   const progress = boardProgress_(state);
   readOrderRows_(sheet).map(rowToOrder_).forEach(o => {
     const p = progress[normalizeOrderNumber_(o.orderNumber)];
-    if (p && p.shipped > 0 && p.shipped < (o.palletsPacked || 0) && o.status !== 'Cancelled' && !o.shippedDate && !o.wmsShippedAt) out[normalizeOrderNumber_(o.orderNumber)] = true;
+    if (p && p.shipped > 0 && p.shipped < (o.palletsFinal || o.palletsPacked || 0) && o.status !== 'Cancelled' && !o.shippedDate && !o.wmsShippedAt) out[normalizeOrderNumber_(o.orderNumber)] = true;
   });
   return out;
 }
