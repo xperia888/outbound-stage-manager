@@ -112,12 +112,13 @@ Customer service releases orders to the warehouse here: https://xperia888.github
   - Cartons, expected pallets and picker
   - Reference type + reference (ARN#, Repack, PO#…)
   - Order type
-  - **Order ready date** (when the order is picked and ready); it is matched automatically during import from columns such as "Ready Date" or "Order Ready"
+  - **Order ready date**: filled by the server when packing enters the pallet qty in the Pick Planner (date and time; an order in several pick lists: the last one). Empty until then, emptied again if the list goes back to picking. A corrected pallet qty keeps the first time. It can't be typed or imported. The Orders tab keeps it in **Order Ready At**, with the pallet qty in **Pallets Packed**. A combined parcel pallet (PCL) is ready when it is closed.
+  - **FRD date** (typed or imported): the Pick Planner orders Etek LTL by it. It is matched during import from "FRD", "Ready Date" or "Order Ready" columns. This is the old Order ready date column of the Orders tab, renamed **FRD Date**; its values stay
   - Carrier, SCAC, PRO/BOL, VRID, ship/appointment date
   - Destination, notes
   - Status, source, entered by, created/updated (kept by the server)
   - Picker and VRID are the last two columns of the Orders tab; older tabs get them added automatically
-  - **Order Ready Date** is added as the last column of the Orders tab; older tabs get it added automatically
+  - New columns are added at the end of the Orders tab; older tabs get them automatically
 - **Order list:** shows each order's floor progress, read from the staging board (read only): waiting, partly staged, staged, at dock, or shipped, with lanes and counts. You can search, filter and export to CSV.
 - **Stage lanes from the floor:** orders are matched to the staging board by Order #.
   - The list has a **Stage Lane** column, live from the board; grey chips mean the order's last lanes after it shipped.
@@ -142,7 +143,8 @@ Customer service releases orders to the warehouse here: https://xperia888.github
 - **Version:** the header shows the page version (`APP_VERSION` in `intake.html`, raised with each change).
 - **Released window** (Orders list, next to the status filter): **Last 3 weeks** by default (also today, 7, 30, 90 days, all time). It goes by the **release date**: older orders are hidden even if they were imported or changed lately, except orders on the floor or at a dock, which always show. The summary cards count what's shown.
 - **Check WMS shipped** (Orders list toolbar): reads every order's outbound status from the WMS (the same pages a pull reads, shipped ones included; needs the WMS sign-in). An order the WMS shows **SHIPPED** (or DELIVERED) gets **WMS Shipped** (when first seen) and moves out of the open list to **Shipped**, shown as "Shipped (WMS)". It's matched by Order # = DN, a pick list (shipped once all its DNs are), or a DN in Reference. Each order's WMS status is kept in the **WMS Status** column. Nothing else in the order changes, no row is deleted, cancelled orders are left alone, and orders older than the pages the pull reads are left as they are. Orders still on the staging board stay on the floor. Needs the updated Code.gs.
-- **Shipped date:** an order with a Shipped date counts as shipped only once that date has come (today or earlier). A future date (e.g. a ship-by date imported into Shipped date) leaves it open.
+- **Shipped date** is the day the last pallet was marked shipped on the staging board. When packing entered the pallet qty, an order with fewer pallets shipped than packed is **Part shipped** (still open, no Shipped date, still in Select Order on the staging page). If the rest is not coming, enter the Shipped date by hand to close it. Orders packed without the Pick Planner count as shipped when nothing is left on the floor, as before.
+- **Future Shipped date:** an order with a Shipped date counts as shipped only once that date has come (today or earlier). A future date (e.g. a ship-by date imported into Shipped date) leaves it open.
 - **End of Day report, "Open at end of day":** orders released by the end of that day and not yet shipped or cancelled by then. Orders shipped without the board (Shipped date, Check WMS shipped) count as shipped, and a past day counts orders finished later as still open that night.
 - **Shipped today** (summary card, also in the status filter): orders that shipped **today** — by when their last pallet left the staging board, else their Shipped date, else when Check WMS shipped first saw them shipped. It replaced the all-time Shipped card; the filter's **Shipped** choice still lists every shipped order.
 - **Missing ship date** (Orders list): a summary card and a status-filter choice for open orders (not shipped, not cancelled) with no Ship / Appt Date; the list marks them **No ship date**. Use **☐ Select** → **Set ship / appt date…** to fill them in. The summary cards show their unit (1 order / N orders).
@@ -202,7 +204,7 @@ Sign in with the same code as Order Intake or the staging board (floor or CS cod
 - **Orders:** the planner reads released orders from Order Intake (`listOrders`, last 14 days) and refreshes every minute. Cancelled orders and orders with pallets on the floor or shipped are left out.
 - **Picker groups and priorities** (`pick-rules.js`, used by both pages): orders go to Etek, MFYC or SS by the Customer field (names set in Rules: paste a column from Excel, one per line, or type them with commas) and to a lane by the channel word in Order type, Reference or Notes.
   - Every group: previous-day lists first, oldest first.
-  - Etek: every VCDF order cuts in ahead of everything; then LTL by FRD date (Order ready date, else Ship date), carrier, SKU count, split across sub-teams ① and ② by cartons; then Drop: TikTok, all others.
+  - Etek: every VCDF order cuts in ahead of everything; then LTL by FRD date (else Schedule date), carrier, SKU count, split across sub-teams ① and ② by cartons; then Drop: TikTok, all others.
   - MFYC: Pena, SS scan, all others. SS: VC / B2C / THD, AVC, Repack, all others, Vira last.
 - **Run picking arrangement** saves the pick lists to the **Pick Plan** tab (`Pick Plan CHINO` for CHINO). The board on every device reads that tab every 20 seconds.
 - **Status:** tapping a list on the board sets waiting → picking → picked; **Finish packing** on a planner ticket sets packed with the pallet qty. **Clear statuses** on the board keeps packed lists.

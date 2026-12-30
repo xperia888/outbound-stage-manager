@@ -376,7 +376,9 @@ function archiveShippedPallets_(options) {
     if (!cur.stateJson) return { ok: true, archived: 0, kept: 0 };
     const state = JSON.parse(cur.stateJson);
     const shipped = Array.isArray(state.shippedPallets) ? state.shippedPallets : [];
-    const old = shipped.filter(s => s && Number(s.shippedAt) > 0 && Number(s.shippedAt) < cutoff);
+    // Part shipped orders keep their shipped pallets on the board, or the count would start again when the rest ships
+    const part = partShippedOrders_(state);
+    const old = shipped.filter(s => s && Number(s.shippedAt) > 0 && Number(s.shippedAt) < cutoff && !part[normalizeOrderNumber_(s.orderNumber)]);
     if (!old.length) return { ok: true, archived: 0, kept: shipped.length };
 
     // Order Intake: make sure every order has its shipped count and date before the pallets leave the board
@@ -724,8 +726,9 @@ const ORDER_FIELDS_ = [
   { key: 'floorUpdatedAt', header: 'Floor Updated', type: 'datetime' },
   // Who first entered the order (set once, on create; "Entered By" is whoever saved it last)
   { key: 'createdBy', header: 'Created By', type: 'text' },
-  // When the order is picked and ready to stage / ship (YYYY-MM-DD)
-  { key: 'readyDate', header: 'Order Ready Date', type: 'text' },
+  // FRD date, typed or imported (YYYY-MM-DD): the Pick Planner orders Etek LTL lists by it. The key stays readyDate so
+  // older pages, import templates and the WMS still work; when packing was really done is readyAt.
+  { key: 'readyDate', header: 'FRD Date', type: 'text' },
   // CS hand-out window, e.g. "8:30am-10:00am" (Released to Warehouse holds the date + window start)
   { key: 'releaseWindow', header: 'Release Window', type: 'text' },
   // Written by "Check WMS shipped": the order's outbound status in the WMS, and when it was first seen shipped
@@ -748,7 +751,11 @@ const ORDER_FIELDS_ = [
   { key: 'cancelledBy', header: 'Cancelled By', type: 'text' },
   { key: 'putBackAt', header: 'Put Back At', type: 'date' },
   { key: 'putBackBy', header: 'Put Back By', type: 'text' },
-  { key: 'putBackNote', header: 'Put Back Note', type: 'text' }
+  { key: 'putBackNote', header: 'Put Back Note', type: 'text' },
+  // Written by the server when packing enters the pallet qty in the Pick Planner: when that was, and how many pallets.
+  // Not set by people or the WMS. An order in several pick lists is ready when the last one is packed.
+  { key: 'readyAt', header: 'Order Ready At', type: 'datetime' },
+  { key: 'palletsPacked', header: 'Pallets Packed', type: 'int' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
@@ -1062,6 +1069,7 @@ function closeParcelPallet_(palletNumber, by, pallets) {
       r[ctx.col.pallets] = count;
     }
     r[ctx.col.combineStatus] = 'closed';
+    if (!r[ctx.col.readyAt]) r[ctx.col.readyAt] = ctx.now;   // packing done: the pallets are entered here
     r[ctx.col.updatedAt] = ctx.now;
     if (by) r[ctx.col.enteredBy] = String(by).slice(0, 80);
     ctx.save(i);
@@ -1589,7 +1597,10 @@ function syncFloorToOrders_(progress) {
   };
   const shippedBlock = rows.map(r => {
     const ord = normalizeOrderNumber_(r[0]);
-    const day = boardShippedDay_(ord ? progress[ord] : null) || memberDay(r);
+    const p = ord ? progress[ord] : null;
+    // Packed on more pallets than shipped so far: part shipped, no Shipped Date yet
+    if (p && p.shipped > 0 && p.shipped < (Number(r[col.palletsPacked]) || 0)) return [r[shippedCol]];
+    const day = boardShippedDay_(p) || memberDay(r);
     const cur = String(r[shippedCol] || '');
     if (!day || cur === day) return [r[shippedCol]];
     shippedChanged++;
@@ -1599,6 +1610,19 @@ function syncFloorToOrders_(progress) {
   if (shippedChanged) sheet.getRange(2, shippedCol + 1, shippedBlock.length, 1).setNumberFormat('@').setValues(shippedBlock);
   if (changed || shippedChanged) SpreadsheetApp.flush();
   return changed + shippedChanged;
+}
+
+/** { ORDER: true } for orders packed on more pallets than shipped so far, and not closed by a Shipped Date or the WMS. */
+function partShippedOrders_(state) {
+  const out = {};
+  const sheet = ACTIVE_WH_.ordersSheet && SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet);
+  if (!sheet) return out;
+  const progress = boardProgress_(state);
+  readOrderRows_(sheet).map(rowToOrder_).forEach(o => {
+    const p = progress[normalizeOrderNumber_(o.orderNumber)];
+    if (p && p.shipped > 0 && p.shipped < (o.palletsPacked || 0) && o.status !== 'Cancelled' && !o.shippedDate && !o.wmsShippedAt) out[normalizeOrderNumber_(o.orderNumber)] = true;
+  });
+  return out;
 }
 
 /** YYYY-MM-DD (warehouse time) of the last pallet shipped on the board, or '' when none shipped. */
@@ -3229,18 +3253,28 @@ function setPickStatus_(listId, status, by, pallets, driver) {
     const rows = readPickRows_(sheet);
     const doc = readPickDoc_(rows, 'status');
     const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
+    const wasPacked = Boolean(map[id] && map[id].s === 'packed');
     if (st === 'waiting') delete map[id];
     else {
       const prev = map[id] && typeof map[id] === 'object' ? map[id] : {};
       const now = new Date().toISOString(), who = pickText_(by);
       const e = Object.assign({}, prev, { s: st, by: who, at: now, pallets: qty });
+      const packedBefore = prev.s === 'packed' && st === 'packed' ? prev.packedAt : '';
       const d = pickText_(driver).trim();
       if (d) e.driver = d.slice(0, 80);
       const step = { picking: 'assigned', picked: 'picked', packed: 'packed' }[st];
       e[step + 'At'] = now; e[step + 'By'] = who;
+      if (packedBefore) e.packedAt = packedBefore;   // a corrected pallet qty: packing was done when it was first entered
       map[id] = e;
     }
     writePickDoc_(sheet, rows, 'status', map);
+    if (st === 'packed' || wasPacked) {
+      // The pick status is saved either way; the next packed list fills in what is missing here
+      try {
+        const plan = readPickDoc_(rows, 'plan');
+        syncReadyToOrders_(map, plan && plan.value && plan.value.lists, id);
+      } catch (err) { console.error('Order ready date for ' + id + ' not written: ' + err); }
+    }
     SpreadsheetApp.flush();
     return { ok: true, status: map };
   } catch (err) {
@@ -3248,6 +3282,60 @@ function setPickStatus_(listId, status, by, pallets, driver) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Order Intake's Order Ready At / Pallets Packed, from the pick statuses. The order of listId is brought up to date:
+ * filled when all its pick lists are packed, emptied when one goes back. Other packed orders only get a missing
+ * ready time (e.g. packed before this column existed); their pallet qty is left alone, so orders that shipped
+ * earlier don't turn into part shipped. The caller holds the lock.
+ */
+function syncReadyToOrders_(map, lists, listId) {
+  if (!ACTIVE_WH_.ordersSheet) return;
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet);
+  if (!sheet || sheet.getLastRow() < 2) return;
+  getOrdersSheet_();   // adds the headers to an older tab
+  const orderOf = {}, idsOf = {};
+  const put = (id, order) => {
+    const ord = normalizeOrderNumber_(order);
+    if (!ord || orderOf[id]) return;
+    orderOf[id] = ord;
+    (idsOf[ord] = idsOf[ord] || []).push(id);
+  };
+  (Array.isArray(lists) ? lists : []).forEach(l => { if (l && l.id) put(String(l.id), l.order); });
+  // Lists no longer in the plan: the id is the order number, "DN123#2" for a part. An order still in the plan goes by the plan.
+  const inPlan = Object.assign({}, idsOf);
+  Object.keys(map).concat(listId).forEach(id => {
+    const ord = String(id).replace(/#\d+$/, '');
+    if (!inPlan[normalizeOrderNumber_(ord)]) put(id, ord);
+  });
+  const target = orderOf[listId] || normalizeOrderNumber_(String(listId).replace(/#\d+$/, ''));
+  const col = {};
+  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+  const rows = readOrderRows_(sheet);
+  let changed = false;
+  const block = rows.map(r => {
+    const ord = normalizeOrderNumber_(r[0]);
+    const cur = [r[col.readyAt], r[col.palletsPacked]];
+    const ids = ord && idsOf[ord];
+    if (!ids && ord !== target) return cur;
+    const all = (ids || []).map(id => map[id]);
+    const done = all.length > 0 && all.every(e => e && e.s === 'packed');
+    const ms = done ? Math.max.apply(null, all.map(e => Date.parse(e.packedAt || e.at) || 0)) : 0;
+    const at = ms ? new Date(ms) : '';
+    if (ord !== target) {
+      if (cur[0] || !at) return cur;
+      changed = true;
+      return [at, cur[1]];
+    }
+    changed = true;
+    // 0 pallets (packed on a combined parcel pallet): the count is on the PCL
+    return [at, done ? all.reduce((n, e) => n + (Number(e.pallets) || 0), 0) || '' : ''];
+  });
+  if (!changed) return;
+  sheet.getRange(2, col.readyAt + 1, block.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+  sheet.getRange(2, col.palletsPacked + 1, block.length, 1).setNumberFormat('0');
+  sheet.getRange(2, col.readyAt + 1, block.length, 2).setValues(block);
 }
 
 /**

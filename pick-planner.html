@@ -360,7 +360,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
       </div>
       <div style="margin-top:14px" class="field">
         <label for="pasteIn">Or paste the rows here (copying from the Orders tab in Google Sheets works too)</label>
-        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,Order ready date,Schedule pickup date,Destination,Notes,Status"></textarea>
+        <textarea id="pasteIn" spellcheck="false" placeholder="Order #,Customer,Release date,Release time,Cartons,Pallets,Picker,Reference type,Reference,Order type,Carrier,SCAC,PRO / BOL,VRID,FRD date,Schedule pickup date,Destination,Notes,Status"></textarea>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn primary" id="importBtn" type="button">Load into Order Intake</button>
@@ -384,7 +384,7 @@ details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top:
           <tr><td>Status, Floor status</td><td>Cancelled orders and orders already staged, at the dock or shipped are left out.</td></tr>
           <tr><td>Customer</td><td>Picker group (Etek, MFYC, SS), matched by the words set in Rules.</td></tr>
           <tr><td>Order type, Reference, Notes, Customer</td><td>Lane inside the group: VCDF, TikTok, Pena, SS scan, VC / B2C / THD, AVC, Repack, Vira, or All others.</td></tr>
-          <tr><td>Order ready date</td><td>FRD date for Etek LTL order.</td></tr>
+          <tr><td>FRD date</td><td>Order of Etek LTL (Schedule pickup date if blank).</td></tr>
         </tbody>
       </table></div>
     </div>
@@ -1872,11 +1872,11 @@ function renderRules() {
   <div class="panel"><div class="panel-h"><h2>Picker groups and priorities</h2><span class="hint">Same rules as the Picker Group Board (shared file). Lists are matched to a group by Customer, and to a lane by the channel word (VCDF, TikTok, Pena, SS scan, VC, B2C, THD, AVC, Repack, Vira) found in Order type, Reference type, Reference, Notes or the Customer name, with the same rules.</span></div>
     <div class="form-grid" style="margin-bottom:14px">${PR.GROUPS.map(g => `<div class="field"><label for="gk-${g.id}">${esc(g.name)} customers</label><textarea id="gk-${g.id}" data-gk="${g.id}" rows="3" spellcheck="false" style="min-height:64px;font-family:var(--f-body);font-size:13px">${esc(s.groupKeys[g.id] || '')}</textarea><span class="help">Paste a column from Excel (one customer per line) or type names separated by commas. ${PR.words(s.groupKeys[g.id]).length} name${PR.words(s.groupKeys[g.id]).length === 1 ? '' : 's'}; part of a name matches.</span></div>`).join('')}</div>
     <div class="prio-grid">
-      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date (Order ready date), carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
+      <div><h3 style="color:var(--g-etek)">Etek</h3><ol><li>VCDF cut-in: every VCDF order, ahead of everything</li><li>Previous-day lists, oldest first</li><li>LTL by FRD date, carrier, SKU count; split across sub-teams ① and ②</li><li>Drop: TikTok, then all others</li></ol></div>
       <div><h3 style="color:var(--g-mfyc)">MFYC (Drop)</h3><ol><li>Previous-day lists</li><li>Pena</li><li>SS scan</li><li>All others</li></ol></div>
       <div><h3 style="color:var(--g-ss)">SS (SUB)</h3><ol><li>Previous-day lists</li><li>VC / B2C / THD</li><li>AVC</li><li>Repack</li><li>All others</li><li>Vira</li></ol></div>
     </div>
-    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date is read from Order ready date (Schedule pickup date if blank).</p>
+    <p class="muted" style="margin:12px 0 0;font-size:12px">Order Intake has no SKU count or item data yet, so LTL's 3rd key and same-item grouping are skipped here. FRD date comes from Order Intake (Schedule pickup date if blank).</p>
   </div>
   <div class="panel"><div class="panel-h"><h2>Pickers on shift</h2><span class="hint">Tick more than one group for a driver who works across groups: they get the most urgent list in any of them. Speed 1.0 is standard; experienced pickers 1.1–1.3, new hires 0.8–0.9. Names should match the Picker field in Order Intake.</span><div class="right"><button class="btn small" type="button" id="addPicker">Add picker</button></div></div>
     <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Name</th><th>Groups</th><th>LTL sub-team</th><th>Speed</th><th>Note</th><th></th></tr></thead>
@@ -1920,7 +1920,7 @@ const FIELDS = {
   refType: ['referencetype', 'reftype'], reference: ['reference', 'ref', 'po', 'ponumber', 'arn', 'arnnumber'],
   orderType: ['ordertype', 'type', 'shipmenttype', 'service', 'mode'],
   carrier: ['carrier', 'carriername', 'shipvia'], scac: ['scac'], proBol: ['probol', 'pro', 'bol', 'pronumber', 'bolnumber'], vrid: ['vrid', 'loadid'],
-  readyDate: ['orderreadydate', 'readydate', 'orderready'], shipDate: ['schedulepickupdate', 'shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
+  readyDate: ['frddate', 'frd', 'orderreadydate', 'readydate', 'orderready'], shipDate: ['schedulepickupdate', 'shipapptdate', 'shipdate', 'appointment', 'apptdate', 'appointmentdate', 'pickupdate', 'shipby'],
   destination: ['destination', 'dest', 'shiptocity', 'city'], notes: ['notes', 'note', 'comments', 'remarks'],
   status: ['status', 'statusreleasedcancelled', 'orderstatus'], floorStatus: ['floorstatus'],
 };
@@ -1960,7 +1960,7 @@ function importText(text, fileName) {
   return { n: out.length, skipped, day };
 }
 function toCSV() {
-  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'Order ready date'], ['shipDate', 'Schedule pickup date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
+  const cols = [['orderNumber', 'Order #'], ['customer', 'Customer'], ['releaseDate', 'Release date'], ['releaseTime', 'Release time'], ['cartons', 'Cartons'], ['pallets', 'Pallets'], ['picker', 'Picker'], ['refType', 'Reference type'], ['reference', 'Reference'], ['orderType', 'Order type'], ['carrier', 'Carrier'], ['scac', 'SCAC'], ['proBol', 'PRO / BOL'], ['vrid', 'VRID'], ['readyDate', 'FRD date'], ['shipDate', 'Schedule pickup date'], ['destination', 'Destination'], ['notes', 'Notes'], ['status', 'Status'], ['floorStatus', 'Floor status']];
   const q = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return [cols.map(c => c[1]).join(',')].concat(data.orders.map(o => cols.map(([k]) => q(o[k])).join(','))).join('\n');
 }
