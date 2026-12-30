@@ -46,7 +46,7 @@
             intro: 'A live, read-only view of the staging floor for the warehouse TV. It refreshes every 10 seconds; nothing here changes the board except shipping a dock.',
             steps: [
                 { h: 'Sign in once', t: 'Enter the warehouse access code on the TV. The code picks the warehouse; the TV stays signed in.' },
-                { h: 'Read the floor', img: 'dashboard-floor.jpg', t: 'Loading docks across the top, the S lanes, then the other zones — laid out like the floor. Each square is a pallet: <b>green</b> staged, <b>blue</b> at a dock, <b>amber → red</b> waiting too long, red stripes = late order. Small parcel shows the carrier letter (U UPS · F FedEx · P USPS · D DHL). The cards on top count pallets, open orders, docks, aging and <b>Ship today</b>.' },
+                { h: 'Read the floor', img: 'dashboard-floor.jpg', t: 'Loading docks across the top, the S lanes, then the other zones — laid out like the floor. Each square is a pallet: <b>blue</b> staged, <b>purple</b> at a dock, <b>amber → red</b> waiting too long, red stripes = late order. Small parcel shows the carrier letter (U UPS · F FedEx · P USPS · D DHL). The cards on top count pallets, open orders, docks, aging and <b>Ship today</b>.' },
                 { h: 'Ship a whole dock', img: 'dashboard-dock.jpg', t: 'Click a loading dock card to see the orders and pallets loaded there, then <b>Ship</b> them all at once when the truck leaves.' },
                 { h: 'Searches flash here', t: 'When someone searches the staging page for an order, location or carrier, the matching lanes flash on this screen for a few seconds. <b>Dark / Light theme</b> and <b>3D</b> (turn off on a slow PC) are next to the title.' }
             ]

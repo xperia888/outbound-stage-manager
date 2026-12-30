@@ -28,11 +28,11 @@
         --text-primary: #0f172a;    /* slate-900 */
         --text-secondary: #334155;  /* slate-700 */
         --text-muted: #64748b;      /* slate-500 */
-        --accent: #0284c7;          /* dock assigned / loading — sky-600, as in the app */
-        --accent-text: #0369a1;     /* sky-700 */
-        --accent-soft: rgba(2, 132, 199, 0.12);
+        --accent: #c026d3;          /* dock assigned / loading — fuchsia-600, as At dock in Order Intake */
+        --accent-text: #a21caf;     /* fuchsia-700 */
+        --accent-soft: rgba(192, 38, 211, 0.12);
         --brand: #f59e0b;           /* amber-500, the app's primary */
-        --staged: #15803d;          /* dark green — green-700 */
+        --staged: #1d4ed8;          /* blue-700, as Staged in Order Intake */
         --good: #059669;            /* emerald-600 */
         --warning: #f59e0b;         /* amber-500 */
         --warning-text: #b45309;    /* amber-700 */
@@ -50,8 +50,8 @@
         --wall: #334155;
         --door-bg: #f8fafc;
         --door-border: #94a3b8;
-        --door-active-bg: linear-gradient(180deg, #e0f2fe, #f0f9ff);
-        --door-active-name: #075985;
+        --door-active-bg: linear-gradient(180deg, #fae8ff, #fdf4ff);
+        --door-active-name: #86198f;
         --lane-bg: #f8fafc;
         --lane-border: #e2e8f0;
         --lane-used-bg: #ffffff;
@@ -79,10 +79,10 @@
         --text-primary: #f1f5f9;
         --text-secondary: #cbd5e1;
         --text-muted: #94a3b8;
-        --accent: #0ea5e9;          /* sky-500 */
-        --accent-text: #7dd3fc;     /* sky-300 */
-        --accent-soft: rgba(14, 165, 233, 0.18);
-        --staged: #16a34a;          /* green-600 (dark theme) */
+        --accent: #d946ef;          /* fuchsia-500 */
+        --accent-text: #f0abfc;     /* fuchsia-300 */
+        --accent-soft: rgba(217, 70, 239, 0.18);
+        --staged: #3b82f6;          /* blue-500 (dark theme) */
         --warning: #fbbf24;
         --warning-text: #fbbf24;
         --serious: #fb923c;
@@ -99,14 +99,14 @@
         --wall: #64748b;
         --door-bg: #111a2e;
         --door-border: #475569;
-        --door-active-bg: linear-gradient(180deg, rgba(14,165,233,0.24), rgba(14,165,233,0.06));
-        --door-active-name: #e0f2fe;
+        --door-active-bg: linear-gradient(180deg, rgba(217,70,239,0.24), rgba(217,70,239,0.06));
+        --door-active-name: #fae8ff;
         --lane-bg: #111a2e;
         --lane-border: #263247;
         --lane-used-bg: #16213a;
         --lane-used-border: #475569;
         --spot-border: #2b3850;
-        --docked-ring: #7dd3fc;
+        --docked-ring: #f0abfc;
         --sec-docks-bg: rgba(148, 163, 184, 0.16); --sec-docks-border: rgba(148, 163, 184, 0.45); --sec-docks-accent: #e2e8f0;
         --sec-s-bg: rgba(20, 184, 166, 0.08);      --sec-s-border: rgba(20, 184, 166, 0.28);      --sec-s-accent: #5eead4;
         --sec-zp-bg: rgba(99, 102, 241, 0.09);     --sec-zp-border: rgba(99, 102, 241, 0.30);     --sec-zp-accent: #a5b4fc;
@@ -805,7 +805,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.72';
+    const APP_VERSION = '1.73';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
