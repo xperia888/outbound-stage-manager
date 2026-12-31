@@ -240,6 +240,108 @@ async def main():
             pages = (OUT / 'pcl_labels.pdf').read_bytes(); pages = len(re.findall(rb'/Type\s*/Page\b', pages))
             record('3 pallets: 3 labels, one per page', 'Pallet 3 of 3' in html and pages == 3, pages)
             record('no page errors after Load now', not pl.errs and not sg.errs, (pl.errs, sg.errs))
+
+            # ---------------- one scan puts away the whole PCL; pallets are never asked per pick list ----------------
+            async def slow(route):
+                await asyncio.sleep(0.8); await route.fallback()
+            async def fresh(): await sg.evaluate("loadState({ isBackgroundPoll: true })"); await sg.wait_for_timeout(700); await sg.evaluate("new Promise(res => loadIntakeOrders({ force: true, onDone: res }))"); await sg.wait_for_timeout(200)
+            async def count(n): return await sg.evaluate("n => appState.pallets.filter(p => p.orderNumber === n).length", n)
+            async def quick(n): await sg.fill('#quick-order-input', n); await sg.press('#quick-order-input', 'Enter'); await sg.wait_for_timeout(200)
+            async def box(): return [await sg.input_value('#quick-order-input'), await sg.input_value('#quick-pallet-count'), await sg.evaluate('document.activeElement.id')]
+            async def ok():
+                txt = ''
+                for _ in range(3):
+                    if not await sg.is_visible('#confirm-modal-ok-btn'): break
+                    txt += await sg.text_content('#confirm-modal') or ''
+                    await sg.click('#confirm-modal-ok-btn'); await sg.wait_for_timeout(900)
+                return txt
+            names = ('P601', 'P602', 'P603', 'P604')
+            call('upsertOrders', [{'orderNumber': n, 'customer': 'C', 'carrier': 'DHL', 'cartons': 5, 'orderType': 'Drop'} for n in names] + [
+                {'orderNumber': 'P650', 'customer': 'C', 'cartons': 5, 'orderType': 'Drop'},
+                {'orderNumber': 'SPK700', 'customer': 'C', 'carrier': 'DHL + USPS', 'carrierSplit': 'DHL: 2; USPS: 3', 'cartons': 5, 'orderType': 'Drop'}], {'enteredBy': 'Amy'})
+            await pl.reload(); await pl.wait_for_function("() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent)", timeout=10000)
+            await pl.click('nav.tabs button[data-view="scan"]'); await pl.click('[data-smode="pack"]')
+            await scan(pl, 'P601')
+            record('Packing: a small parcel list offers Combine parcels', await pl.is_visible('#packCombine') and await pl.is_visible('#palForm'))
+            await pl.click('#packCombine'); await pl.wait_for_timeout(1200)
+            dhl = orders()['P601']['combinedInto']
+            record('…it goes on the PCL and the next scans do too', dhl.startswith('PCL-DHL') and await pl.is_visible('#combineCard'), dhl)
+            await pl.route('https://script.google.com/**', slow)
+            for n in ('P602', 'P650', 'P603', 'P604'):
+                await pl.fill('#scanIn', n); await pl.press('#scanIn', 'Enter'); await pl.wait_for_timeout(100)
+            await pl.wait_for_timeout(2500)
+            record('fast scans: the one without a carrier asks, the others wait', await pl.is_visible('[data-pclcarrier="DHL"]') and 'P603, P604' in (await pl.text_content('#combineQueued') or ''))
+            await pl.click('[data-pclcarrier="DHL"]'); await pl.wait_for_timeout(5500)
+            await pl.unroute('https://script.google.com/**', slow)
+            o = orders()
+            record('…and none is lost', all(o[n]['combinedInto'] == dhl for n in names + ('P650',)), {n: o[n]['combinedInto'] for n in names + ('P650',)})
+            for mode in ('pack', 'auto'):
+                await pl.click(f'[data-smode="{mode}"]'); await scan(pl, 'P602')
+                record(f'{mode}: a combined pick list is not asked its pallets', await pl.is_visible('#packCombined') and not await pl.is_visible('#palForm'))
+            await pl.click('[data-smode="combine"]'); await pl.wait_for_timeout(500)
+            # staging opened before the PCL was closed: its copy of Order Intake is old, the scan looks again
+            await sg.evaluate("intakeOrders.forEach(o => { if (o.orderNumber === 'P602') o.combinedInto = ''; }); intakeOrdersLoadedAt = Date.now() - 30000")
+            await pl.fill(f'[data-pclcount="{dhl}"]', '3'); await pl.click(f'[data-pclclose="{dhl}"]'); await pl.wait_for_timeout(1200)
+            await quick('P602'); await sg.wait_for_timeout(1500)
+            record('staging: one scan fills in the PCL and its 3 pallets', await box() == [dhl, '3', 'quick-pallet-count'], await box())
+            await sg.screenshot(path=str(OUT / 'staging_scan_one.png'))
+            await sg.press('#quick-pallet-count', 'Enter'); await sg.wait_for_timeout(500); await ok()
+            record('Enter puts all 3 away', await count(dhl) == 3 and await box() == ['', '', 'quick-order-input'], (await count(dhl), await box()))
+            await quick('P603')
+            record('the next pick list of it: nothing asked, nothing added', await count(dhl) == 3 and await box() == ['', '', 'quick-order-input'], await box())
+            await quick(dhl)
+            record('its PCL label again: the same', await count(dhl) == 3 and await box() == ['', '', 'quick-order-input'], await box())
+            await sg.evaluate("requestAddShipment({ orderNumber: 'P601', count: 3, columnId: appState.columns[2].id })"); await sg.wait_for_timeout(300)
+            record('…from any other button too', await count(dhl) == 3 and not await sg.is_visible('#confirm-modal-ok-btn'))
+            await sg.evaluate(f"requestAddShipment({{ orderNumber: '{dhl}', count: 1, columnId: appState.columns[2].id }})"); await sg.wait_for_timeout(300)
+            txt = await ok()
+            record('one more than packed asks, and changes the PCL to 4', 'Change it to 4' in txt and await count(dhl) == 4 and orders()[dhl]['pallets'] == 4, (txt[:200], await count(dhl)))
+            # two carriers, still open in the Pick Planner
+            await scan(pl, 'SPK700'); await pl.wait_for_timeout(500); await fresh()
+            two = orders()['SPK700']['combinedInto'].split('; ')
+            await quick('SPK700')
+            record('a two-carrier pick list asks which PCL', await sg.locator('[data-pcl-choose]').count() == 2, two)
+            await sg.click(f'[data-pcl-choose="{two[0]}"]'); await sg.wait_for_timeout(200)
+            record('an open PCL asks its pallets once', await box() == [two[0], '', 'quick-pallet-count'], await box())
+            await sg.fill('#quick-pallet-count', '2'); await sg.press('#quick-pallet-count', 'Enter'); await sg.wait_for_timeout(300); txt = await ok()
+            o = orders()
+            record('…all 2 staged, and the PCL closed with 2 pallets', 'packing finished' in txt and await count(two[0]) == 2 and o[two[0]]['combineStatus'] == 'closed' and o[two[0]]['pallets'] == 2, (txt[:200], o[two[0]]))
+            await quick('SPK700')
+            record('scanning it again goes to its other carrier', (await box())[0] == two[1], await box())
+            await sg.fill('#quick-order-input', ''); await sg.fill('#quick-pallet-count', '')
+            # camera window
+            await sg.evaluate("openScannerModal()"); await sg.wait_for_timeout(300)
+            await sg.fill('#scanner-order-input', 'P604'); await sg.press('#scanner-order-input', 'Enter'); await sg.wait_for_timeout(300)
+            record('scanner window: an already staged one is cleared, no pallets asked', await sg.input_value('#scanner-order-input') == '' and await sg.input_value('#scanner-pallet-count') == '')
+            await sg.fill('#scanner-order-input', 'P999'); await sg.press('#scanner-order-input', 'Enter'); await sg.wait_for_timeout(300)
+            record('other orders ask their pallets as before', await sg.evaluate('document.activeElement.id') == 'scanner-pallet-count')
+            await sg.evaluate("closeScannerModal()")
+            await sg.evaluate("(() => { const c = appState.columns.find(x => x.id === appState.pallets.find(p => p.carrier === 'DHL').columnId); c.smallParcel = true; renderBoard(); })()")
+            strip = await sg.evaluate("[...document.querySelectorAll('[data-lane-carriers] span')].map(e => [e.textContent, getComputedStyle(e).backgroundColor])")
+            record('a parcel lane shows its carrier under the lane name, in its color', ['DHL', 'rgb(250, 204, 21)'] in strip, strip)
+            await sg.screenshot(path=str(OUT / 'staging_carrier_strip.png'))
+            # ---------------- one pick list on several pallets: ship them one by one ----------------
+            call('upsertOrders', [{'orderNumber': 'BIG-3', 'customer': 'C', 'carrier': 'XPO', 'cartons': 30, 'pallets': 3, 'orderType': 'Drop'}], {'enteredBy': 'Amy'})
+            await fresh()
+            await sg.evaluate("requestAddShipment({ orderNumber: 'BIG-3', count: 3, columnId: appState.columns[6].id, carrier: 'XPO' })"); await sg.wait_for_timeout(300); await ok()
+            slps = await sg.evaluate("appState.pallets.filter(p => p.orderNumber === 'BIG-3').map(p => p.slp)")
+            card = sg.locator('.board-card', has_text=slps[1])
+            async def left(): return await sg.evaluate("appState.pallets.filter(p => p.orderNumber === 'BIG-3').map(p => p.slp)")
+            await card.get_by_role('button', name='Ship', exact=True).click()
+            sel = await sg.evaluate("[...document.querySelectorAll('[data-ship-pallet]')].map(x => x.checked)")
+            record('Ship on a pallet card: only that pallet is ticked', sel == [False, True, False] and await sg.text_content('[data-ship-go]') == 'Ship 1 pallet', sel)
+            await sg.screenshot(path=str(OUT / 'staging_ship_choose.png'))
+            await sg.click('[data-ship-cancel]')
+            record('Cancel ships nothing', len(await left()) == 3)
+            await card.get_by_role('button', name='Ship', exact=True).click(); await sg.click('[data-ship-go]'); await sg.wait_for_timeout(2500)
+            record('…one pallet shipped, the other two stay', await left() == [slps[0], slps[2]], await left())
+            call('orderProgress'); o = orders()['BIG-3']
+            record('the order is not shipped yet', not o.get('shippedDate'), o.get('shippedDate'))
+            await sg.evaluate("confirmShipWholeOrder('BIG-3')"); await sg.wait_for_timeout(200)
+            record('Ship on the order: all ticked', await sg.text_content('[data-ship-go]') == 'Ship all 2')
+            await sg.click('[data-ship-go]'); await sg.wait_for_timeout(2500); call('orderProgress')
+            record('the last ones shipped: off the floor, 3 in the shipped list, Shipped Date set', await left() == [] and await sg.evaluate("appState.shippedPallets.filter(p => p.orderNumber === 'BIG-3').length") == 3 and bool(orders()['BIG-3'].get('shippedDate')), orders()['BIG-3'].get('shippedDate'))
+            record('no page errors after one-scan put away', not pl.errs and not sg.errs, (pl.errs, sg.errs))
             await browser.close()
     finally:
         proc.terminate(); site.shutdown()

@@ -1445,8 +1445,12 @@ function renderScan(keepFocus) {
     body = st[0] === 'picked' || st[0] === 'packed' ? `<div class="msg ok">Picking was already confirmed${i.pickedAt ? ' at ' + clock(i.pickedAt) : ''}${i.driver ? ' by ' + esc(i.driver) : ''}.</div>`
       : `${st[0] === 'waiting' ? '<div class="msg bad">This picklist was never assigned to a driver. You can still confirm it.</div>' : ''}
         <div><button class="btn primary big" type="button" id="confirmPickBtn">Confirm picking finished${i.driver ? ' · ' + esc(i.driver) : ''}</button></div>`;
+  } else if (t && mode === 'pack' && t.order.combinedInto) {
+    // combined with other picklists: the pallets belong to the PCL, entered once for all of them
+    body = `<div class="msg ok" id="packCombined"><b>${esc(t.pl)}</b> is packed with other picklists on <b class="mono">${esc(t.order.combinedInto)}</b>. No pallets to enter here: they are entered once for the whole PCL.</div>
+      <div><button class="btn primary" type="button" data-smode="combine">Open Combine parcels</button></div>`;
   } else if (t && mode === 'pack') {
-    body = `${st[0] === 'waiting' || st[0] === 'picking' ? `<div class="msg bad">Picking hasn't been confirmed for this picklist yet. You can still enter the pallets.</div>` : ''}
+    body = `${live && !taskDone(t) && isParcelList(t.order) ? `<div class="msg">Packed together with other picklists? Don't enter pallets for each one. <button class="btn primary" type="button" id="packCombine">Combine parcels</button> then scan the others; pallets are entered once at the end.</div>` : ''}${st[0] === 'waiting' || st[0] === 'picking' ? `<div class="msg bad">Picking hasn't been confirmed for this picklist yet. You can still enter the pallets.</div>` : ''}
       <form class="pal-form" id="palForm"><label for="palIn"><b>Number of pallets</b></label><input type="text" id="palIn" inputmode="numeric" autocomplete="off" required value="${taskDone(t) ? packed[t.id] : ''}"><button class="btn primary big" type="submit">${taskDone(t) ? 'Update pallets' : 'Save packed'}</button></form>`;
   }
   el.innerHTML = `
@@ -1476,14 +1480,19 @@ function renderScan(keepFocus) {
 }
 function scanLookup(code) {
   if (scanMode === 'combine') {
+    // still saving the last scan (or it asked something): this one waits its turn, so fast scanning loses no picklist
+    if (String(code || '').trim() && (combineBusy || (combineQueue.length && combineAsking()))) { combineQueue.push(code); renderScan(); return; }
     let r = findList(code);
     if (r.err && !r.cancelled) {
       const n = String(code || '').trim().toUpperCase().replace(/\s+/g, ''), o = stagedOrders.find(x => x.orderNumber.toUpperCase().replace(/\s+/g, '') === n);
       if (o) r = { t: { id: o.orderNumber, pl: o.orderNumber, order: o, cartons: o.cartons } };
     }
     scanCur = null;
-    if (r.err) { combineFlash = { bad: true, text: r.err }; renderScan(); return; }
-    combineScan(r.t);
+    if (r.err) {
+      if (combineQueue.length) { toast(r.err); logScan(`Not combined: ${r.err}`); }   // the next one's message would cover it
+      combineFlash = { bad: true, text: r.err }; renderScan(); combineNext(); return;
+    }
+    combineScan(r.t).then(combineNext);
     return;
   }
   if (scanMode === 'many' && !batchDriver) { scanCur = null; scanMsg = { ok: false, text: 'Tap the driver first, then scan their picklists.' }; renderScan(); return; }
@@ -1537,6 +1546,7 @@ let combineFlash = null;     // { text, sub, bad, pallet }
 let combinePending = null;   // a picklist without a carrier: { t }
 let combineUndo = [];        // last scans: { orderNumber, pl, taskIds, parts: [{ pallet }] }
 let combineBusy = false;
+let combineQueue = [];       // picklists scanned while the one before is still being saved
 let combineFloor = null;     // a picklist staged on its own already: { t, carrier, onFloor }
 let combineLoad = null;      // Load now: the PCL whose dock is being chosen
 let combineDocks = [];
@@ -1544,6 +1554,7 @@ let combinePalletsOf = null; // a closed PCL whose number of pallets is being ch
 const combineCount = {};     // pallets typed for a PCL: { 'PCL-…': '3' }
 const pclCount = num => { const n = Number(combineCount[num]); return n >= 1 ? Math.floor(n) : ((parcelPallets || []).find(x => x.orderNumber === num) || {}).pallets || 1; };
 const splitParts = o => String(o.carrierSplit || '').split(/[;\n]+/).map(x => { const m = /^\s*(.*?)\s*(?::\s*(\d+))?\s*$/.exec(x); return m && m[1] ? { carrier: m[1], cartons: m[2] == null ? 0 : +m[2] } : null; }).filter(Boolean);
+const isParcelList = o => splitParts(o).length > 1 || Boolean(pickupRow(o));   // small parcel: a carrier with parcel pickups
 const openPallets = () => (parcelPallets || []).filter(x => x.status === 'open');
 function upsertPallet(pl) { if (!pl) return; parcelPallets = (parcelPallets || []).filter(x => x.orderNumber !== pl.orderNumber).concat(pl.cancelled ? [] : [pl]); }
 async function loadParcelPallets() {
@@ -1555,6 +1566,13 @@ function combineCarrierChoices() {
   const names = [...openPallets().map(x => x.carrier), ...(settings.parcelPickups || []).map(x => x.carrier), 'UPS', 'FedEx', 'USPS', 'DHL'];
   const seen = new Set();
   return names.map(x => String(x || '').trim()).filter(x => x && !/\s\+\s/.test(x) && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
+}
+const combineAsking = () => Boolean(combinePending || combineFloor);
+/** The next waiting scan, once the one before is saved and its question (carrier, staged already) is answered. */
+function combineNext() {
+  if (combineBusy || combineAsking() || !combineQueue.length || scanMode !== 'combine') return;
+  if (combineFlash && combineFlash.bad) logScan(`${combineFlash.text}${combineFlash.sub ? ' · ' + combineFlash.sub : ''}`);   // the next flash covers it
+  scanLookup(combineQueue.shift());
 }
 async function combineScan(t, chosenCarrier, opts = {}) {
   if (!live) { combineFlash = { bad: true, text: 'Combine parcels works with live orders: sign in first.' }; renderScan(); return; }
@@ -1661,11 +1679,12 @@ function combineHtml() {
     <div class="pcl-carriers">${combineCarrierChoices().map(c => `<button type="button" data-pclcarrier="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '';
   // picked small parcel picklists not on a pallet yet, by carrier (what is coming to the pack station)
   const waiting = {};
-  (plan ? plan.tasks : []).filter(x => listStage(x)[0] === 'picked' && !x.order.combinedInto && (splitParts(x.order).length > 1 || pickupRow(x.order))).forEach(x => {
+  (plan ? plan.tasks : []).filter(x => listStage(x)[0] === 'picked' && !x.order.combinedInto && isParcelList(x.order)).forEach(x => {
     (splitParts(x.order).length > 1 ? splitParts(x.order) : [{ carrier: x.order.carrier, cartons: x.cartons }]).forEach(pt => { const w = waiting[pt.carrier] = waiting[pt.carrier] || { n: 0, c: 0 }; w.n++; w.c += pt.cartons || 0; });
   });
   const waitLine = Object.keys(waiting).length ? `<div class="muted" style="font-size:13px"><b>Picked, waiting to combine:</b> ${Object.entries(waiting).map(([c, w]) => `${esc(c)} ${plural(w.n, 'list')} · ${w.c} ctn`).join(' · ')}</div>` : '';
-  return `${flash}${pending}${combineAskHtml()}${waitLine}
+  const queued = combineQueue.length ? `<div class="msg" id="combineQueued"><b>${plural(combineQueue.length, 'more scan')}</b> waiting: ${esc(combineQueue.join(', '))}${combineAsking() ? '. Answer above first.' : ''}</div>` : '';
+  return `${flash}${pending}${combineAskHtml()}${queued}${waitLine}
     ${live ? '' : '<div class="msg bad">Sign in (Use live orders) to combine parcels: the pallets are saved in Order Intake.</div>'}
     <div class="muted" style="font-size:12px">Scan each small parcel picklist: it goes on its carrier's open pallet. A picklist with two carriers goes on both. Several pallets? Keep scanning, and enter <b>Pallets</b> once at the end. <b>Close &amp; print labels</b> prints one per pallet; the next scan for that carrier starts a new PCL. The truck is at the door? Tap <b>Load now</b> instead: no staging.</div>
     ${open.length ? `<div class="pcl-open">${open.map(p => `<div class="pcl-card${combineFlash && combineFlash.pallet === p.orderNumber ? ' hot' : ''}">
@@ -1995,15 +2014,20 @@ const rerenderKeepScroll = () => { const y = window.scrollY; renderDash(); rende
 document.addEventListener('click', e => {
   const pc = e.target.closest('[data-pclclose]'); if (pc) { combineClose(pc.dataset.pclclose); return; }
   const pp = e.target.closest('[data-pclprint]'); if (pp) { const x = (parcelPallets || []).find(y => y.orderNumber === pp.dataset.pclprint); if (x) printPclLabel(x); return; }
-  const pk = e.target.closest('[data-pclcarrier]'); if (pk && combinePending) { combineScan(combinePending.t, pk.dataset.pclcarrier); return; }
+  const pk = e.target.closest('[data-pclcarrier]'); if (pk && combinePending) { combineScan(combinePending.t, pk.dataset.pclcarrier).then(combineNext); return; }
+  if (e.target.closest('#packCombine') && scanCur) {   // this picklist goes on the PCL, and the next scans too
+    const t = plan.tasks.find(x => x.id === scanCur); if (!t) return;
+    scanMode = 'combine'; store.set('opp.scanmode', scanMode); scanCur = null; scanMsg = null; combineFlash = combinePending = null;
+    loadParcelPallets(); combineScan(t).then(combineNext); return;
+  }
   if (e.target.closest('#pclUndo')) { combineUndoLast(); return; }
-  if (e.target.closest('#pclFloorYes') && combineFloor) { combineScan(combineFloor.t, combineFloor.carrier, { takeOffFloor: true }); return; }
-  if (e.target.closest('#pclAskNo')) { combineFloor = combinePalletsOf = combineLoad = null; renderScan(); return; }
+  if (e.target.closest('#pclFloorYes') && combineFloor) { combineScan(combineFloor.t, combineFloor.carrier, { takeOffFloor: true }).then(combineNext); return; }
+  if (e.target.closest('#pclAskNo')) { combineFloor = combinePalletsOf = combineLoad = null; renderScan(); combineNext(); return; }
   const pn = e.target.closest('[data-pclpallets]'); if (pn) { combinePalletsOf = pn.dataset.pclpallets; combineFloor = combineLoad = combineFlash = null; delete combineCount[combinePalletsOf]; renderScan(); return; }
   const pl = e.target.closest('[data-pclload]'); if (pl) { combineLoad = pl.dataset.pclload; combinePalletsOf = combineFloor = combineFlash = null; renderScan(); if (!combineDocks.length) loadParcelPallets(); return; }
   const pd = e.target.closest('[data-pcldock]'); if (pd && combineLoad) { combineLoadAt(combineLoad, pd.dataset.pcldock); return; }
   if (e.target.closest('#putBackBtn') && putBackAsk) { confirmPutBackHere(putBackAsk); return; }
-  const sm = e.target.closest('[data-smode]'); if (sm) { if (sm.dataset.smode !== scanMode) { batchDriver = ''; batchLists = []; } scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); if (scanMode === 'combine') { combineFlash = null; combinePending = null; loadParcelPallets(); } scanCur = null; scanMsg = null; renderScan(); return; }
+  const sm = e.target.closest('[data-smode]'); if (sm) { if (sm.dataset.smode !== scanMode) { batchDriver = ''; batchLists = []; } scanMode = sm.dataset.smode; store.set('opp.scanmode', scanMode); if (scanMode === 'combine') { combineFlash = null; combinePending = null; loadParcelPallets(); } scanCur = null; scanMsg = null; renderScan(); combineNext(); return; }
   const nm = e.target.closest('[data-namemerge]');
   if (nm) { const u = (nameReview || []).find(x => x.pair === nm.dataset.namemerge); if (u) { const to = nm.dataset.to, from = [u.a.name, u.b.name].filter(n => n !== to); nameReview = nameReview.filter(x => x !== u); mergeNames(from, to).then(() => { nameReview = null; renderAll(); }); } return; }
   const ns = e.target.closest('[data-notsame]');

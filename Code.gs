@@ -1601,8 +1601,8 @@ function syncFloorToOrders_(progress) {
   const shippedBlock = rows.map(r => {
     const ord = normalizeOrderNumber_(r[0]);
     const p = ord ? progress[ord] : null;
-    // Packed on more pallets than shipped so far: part shipped, no Shipped Date yet
-    if (p && p.shipped > 0 && p.shipped < (Number(r[col.palletsFinal]) || Number(r[col.palletsPacked]) || 0)) return [r[shippedCol]];
+    // Some of it still on the floor, or packed on more pallets than shipped so far: part shipped, no Shipped Date yet
+    if (p && p.shipped > 0 && (p.staged > 0 || p.shipped < (Number(r[col.palletsFinal]) || Number(r[col.palletsPacked]) || 0))) return [r[shippedCol]];
     const day = boardShippedDay_(p) || memberDay(r);
     const cur = String(r[shippedCol] || '');
     if (!day || cur === day) return [r[shippedCol]];
@@ -1640,7 +1640,7 @@ function setFinalPallets_(orderNumber, count) {
   }
 }
 
-/** { ORDER: true } for orders packed on more pallets than shipped so far, and not closed by a Shipped Date or the WMS. */
+/** { ORDER: true } for orders with pallets still on the floor or packed on more pallets than shipped so far, and not closed by a Shipped Date or the WMS. */
 function partShippedOrders_(state) {
   const out = {};
   const sheet = ACTIVE_WH_.ordersSheet && SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet);
@@ -1648,7 +1648,7 @@ function partShippedOrders_(state) {
   const progress = boardProgress_(state);
   readOrderRows_(sheet).map(rowToOrder_).forEach(o => {
     const p = progress[normalizeOrderNumber_(o.orderNumber)];
-    if (p && p.shipped > 0 && p.shipped < (o.palletsFinal || o.palletsPacked || 0) && o.status !== 'Cancelled' && !o.shippedDate && !o.wmsShippedAt) out[normalizeOrderNumber_(o.orderNumber)] = true;
+    if (p && p.shipped > 0 && (p.staged > 0 || p.shipped < (o.palletsFinal || o.palletsPacked || 0)) && o.status !== 'Cancelled' && !o.shippedDate && !o.wmsShippedAt) out[normalizeOrderNumber_(o.orderNumber)] = true;
   });
   return out;
 }
