@@ -746,8 +746,8 @@ async def run_round(browser, wh, rnd, devices):
 
     await A.evaluate(f"confirmShipWholeOrder({json.dumps(order)})")
     await A.wait_for_timeout(300)
-    if await A.is_visible('#ship-choose-modal'):   # several pallets: all ticked
-        await A.click('[data-ship-go]'); await A.wait_for_timeout(400)
+    if await A.is_visible('#ship-choose-modal'):   # small parcel on several pallets
+        await A.click('[data-ship-all]'); await A.wait_for_timeout(400)
     if await A.is_visible('#confirm-modal-ok-btn'):
         await A.click('#confirm-modal-ok-btn'); await A.wait_for_timeout(400)
     left = await state(A, f"appState.pallets.filter(p => p.orderNumber === {json.dumps(order)}).length")

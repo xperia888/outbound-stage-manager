@@ -1554,6 +1554,24 @@ let combinePalletsOf = null; // a closed PCL whose number of pallets is being ch
 const combineCount = {};     // pallets typed for a PCL: { 'PCL-…': '3' }
 const pclCount = num => { const n = Number(combineCount[num]); return n >= 1 ? Math.floor(n) : ((parcelPallets || []).find(x => x.orderNumber === num) || {}).pallets || 1; };
 const splitParts = o => String(o.carrierSplit || '').split(/[;\n]+/).map(x => { const m = /^\s*(.*?)\s*(?::\s*(\d+))?\s*$/.exec(x); return m && m[1] ? { carrier: m[1], cartons: m[2] == null ? 0 : +m[2] } : null; }).filter(Boolean);
+/**
+ * Carriers that leave on the same truck go on one PCL: every UPS service, every USPS service, FedEx Ground (Home Delivery,
+ * SmartPost, plain "FedEx"); FedEx Express apart. Freight and all others: only the same name. Same rule in Code.gs (carrierGroup_).
+ */
+const carrierGroup = c => {
+  const t = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (/freight|\bltl\b|mail innovations/.test(t)) return t;
+  if (/\bups\b/.test(t)) return 'ups';
+  if (/\busps\b/.test(t)) return 'usps';
+  if (!/\bfed ?ex/.test(t)) return t;
+  return !/ground|home/.test(t) && /express|overnight|priority|2 ?day|\bfirst\b|international/.test(t) ? 'fedex express' : 'fedex';
+};
+/** A pick list's carriers, one entry per truck: "UPS Ground: 5; UPS Next Day: 3" → 8 cartons for the UPS PCL. */
+const splitByTruck = split => split.reduce((out, x) => {
+  const same = out.find(y => carrierGroup(y.carrier) === carrierGroup(x.carrier));
+  if (same) same.cartons += x.cartons; else out.push({ ...x });
+  return out;
+}, []);
 const isParcelList = o => splitParts(o).length > 1 || Boolean(pickupRow(o));   // small parcel: a carrier with parcel pickups
 const openPallets = () => (parcelPallets || []).filter(x => x.status === 'open');
 function upsertPallet(pl) { if (!pl) return; parcelPallets = (parcelPallets || []).filter(x => x.orderNumber !== pl.orderNumber).concat(pl.cancelled ? [] : [pl]); }
@@ -1580,7 +1598,7 @@ async function combineScan(t, chosenCarrier, opts = {}) {
   combineFloor = combinePalletsOf = combineLoad = null;
   const o = t.order;
   const split = splitParts(o);
-  let parts = split.length > 1 ? split : [{ carrier: chosenCarrier || String(o.carrier || '').trim(), cartons: o.cartons || t.cartons }];
+  let parts = split.length > 1 ? splitByTruck(split) : [{ carrier: chosenCarrier || String(o.carrier || '').trim(), cartons: o.cartons || t.cartons }];
   if (!parts[0].carrier || (split.length < 2 && /\s\+\s/.test(parts[0].carrier))) { combinePending = { t }; combineFlash = null; renderScan(); return; }
   combinePending = null; combineBusy = true;
   const done = [], notes = [];
