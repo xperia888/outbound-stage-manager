@@ -170,6 +170,46 @@ async def main():
             listed = await pg.evaluate("[...document.querySelectorAll('#order-picker-list button')].map(b => b.textContent.trim().split(/\\s+/)[0])")
             record('Select Order window lists no shipped pick list', 'SHIP-DATE-1' not in listed and 'SHIP-BRD-1' not in listed and 'SHIP-FUT-1' in listed, listed)
             await pg.screenshot(path=str(OUT / 'select_order_no_shipped.png'))
+            # ---------------- one window for both carriers ----------------
+            async def scan(o): await type_order(pg, o); await pg.press('#quick-order-input', 'Enter'); await pg.wait_for_timeout(300)
+            async def on(o): return await pg.evaluate("o => appState.pallets.filter(p => p.orderNumber === o).map(p => [p.carrier, (appState.columns.find(c => c.id === p.columnId) || {}).name])", o)
+            await pg.evaluate("(() => { const L = appState.columns; appState.pallets = appState.pallets.filter(p => !['S60', 'S61'].includes((L.find(c => c.id === p.columnId) || {}).name)); ['S60', 'S61'].forEach(n => { const c = L.find(x => x.name === n); if (c) c.smallParcel = true; }); renderBoard(); })()")
+            gas_call({'fn': 'upsertOrders', 'warehouse': 'ONT', 'key': 'wms-e2e', 'args': [[
+                {'orderNumber': 'SPK-MC-6', 'customer': 'Parcel Co', 'carrier': 'UPS + FedEx', 'carrierSplit': 'UPS: 3; FedEx: 2'}, {'orderNumber': 'SPK-MC-7', 'customer': 'Parcel Co', 'carrier': 'UPS + FedEx', 'carrierSplit': 'UPS: 3; FedEx: 2'}, {'orderNumber': 'P7001', 'customer': 'C', 'carrier': 'FedEx'},
+                {'orderNumber': 'P7002', 'customer': 'C', 'carrier': 'UPS Ground'}, {'orderNumber': 'P7003', 'customer': 'C'}, {'orderNumber': 'P7004', 'customer': 'C'}, {'orderNumber': 'LTL-1', 'customer': 'C', 'carrier': 'XPO'}], {}]})
+            await pg.evaluate("new Promise(res => loadIntakeOrders({ force: true, onDone: res }))"); await pg.wait_for_timeout(300)
+            await scan('SPK-MC-6')
+            record('scan: one window with a line per carrier', await pg.locator('#carrier-window [data-cw-count]').count() == 2 and await pg.is_disabled('[data-cw-go]'))
+            lanes = [await pg.evaluate("i => { const s = document.querySelector(`[data-cw-lane=\"${i}\"]`); return s.options[s.selectedIndex].text; }", i) for i in (0, 1)]
+            record('each carrier gets its own parcel lane', sorted(lanes) == ['S60', 'S61'], lanes)
+            await pg.keyboard.type('2'); await pg.keyboard.press('Enter'); await pg.keyboard.type('1'); await pg.wait_for_timeout(100)
+            await pg.screenshot(path=str(OUT / 'multicarrier_window.png'))
+            await pg.keyboard.press('Enter'); await confirm_if_asked(pg)
+            got = await on('SPK-MC-6')
+            record('both put away with one confirm, each in its lane', got == [['UPS', lanes[0]]] * 2 + [['FedEx', lanes[1]]] and not await pg.is_visible('#carrier-window') and await pg.input_value('#quick-order-input') == '', got)
+            await scan('SPK-MC-7'); await pg.fill('[data-cw-count="0"]', '1'); await pg.click('[data-cw-go]'); await confirm_if_asked(pg)
+            record('only one put away: says the other is not', 'FedEx NOT put away yet' in await pg.text_content('body') and [c for c, _ in await on('SPK-MC-7')] == ['UPS'], await on('SPK-MC-7'))
+            await scan('SPK-MC-7')
+            record('scanned again: the first one shows where it is', '✓ S6' in await pg.text_content('[data-cw-row="0"]') and '✓' not in await pg.text_content('[data-cw-row="1"]'))
+            await pg.keyboard.press('Escape'); record('Escape closes it, nothing added', not await pg.is_visible('#carrier-window') and len(await on('SPK-MC-7')) == 1)
+            await type_order(pg, '')
+
+            # ---------------- a carrier as the lane ----------------
+            opts = await pg.evaluate("[...document.querySelectorAll('#quick-scan-location optgroup option')].map(o => [o.value, o.textContent])")
+            record('lane menu starts with the carriers and the lane each goes to', ['parcel:UPS', f'UPS → {lanes[0]}'] in opts and ['parcel:FedEx', f'FedEx → {lanes[1]}'] in opts and len(opts) == 4, opts)
+            async def by_carrier(o, c, n=1):
+                await type_order(pg, o); await pg.select_option('#quick-scan-location', 'parcel:' + c); await submit_quick(pg, n)
+            await by_carrier('P7002', 'UPS', 2); record('UPS → the UPS parcel lane number; UPS Ground keeps its name', await on('P7002') == [['UPS Ground', lanes[0]]] * 2, await on('P7002'))
+            await pg.select_option('#quick-scan-location', 'parcel:FedEx'); await type_order(pg, 'P7003')
+            record('chosen before the scan: stays for an order without a carrier', await pg.input_value('#quick-scan-location') == 'parcel:FedEx')
+            await submit_quick(pg, 1); record('…which gets that carrier', await on('P7003') == [['FedEx', lanes[1]]], await on('P7003'))
+            await by_carrier('P7001', 'UPS'); record('a FedEx order in the UPS lane asks first', await pg.is_visible('#confirm-modal-ok-btn') and await on('P7001') == [])
+            await pg.evaluate("closeConfirmModal()")
+            await by_carrier('LTL-1', 'UPS'); record('an LTL order is refused', await on('LTL-1') == [] and not await pg.is_visible('#confirm-modal-ok-btn'))
+            await by_carrier('SPK-MC-7', 'FedEx'); await confirm_if_asked(pg)
+            record('a two-carrier pick list: the lane is the carrier', sorted(c for c, _ in await on('SPK-MC-7')) == ['FedEx', 'UPS'], await on('SPK-MC-7'))
+            await type_order(pg, ''); await pg.fill('#quick-pallet-count', '')
+
             record('no page errors', not errs, errs)
             await browser.close()
     finally:
