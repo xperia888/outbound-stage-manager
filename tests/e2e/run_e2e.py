@@ -295,7 +295,7 @@ async def run_round(browser, wh, rnd, devices):
     await A.wait_for_timeout(300)
     border = f'SO-{tag}-M'
     await A.fill('#scanner-order-input', border)
-    opts = await A.eval_on_selector_all('#scanner-location-select option', 'os => os.map(o => o.value)')
+    opts = await A.eval_on_selector_all('#scanner-location-select option', "os => os.map(o => o.value).filter(v => !v.startsWith('parcel:'))")   # the lanes, not the carriers
     await A.select_option('#scanner-location-select', opts[min(3, len(opts) - 1)])
     await A.fill('#pallet-carrier-input', 'Estes Express')
     await A.fill('#pallet-dest-input', 'Phoenix DC')

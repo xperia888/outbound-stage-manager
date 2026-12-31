@@ -300,15 +300,23 @@ async def main():
             await scan(pl, 'SPK700'); await pl.wait_for_timeout(500); await fresh()
             two = orders()['SPK700']['combinedInto'].split('; ')
             await quick('SPK700')
-            record('a two-carrier pick list asks which PCL', await sg.locator('[data-pcl-choose]').count() == 2, two)
-            await sg.click(f'[data-pcl-choose="{two[0]}"]'); await sg.wait_for_timeout(200)
-            record('an open PCL asks its pallets once', await box() == [two[0], '', 'quick-pallet-count'], await box())
-            await sg.fill('#quick-pallet-count', '2'); await sg.press('#quick-pallet-count', 'Enter'); await sg.wait_for_timeout(300); txt = await ok()
+            record('a two-carrier pick list on two PCLs: one window, a line each', await sg.locator('#carrier-window [data-cw-count]').count() == 2 and two[0] in await sg.text_content('#carrier-window') and two[1] in await sg.text_content('#carrier-window'), two)
+            record('an open PCL asks its pallets once', await sg.input_value('[data-cw-count="0"]') == '' and 'still packing' in await sg.text_content('[data-cw-row="0"]'))
+            await sg.fill('[data-cw-count="0"]', '2'); await sg.click('[data-cw-go]'); await sg.wait_for_timeout(300); txt = await ok()
             o = orders()
             record('…all 2 staged, and the PCL closed with 2 pallets', 'packing finished' in txt and await count(two[0]) == 2 and o[two[0]]['combineStatus'] == 'closed' and o[two[0]]['pallets'] == 2, (txt[:200], o[two[0]]))
             await quick('SPK700')
             record('scanning it again goes to its other carrier', (await box())[0] == two[1], await box())
             await sg.fill('#quick-order-input', ''); await sg.fill('#quick-pallet-count', '')
+            # both packed (closed): pallets filled in, Enter puts both away in different lanes
+            call('upsertOrders', [{'orderNumber': 'SPK701', 'customer': 'C', 'carrier': 'UPS + FedEx', 'carrierSplit': 'UPS: 2; FedEx: 3', 'cartons': 5, 'orderType': 'Drop'}], {'enteredBy': 'Amy'})
+            both = [call('combineParcel', {'orderNumber': 'SPK701', 'carrier': c, 'cartons': 2, 'by': 'x'})['pallet']['orderNumber'] for c in ('UPS', 'FedEx')]
+            for num, k in zip(both, (2, 1)): call('closeParcelPallet', num, 'x', k)
+            await fresh(); await quick('SPK701')
+            record('two packed PCLs: pallets filled in, ready to confirm', await sg.input_value('[data-cw-count="0"]') == '2' and await sg.input_value('[data-cw-count="1"]') == '1' and await sg.text_content('[data-cw-go]') == 'Put away 3 pallets')
+            await sg.keyboard.press('Enter'); await sg.wait_for_timeout(400); await ok()
+            lanes = [await sg.evaluate("n => [...new Set(appState.pallets.filter(p => p.orderNumber === n).map(p => p.columnId))]", n) for n in both]
+            record('…both put away, each carrier in its own lane', await count(both[0]) == 2 and await count(both[1]) == 1 and not set(lanes[0]) & set(lanes[1]), lanes)
             # camera window
             await sg.evaluate("openScannerModal()"); await sg.wait_for_timeout(300)
             await sg.fill('#scanner-order-input', 'P604'); await sg.press('#scanner-order-input', 'Enter'); await sg.wait_for_timeout(300)
