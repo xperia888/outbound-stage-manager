@@ -221,7 +221,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.80</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.81</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -2051,7 +2051,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.80';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.81';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -4060,8 +4060,9 @@
                 const el = document.getElementById(id);
                 if (!el) return;
                 const prev = el.value;
-                el.innerHTML = optionsHtml;
-                if (prev && appState.columns.some(c => c.id === prev)) {
+                el.innerHTML = (id === 'quick-scan-location' || id === 'scanner-location-select' ? carrierLaneOptionsHtml() : '') + optionsHtml;
+                if (!prev && appState.columns[0]) el.value = appState.columns[0].id;
+                if (prev && (carrierLaneOf(prev) || appState.columns.some(c => c.id === prev))) {
                     el.value = prev;
                 }
             });
@@ -4437,19 +4438,189 @@
             } else if (g.todo.length === 1) {
                 useParcelPcl(g.todo[0], orderId, countId, changed);
             } else {   // a two-carrier pick list: each carrier has its own PCL and its own lane
-                chooseParcelPcl(g, x => useParcelPcl(x, orderId, countId, changed), () => inp.focus());
+                takeCarrierWindow(orderId, countId, changed);
             }
             return true;
         }
+        // ---- Choose a carrier instead of a lane number: "UPS → S60" goes to that carrier's parcel lane ----
+        const PARCEL_LANE_CARRIERS = ['UPS', 'FedEx', 'USPS', 'DHL'];
+        const carrierLaneOf = v => (/^parcel:/.test(String(v || '')) ? String(v).slice(7) : '');
+        /** The lane menu's first entries: one per carrier, with the lane it goes to right now. */
+        function carrierLaneOptionsHtml() {
+            const opts = PARCEL_LANE_CARRIERS.map(c => {
+                const rec = getBestAvailableLocationForOrder('', false, c, 1);
+                return rec && rec.col ? `<option value="parcel:${c}">${c} → ${escapeHtml(rec.col.name)}${rec.overflow ? ' (parcel lanes full)' : ''}</option>` : '';
+            }).join('');
+            return opts ? `<optgroup label="By carrier (lane chosen for you)">${opts}</optgroup>` : '';
+        }
+        /**
+         * "UPS" chosen as the lane: which carrier these pallets are, and its lane for this many pallets.
+         * { carrier, columnId }, or { mismatch: the order's own carrier, block: true when it can't be changed here }.
+         */
+        function resolveCarrierLane(ord, want, given, n, is2x) {
+            const pcl = isParcelPalletNo(ord), is = c => parcelCarrierKey(c) === want;
+            let known = pcl ? carrierForOrder(ord) : isSingleCarrier(given) ? String(given).trim() : '';
+            if (!known) {
+                const list = orderCarriers(ord);
+                known = list.length > 1 ? (list.find(x => is(x.carrier)) || { carrier: want }).carrier : carrierForOrder(ord);
+                if (/\s\+\s/.test(known)) known = known.split(/\s+\+\s+/).find(is) || known;
+            }
+            if (known && !is(known)) return { mismatch: known, block: pcl || !parcelCarrierKey(known) };
+            const carrier = known || want;
+            const rec = getBestAvailableLocationForOrder(ord, is2x, carrier, n);
+            return { carrier, columnId: rec && rec.col ? rec.col.id : '' };
+        }
+
+        // ---- A pick list with two carriers: one window with a line per carrier (pallets + lane), put away in one go ----
+        /** [{ num, carrier, info, count, open, done, placed }]: a PCL each when it was combined, else the pick list per carrier. */
+        function carrierWindowRows(ord) {
+            const at = ps => {
+                const by = {};
+                ps.forEach(p => { const c = appState.columns.find(x => x.id === p.columnId), k = p.dockNumber || (c ? c.name : '?'); by[k] = (by[k] || 0) + 1; });
+                return Object.keys(by).map(k => `${k} (${by[k]})`).join(', ');
+            };
+            const g = parcelGroupOf(ord);
+            if (g) {
+                return g.pcls.map(x => ({ num: x.num, carrier: x.carrier, open: x.open, done: !x.open && !(x.left > 0), count: x.open || !x.left ? '' : String(x.left),
+                    info: `${x.num} · ${pclPlural(x.lists, 'pick list')}${x.open ? ' · still packing: enter all its pallets' : ''}`,
+                    placed: at(appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === x.num)) || (x.shipped ? 'shipped' : '') }));
+            }
+            return orderCarriers(ord).map(x => {
+                const mine = list => (list || []).filter(p => normalizeOrderNumber(p.orderNumber) === ord && sameCarrierName(p.carrier, x.carrier));
+                return { num: ord, carrier: x.carrier, count: '', info: x.cartons != null ? pclPlural(x.cartons, 'carton') : 'added on the floor',
+                    placed: at(mine(appState.pallets)) || (mine(appState.shippedPallets).length ? 'shipped' : '') };
+            });
+        }
+        /** Two carriers still to put away: a pick list on two PCLs, or one with a carrier split that isn't combined. */
+        const needsCarrierWindow = ord => { const g = parcelGroupOf(ord); return g ? g.todo.length > 1 : isMultiCarrierOrder(ord); };
+        function openCarrierWindow(ord, { is2x = false, onDone = null, onCancel = null } = {}) {
+            if (blockCancelled(ord, 'stage it')) { if (onCancel) onCancel(); return; }
+            document.getElementById('carrier-window')?.remove();
+            const rows = carrierWindowRows(ord);
+            const combined = Boolean(parcelGroupOf(ord)), o = findIntakeOrder(ord);
+            const left = !combined && o ? intakeRemaining(o) : null;
+            const m = document.createElement('div');
+            m.id = 'carrier-window';
+            m.className = 'fixed inset-0 z-[70] bg-slate-900/60 flex items-center justify-center p-3';
+            m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'cw-title');
+            const laneOptions = appState.columns.filter(c => !isLoadingLane(c)).sort((a, b) => (isParcelLaneCol(b) ? 1 : 0) - (isParcelLaneCol(a) ? 1 : 0))
+                .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
+            const rowHtml = (r, i) => {
+                const [bg, fg] = PARCEL_CARRIER_COLORS[parcelCarrierKey(r.carrier)] || ['#c026d3', '#fff'];
+                return `<div data-cw-row="${i}" class="rounded-xl border-2 border-slate-200 overflow-hidden">
+                    <div class="px-3 py-1.5 text-sm font-extrabold" style="background:${bg};color:${fg}">${escapeHtml(r.carrier)}</div>
+                    <div class="p-2.5 flex flex-wrap items-end gap-2">
+                        <div class="flex-1 min-w-[130px] text-xs text-slate-600">${escapeHtml(r.info)}${r.placed ? `<div class="font-bold text-emerald-700">✓ ${escapeHtml(r.placed)}</div>` : ''}</div>
+                        ${r.done ? '' : `<label class="text-[11px] font-bold text-slate-700">Pallets<input type="number" inputmode="numeric" min="0" max="200" data-cw-count="${i}" value="${escapeHtml(r.count)}" placeholder="0" class="block w-20 px-2 py-2 border border-slate-400 rounded-lg font-mono-code text-base font-extrabold text-center"></label>
+                        <label class="text-[11px] font-bold text-slate-700">Lane<select data-cw-lane="${i}" class="block w-28 px-2 py-2.5 border border-slate-400 rounded-lg font-mono-code text-sm font-extrabold bg-white">${laneOptions}</select></label>`}
+                    </div></div>`;
+            };
+            m.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden">
+                <div class="bg-slate-900 text-white px-4 py-3"><h3 id="cw-title" class="font-extrabold text-base">${escapeHtml(ord)}: ${rows.length} carriers</h3>
+                    <div class="text-xs text-slate-300">Pallets for each carrier${left ? ` · ${pclPlural(left, 'pallet')} left in all` : ''}. Leave 0 if it isn't here yet.</div></div>
+                <form class="flex flex-col min-h-0"><div data-cw-rows="1" class="p-3 flex flex-col gap-2 overflow-y-auto">${rows.map(rowHtml).join('')}</div>
+                    ${combined ? '' : `<div class="px-3 pb-2"><button type="button" data-cw-other="1" class="text-xs font-bold px-3 min-h-[36px] rounded-lg border border-dashed border-violet-400 text-violet-800 cursor-pointer">+ Other carrier</button></div>`}
+                    <div class="px-3 py-3 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+                        <label class="mr-auto inline-flex items-center gap-1.5 text-xs font-bold text-slate-700"><input type="checkbox" data-cw-2x="1" class="w-4 h-4" ${is2x ? 'checked' : ''}> 2x Stack</label>
+                        <button type="button" data-cw-cancel="1" class="px-3 py-2 rounded-lg border border-slate-300 text-sm font-bold cursor-pointer">Cancel</button>
+                        <button type="submit" data-cw-go="1" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-sm font-extrabold cursor-pointer"></button></div></form></div>`;
+            const q = s => m.querySelector(s), n = i => Math.max(0, Math.min(200, parseInt(q(`[data-cw-count="${i}"]`)?.value || '', 10) || 0));
+            const byHand = new Set();   // lanes the user chose: never changed by a new suggestion
+            const stacked = () => q('[data-cw-2x]').checked;
+            const sync = () => {
+                // One after the other, each as if the lines above were already put away, so two carriers never get the same empty lane
+                const real = appState.pallets, plan = [...real];
+                try {
+                    rows.forEach((r, i) => {
+                        const sel = q(`[data-cw-lane="${i}"]`);
+                        if (!sel) return;
+                        appState.pallets = plan;
+                        const cnt = n(i) || 1;
+                        if (!byHand.has(i)) {
+                            const rec = getBestAvailableLocationForOrder(r.num, stacked(), r.carrier, cnt);
+                            if (rec && rec.col) sel.value = rec.col.id;
+                        }
+                        for (let k = 0; k < cnt; k++) plan.push({ id: `plan-${i}-${k}`, orderNumber: r.num, columnId: sel.value, carrier: r.carrier, doubleStacked: stacked() });
+                    });
+                } finally { appState.pallets = real; }
+                const total = rows.reduce((t, r, i) => t + n(i), 0);
+                q('[data-cw-go]').textContent = total ? `Put away ${pclPlural(total, 'pallet')}` : 'Put away';
+                q('[data-cw-go]').disabled = !total;
+            };
+            const close = () => { m.remove(); document.removeEventListener('keydown', onKey, true); };
+            const cancel = () => { close(); if (onCancel) onCancel(); };
+            const onKey = e => { if (e.key === 'Escape' && !document.getElementById('carrier-choose-modal')) { e.stopPropagation(); cancel(); } };
+            const boxes = () => [...m.querySelectorAll('[data-cw-count]')];
+            m.addEventListener('input', e => { if (e.target.dataset.cwCount != null || e.target.hasAttribute('data-cw-2x')) sync(); });
+            m.addEventListener('change', e => { if (e.target.dataset.cwLane != null) { byHand.add(Number(e.target.dataset.cwLane)); sync(); } });
+            m.addEventListener('keydown', e => {   // Enter: the next carrier without a number, then put away
+                if (e.key !== 'Enter' || e.target.dataset.cwCount == null) return;
+                const next = boxes().slice(boxes().indexOf(e.target) + 1).find(x => !x.value);
+                if (next) { e.preventDefault(); next.focus(); }
+            });
+            m.addEventListener('click', e => {
+                if (e.target === m || e.target.closest('[data-cw-cancel]')) { cancel(); return; }
+                if (e.target.closest('[data-cw-other]')) {
+                    chooseCarrierModal(ord, 0, c => {
+                        let i = rows.findIndex(r => sameCarrierName(r.carrier, c));
+                        if (i < 0) {
+                            i = rows.push({ num: ord, carrier: c, count: '', info: 'added on the floor', placed: '' }) - 1;
+                            q('[data-cw-rows]').insertAdjacentHTML('beforeend', rowHtml(rows[i], i));
+                        }
+                        sync(); q(`[data-cw-count="${i}"]`)?.focus();
+                    }, null, true);
+                }
+            });
+            q('form').addEventListener('submit', e => {
+                e.preventDefault();
+                const go = rows.map((r, i) => ({ ...r, n: n(i), lane: q(`[data-cw-lane="${i}"]`)?.value })).filter(r => !r.done);
+                const now = go.filter(r => r.n > 0), two = stacked();
+                if (!now.length) return;
+                close();
+                const missing = new Set(go.filter(r => !(r.n > 0) && !r.placed));
+                const finish = () => {
+                    if (missing.size) showToast(`${ord}: ${[...missing].map(r => r.carrier).join(', ')} NOT put away yet. Scan it again when it is here.`, 'warning');
+                    if (onDone) onDone();
+                };
+                const step = k => {
+                    if (k >= now.length) { finish(); return; }
+                    const r = now[k];
+                    requestAddShipment({ orderNumber: r.num, count: r.n, columnId: r.lane, carrier: combined ? '' : r.carrier, doubleStacked: two }, () => step(k + 1), () => { missing.add(r); step(k + 1); });
+                };
+                step(0);
+            });
+            document.addEventListener('keydown', onKey, true);
+            document.body.appendChild(m);
+            sync();
+            const first = boxes().find(x => !x.value) || boxes()[0];
+            if (first && first.value) q('[data-cw-go]').focus(); else if (first) first.focus();
+        }
+        /** Opens the window for the order in a scan box; true when it did. The box is cleared when done. */
+        function takeCarrierWindow(orderId, countId, changed) {
+            const inp = document.getElementById(orderId), countInp = document.getElementById(countId), ord = normalizeOrderNumber(inp ? inp.value : '');
+            if (!inp || !inp.value.trim() || !needsCarrierWindow(ord)) return false;
+            const chk = document.getElementById(orderId === 'scanner-order-input' ? 'scanner-doublestack-chk' : 'quick-doublestack-chk');
+            openCarrierWindow(ord, { is2x: Boolean(chk && chk.checked), onCancel: () => inp.focus(),
+                onDone: () => { inp.value = ''; if (countInp) countInp.value = ''; changed(); inp.focus(); } });
+            return true;
+        }
+
         /** Order scanned: a combined parcel fills in its pallets; anything else goes to the pallet count as before. */
         function orderScanned(orderId, countId, changed) {
             const inp = document.getElementById(orderId);
-            if (takeParcelGroup(orderId, countId, changed)) return;
-            focusPalletCount(countId);
+            const asked = takeCarrierWindow(orderId, countId, changed);
+            if (!asked) {
+                if (takeParcelGroup(orderId, countId, changed)) return;
+                focusPalletCount(countId);
+            } else if (parcelGroupOf(inp.value)) return;
             // Combined a moment ago in the Pick Planner? This page's copy of Order Intake can be a minute old: look again
             const raw = inp ? inp.value : '', ord = normalizeOrderNumber(raw);
             if (!raw.trim() || !(isParcelPalletNo(ord) || isParcelShipment(ord) || !findIntakeOrder(ord)) || Date.now() - intakeOrdersLoadedAt < 3000) return;
-            loadIntakeOrders({ force: true, onDone: () => { if (inp.value === raw) takeParcelGroup(orderId, countId, changed); } });
+            loadIntakeOrders({ force: true, onDone: () => {
+                if (inp.value !== raw || !parcelGroupOf(raw)) return;
+                document.getElementById('carrier-window')?.querySelector('[data-cw-cancel]').click();   // opened before we knew it was combined
+                if (!takeCarrierWindow(orderId, countId, changed)) takeParcelGroup(orderId, countId, changed);
+            } });
         }
         /** A pick list on two PCLs (two carriers): which one is being put away? */
         function chooseParcelPcl(g, cb, onCancel = null) {
@@ -4630,8 +4801,9 @@
                 const is2x = Boolean(document.getElementById('quick-doublestack-chk')?.checked);
                 const rec = getBestAvailableLocationForOrder(raw, is2x, quickCarrier, quickShipmentCount(raw));
                 const sel = document.getElementById('quick-scan-location');
-                quickLaneManual = false;
-                if (rec && rec.col && sel) sel.value = rec.col.id;
+                // "UPS" chosen as the lane before scanning an order without a carrier: it stays
+                quickLaneManual = Boolean(sel && carrierLaneOf(sel.value) && !carrierForOrder(normalizeOrderNumber(raw), quickCarrier));
+                if (rec && rec.col && sel && !quickLaneManual) sel.value = rec.col.id;
             }
 
             if (!raw) {
@@ -4853,12 +5025,24 @@
                 showToast('Enter the number of pallets (1–200).', 'warning');
                 return false;
             }
+            const is2x = Boolean(doubleStacked);
+            // A carrier chosen as the lane ("UPS"): its parcel lane for these pallets
+            const want = carrierLaneOf(columnId);
+            if (want && !isCancelledOrder(ord) && (isParcelPalletNo(ord) || !parcelGroupOf(ord))) {
+                const r = resolveCarrierLane(ord, want, carrier, n, is2x);
+                if (r.mismatch) {
+                    if (r.block) { playScanBeep(false); showToast(`${ord} is ${r.mismatch}: it doesn't go in the ${want} lane. Choose another lane.`, 'warning'); if (onCancel) onCancel(); return true; }
+                    openConfirmModal(`${ord} is ${r.mismatch}, not ${want}`, `Order Intake says ${r.mismatch}. Put ${pclPlural(n, 'pallet')} away as ${want}?`,
+                        () => requestAddShipment({ orderNumber, count, columnId, carrier: want, destination, notes, doubleStacked, pclChecked }, onDone, onCancel), `Put away as ${want}`, 'violet', onCancel);
+                    return true;
+                }
+                columnId = r.columnId; carrier = r.carrier;
+            }
             const col = appState.columns.find(c => c.id === columnId) || appState.columns[0];
             if (!col) {
                 showToast('Add a staging lane first.', 'warning');
                 return false;
             }
-            const is2x = Boolean(doubleStacked);
             if (blockCancelled(ord, 'stage it')) { if (onCancel) onCancel(); return true; }
             // A combined parcel PCL, or a pick list on one: the whole PCL is put away once, whichever pick list was scanned
             const group = pclChecked ? null : parcelGroupOf(ord);
@@ -4873,7 +5057,8 @@
                             () => (x.open ? savePclPallets(x.num, x.staged + x.shipped + pallets, () => again(x.num, pallets), onCancel) : again(x.num, pallets)),
                             `Put away ${pclPlural(pallets, 'pallet')}`, 'emerald', onCancel);
                     };
-                    if (group.todo.length === 1) stage(group.todo[0]); else chooseParcelPcl(group, stage, onCancel);
+                    const mine = want ? group.todo.filter(x => parcelCarrierKey(x.carrier) === want) : [];
+                    if (group.todo.length === 1 || mine.length === 1) stage(mine[0] || group.todo[0]); else chooseParcelPcl(group, stage, onCancel);
                     return true;
                 }
                 const x = group.pcls[0], total = x.staged + x.shipped + n;
@@ -5511,6 +5696,11 @@
         function selectOrderFromPicker(orderNumber) {
             const o = availableIntakeOrders().find(x => x.orderNumber === normalizeOrderNumber(orderNumber));
             if (!o) return;
+            if (needsCarrierWindow(normalizeOrderNumber(o.orderNumber))) {   // two carriers: pallets and lane for each
+                closeOrderPickerModal();
+                openCarrierWindow(normalizeOrderNumber(o.orderNumber), { is2x: Boolean(document.getElementById('quick-doublestack-chk')?.checked), onDone: updateOrderPickerBadge });
+                return;
+            }
             orderPickerSelected = o;
             const expected = expectedPallets(o);
             document.getElementById('order-picker-selected').innerHTML = `
@@ -5534,7 +5724,7 @@
             if (countInp) countInp.value = o.remaining ? String(o.remaining) : '';
             const laneSel = document.getElementById('order-picker-lane');
             if (laneSel) {
-                laneSel.innerHTML = appState.columns.filter(c => !isLoadingLane(c)).map(c => {
+                laneSel.innerHTML = carrierLaneOptionsHtml() + appState.columns.filter(c => !isLoadingLane(c)).map(c => {
                     const used = computeFloorSpotsUsed(appState.pallets.filter(p => p.columnId === c.id));
                     return `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${used}/${Number(c.capacity) || 0})</option>`;
                 }).join('');
