@@ -221,7 +221,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.82</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.83</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -911,11 +911,16 @@
                     Capacity measures physical floor spots: each single pallet uses 1 spot, and every 2 Double-Stacked pallets share 1 spot.
                 </p>
                 <label class="flex items-start gap-2 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2 cursor-pointer">
-                    <input type="checkbox" id="location-small-parcel-chk" class="mt-0.5 accent-violet-600">
+                    <input type="checkbox" id="location-small-parcel-chk" onchange="syncLocationExtraBox()" class="mt-0.5 accent-violet-600">
                     <span class="text-xs">
                         <span class="font-bold text-violet-900">Small parcel lane</span>
                         <span class="block text-[11px] text-violet-800/80">Only suggested for UPS, FedEx, USPS and DHL orders, and left out of Consolidate.</span>
                     </span>
+                </label>
+                <label id="location-extra-box" class="hidden items-center justify-between gap-2 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2 text-xs">
+                    <span><span class="font-bold text-violet-900">Extra pallets when full</span>
+                        <span class="block text-[11px] text-violet-800/80">Same carrier only. More than this goes to another lane.</span></span>
+                    <input type="number" id="location-extra-input" min="0" max="10" class="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-sm font-mono-code text-center">
                 </label>
                 <div class="flex items-center justify-between gap-2 pt-2">
                     <button
@@ -2051,7 +2056,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.82';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.83';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -3177,7 +3182,10 @@
             const incomingIds = new Set(incoming.map(p => p && p.id).filter(Boolean));
             const staying = appState.pallets.filter(p => p.columnId === columnId && !incomingIds.has(p.id));
             const after = computeFloorSpotsUsed([...staying, ...incoming]);
-            return after > capacity ? { col, after, capacity } : null;
+            // Same carrier in a parcel lane: a pallet or two over is fine
+            const carriers = isParcelLaneCol(col) ? [...new Set(incoming.map(p => palletParcelCarrier(p)))] : [];
+            const extra = carriers.length === 1 ? laneExtraFor(col, carriers[0]) : 0;
+            return after > capacity + extra ? { col, after, capacity } : null;
         }
 
         /**
@@ -3192,7 +3200,7 @@
             }
             openConfirmModal(
                 `${over.col.name} is over capacity`,
-                `${over.col.name} would use ${over.after} of ${over.capacity} floor spots. Put it there anyway?`,
+                `${over.col.name} would use ${over.after} of ${over.capacity} floor spots.${extraSpotsOf(over.col) ? ' That many over blocks the way in front.' : ''} Put it there anyway?`,
                 proceed,
                 'Put it anyway',
                 'red',
@@ -4228,6 +4236,11 @@
             const own = /^(UPS|FEDEX|USPS|DHL)$/i.test(String(col.name || '').trim()) ? parcelCarrierKey(col.name) : '';
             return !own ? 1 : own === carrier ? 0 : 2;
         };
+        /** Pallets a parcel lane may hold over its capacity when they are all one carrier (Edit Location; more would block the front). */
+        const PARCEL_EXTRA_SPOTS = 2;
+        const extraSpotsOf = col => (!isParcelLaneCol(col) || isLoadingLane(col) ? 0 : Number.isInteger(col.extraSpots) ? Math.max(0, Math.min(10, col.extraSpots)) : PARCEL_EXTRA_SPOTS);
+        /** The same, for this carrier's pallets: 0 when the lane holds another carrier. */
+        const laneExtraFor = (col, carrier) => (carrier && !parcelLaneHasOtherCarrier(col, carrier) ? extraSpotsOf(col) : 0);
         /** Small parcel shipment: a parcel carrier, a pick list number (SPK… / P + digits) or a drop ship order in Order Intake. */
         function isParcelShipment(ord, carrier = '') {
             if (isSmallParcelCarrier(carrierForOrder(ord, carrier))) return true;
@@ -4329,6 +4342,9 @@
                     freeSpots,
                     room,
                     fitsAll: room >= count,
+                    // parcel lane, same carrier: fits when this many spots over its capacity are used
+                    over: Math.max(0, usedSpots + spotsNeededInLane(col, count, is2x) - cap),
+                    fitsWithExtra: sp && palletRoomInLane(col, is2x, laneExtraFor(col, myCarrier)) >= count,
                     // floor spots left in the lane after the whole shipment goes in
                     leftover: Math.max(0, freeSpots - spotsNeededInLane(col, count, is2x)),
                     slpCount: colPallets.length,
@@ -4344,7 +4360,7 @@
             const spTag = sp ? 'Small parcel · ' : '';
             const what = `${count} ${is2x ? '2x ' : ''}pallet${count === 1 ? '' : 's'}`;
             const tight = (a, b) => a.cap - b.cap || a.leftover - b.leftover || a.idx - b.idx;   // short lane first
-            const pick = (s, why) => ({ ...s, count, reason: `${spTag}${why} → ${s.col.name} (fits ${what}${s.leftover ? `, ${s.leftover} spot${s.leftover === 1 ? '' : 's'} left` : ', exact fit'})` });
+            const pick = (s, why) => ({ ...s, count, reason: `${spTag}${why} → ${s.col.name} (fits ${what}${s.leftover ? `, ${s.leftover} spot${s.leftover === 1 ? '' : 's'} left` : s.over ? `, ${s.over} over: OK` : ', exact fit'})` });
 
             // 1. With its own pallets, if the lane takes the whole shipment
             if (normOrd !== 'UNASSIGNED') {
@@ -4354,9 +4370,11 @@
             }
             // 2. Small parcel: a parcel lane that takes it all (tightest first, keeps parcels together)
             if (sp) {
-                // The carrier's own lane (USPS, DHL) first, then a lane with its pallets, then an empty one; another carrier's own lane last
-                const parcel = laneStats.filter(s => s.isParcelLane && s.fitsAll)
-                    .sort((a, b) => (parcelLaneRank(a.col, myCarrier) === 0 ? 0 : 1) - (parcelLaneRank(b.col, myCarrier) === 0 ? 0 : 1)
+                // The carrier's own lane (USPS, DHL) first, then a lane with its pallets, then an empty one; another carrier's own lane last.
+                // A pallet or two over in its own lanes comes before opening another lane
+                const its = s => s.sameCarrier || parcelLaneRank(s.col, myCarrier) === 0;
+                const parcel = laneStats.filter(s => s.isParcelLane && s.fitsWithExtra)
+                    .sort((a, b) => (its(b) ? 1 : 0) - (its(a) ? 1 : 0) || (a.over ? 1 : 0) - (b.over ? 1 : 0) || (parcelLaneRank(a.col, myCarrier) === 0 ? 0 : 1) - (parcelLaneRank(b.col, myCarrier) === 0 ? 0 : 1)
                         || (b.sameCarrier ? 1 : 0) - (a.sameCarrier ? 1 : 0) || parcelLaneRank(a.col, myCarrier) - parcelLaneRank(b.col, myCarrier) || (b.isEmpty ? 1 : 0) - (a.isEmpty ? 1 : 0) || a.leftover - b.leftover || a.idx - b.idx);
                 if (parcel.length) return pick(parcel[0], `Small parcel lane${myCarrier ? ' (' + myCarrier + ')' : ''}`);
                 // 2b. Parcel lanes are full: overflow, next to this carrier's overflow if there is any (S / N09 first)
@@ -4455,7 +4473,7 @@
         function carrierLaneOptionsHtml() {
             const opts = PARCEL_LANE_CARRIERS.map(c => {
                 const rec = getBestAvailableLocationForOrder('', false, c, 1);
-                return rec && rec.col ? `<option value="parcel:${c}">${c} → ${escapeHtml(rec.col.name)}${isParcelLaneCol(rec.col) ? '' : ' (no parcel lane free)'}</option>` : '';
+                return rec && rec.col ? `<option value="parcel:${c}">${c} → ${escapeHtml(rec.col.name)}${isParcelLaneCol(rec.col) ? (rec.over ? ` (full, ${rec.over} over OK)` : '') : ' (no parcel lane free)'}</option>` : '';
             }).join('');
             return opts ? `<optgroup label="By carrier (lane chosen for you)">${opts}</optgroup>` : '';
         }
@@ -4922,11 +4940,11 @@
         }
 
         /** How many more pallets fit in a lane (2x pallets pair up, 2 per floor spot). */
-        function palletRoomInLane(col, is2x) {
+        function palletRoomInLane(col, is2x, extra = 0) {
             const cap = Number(col && col.capacity) || 0;
             if (cap <= 0) return Infinity;
             const inLane = appState.pallets.filter(p => p.columnId === col.id);
-            const free = Math.max(0, cap - computeFloorSpotsUsed(inLane));
+            const free = Math.max(0, cap + extra - computeFloorSpotsUsed(inLane));
             if (!is2x) return free;
             const oddDouble = inLane.filter(p => p.doubleStacked).length % 2;
             return free * 2 + oddDouble;
@@ -4959,7 +4977,9 @@
             let left = count;
             const take = col => {
                 if (left <= 0 || plan.some(x => x.col.id === col.id)) return;
-                const n = Math.min(palletRoomInLane(col, is2x), left);
+                // All of it fits with a pallet or two over (same carrier, parcel lane): keep it together there
+                const withExtra = sp ? palletRoomInLane(col, is2x, laneExtraFor(col, mine)) : 0;
+                const n = withExtra >= left ? left : Math.min(palletRoomInLane(col, is2x), left);
                 if (n > 0) { plan.push({ col, n }); left -= n; }
             };
             if (lanes[0]) take(lanes[0]);
@@ -6737,11 +6757,20 @@
             capInp.value = col.capacity || 8;
             const spChk = document.getElementById('location-small-parcel-chk');
             if (spChk) spChk.checked = Boolean(col.smallParcel);
+            document.getElementById('location-extra-input').value = Number.isInteger(col.extraSpots) ? col.extraSpots : PARCEL_EXTRA_SPOTS;
+            syncLocationExtraBox();
             if (delBtn) delBtn.classList.remove('hidden');
 
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             if (window.lucide) lucide.createIcons();
+        }
+
+        /** "Extra pallets when full" is only for parcel lanes. */
+        function syncLocationExtraBox() {
+            const box = document.getElementById('location-extra-box');
+            const on = isParcelLaneCol({ name: document.getElementById('location-name-input').value, smallParcel: document.getElementById('location-small-parcel-chk').checked });
+            box.classList.toggle('hidden', !on); box.classList.toggle('flex', on);
         }
 
         function closeLocationModal() {
@@ -6771,6 +6800,8 @@
             col.name = name;
             col.capacity = capacity;
             if (spChk && spChk.checked) col.smallParcel = true; else delete col.smallParcel;
+            const extra = parseInt(document.getElementById('location-extra-input').value, 10);
+            if (isParcelLaneCol(col) && extra >= 0 && extra !== PARCEL_EXTRA_SPOTS) col.extraSpots = Math.min(10, extra); else delete col.extraSpots;
 
             saveState();
             closeLocationModal();
@@ -7700,7 +7731,8 @@
                     id: String(c.id),
                     name: String(c.name).trim().toUpperCase(),
                     capacity: Math.max(1, Math.min(200, Number(c.capacity) || 8)),
-                    ...(c.smallParcel ? { smallParcel: true } : {})
+                    ...(c.smallParcel ? { smallParcel: true } : {}),
+                    ...(Number.isInteger(c.extraSpots) ? { extraSpots: Math.max(0, Math.min(10, c.extraSpots)) } : {})
                 }));
 
             if (cleanedColumns.length === 0) {

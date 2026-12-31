@@ -814,7 +814,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.74';
+    const APP_VERSION = '1.75';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1488,7 +1488,10 @@
         const capacity = Number(col.capacity) || 0;
         const spots = laneSpots(inLane);
         const used = spots.length;
-        const over = capacity > 0 && used > capacity;
+        // A parcel lane may hold a pallet or two extra of one carrier (staging: Edit Location; same default there)
+        const inParcelLane = Boolean(col.smallParcel) || parcelColIds.has(col.id);
+        const allowed = capacity + (inParcelLane && new Set(inLane.filter(p => parcelOf.has(p.id)).map(p => parcelOf.get(p.id).carrier || 'Parcel')).size === 1 ? (Number.isInteger(col.extraSpots) ? col.extraSpots : 2) : 0);
+        const over = capacity > 0 && used > allowed;
         const rows = Math.max(capacity, used, 1);
         let spotsHtml = '';
         for (let i = 0; i < rows; i++) {
@@ -1496,7 +1499,7 @@
             if (!s) { spotsHtml += '<div class="spot"></div>'; continue; }
             const ordered = s.length === 2 ? [s[1], s[0]] : s; // a 2x pair shows TOP above BTM
             const openHalf = s.length === 1 && s[0].doubleStacked ? '<div class="tile open-half" title="Room for one more 2x pallet on top"></div>' : '';
-            spotsHtml += `<div class="spot filled${i >= capacity ? ' extra' : ''}">${openHalf}${ordered.map(p => {
+            spotsHtml += `<div class="spot filled${i >= allowed ? ' extra' : ''}">${openHalf}${ordered.map(p => {
                 const lvl = dwellLevel(p);
                 const tier = p.doubleStacked ? (p === s[0] ? ' · BTM' : ' · TOP') : '';
                 const tip = `${p.slp} · ${norm(p.orderNumber) || 'no order'}${p.dockNumber ? ' · ' + p.dockNumber : ''} · ${age(p.createdAt)}${tier}`;
