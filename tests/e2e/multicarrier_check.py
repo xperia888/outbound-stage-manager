@@ -205,6 +205,19 @@ async def main():
             await submit_quick(pg, 1); record('…which gets that carrier', await on('P7003') == [['FedEx', lanes[1]]], await on('P7003'))
             await by_carrier('P7001', 'UPS'); record('a FedEx order in the UPS lane asks first', await pg.is_visible('#confirm-modal-ok-btn') and await on('P7001') == [])
             await pg.evaluate("closeConfirmModal()")
+            # USPS / DHL work the same; a lane named after a carrier is that carrier's first
+            seen = await pg.evaluate("""() => {
+                const L = appState.columns, keepP = appState.pallets, n = L.length, out = [];
+                const add = (lane, carrier, k) => { for (let i = 0; i < k; i++) appState.pallets.push({ id: lane + carrier + i, slp: 'x', orderNumber: 'X' + carrier, columnId: L.find(c => c.name === lane).id, carrier }); };
+                const see = () => out.push(['UPS', 'FedEx', 'USPS', 'DHL'].map(c => { const r = getBestAvailableLocationForOrder('', false, c, 1); return isParcelLaneCol(r.col) ? r.col.name : 'outside'; }).join(' '));
+                appState.pallets = []; add('S60', 'USPS', 2); add('S61', 'DHL', 2); see();                       // only shared parcel lanes
+                L.push({ id: 'h1', name: 'USPS', capacity: 8 }, { id: 'h2', name: 'DHL', capacity: 8 });
+                appState.pallets = []; see();                                                                     // all empty
+                add('S60', 'UPS', 8); add('S61', 'FedEx', 8); add('USPS', 'USPS', 2); see();                      // shared full: the DHL lane is still a parcel lane
+                add('DHL', 'DHL', 2); see(); add('USPS', 'USPS', 6); add('DHL', 'DHL', 6); see();                 // all taken, then all full
+                L.length = n; appState.pallets = keepP; return out;
+            }""")
+            record('USPS and DHL: own lane first, then parcel lanes, outside when full', seen == ['outside outside S60 S61', 'S60 S60 USPS DHL', 'DHL DHL USPS DHL', 'outside outside USPS DHL', 'outside outside outside outside'], seen)
             await by_carrier('LTL-1', 'UPS'); record('an LTL order is refused', await on('LTL-1') == [] and not await pg.is_visible('#confirm-modal-ok-btn'))
             await by_carrier('SPK-MC-7', 'FedEx'); await confirm_if_asked(pg)
             record('a two-carrier pick list: the lane is the carrier', sorted(c for c, _ in await on('SPK-MC-7')) == ['FedEx', 'UPS'], await on('SPK-MC-7'))
