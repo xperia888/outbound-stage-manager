@@ -227,6 +227,26 @@ async def main():
                 gone=await pg.evaluate("document.querySelectorAll('.lane.flash').length === 0 && !document.getElementById('flash-banner').classList.contains('on')")
                 print(f"    {'PASS' if (again==4 and gone) else 'FAIL'} the same flash isn't restarted by the next refresh and stops after ~12 s:", again, gone)
             await ctx.close()
+        # Parcel lanes: the carrier's name under the lane number, in its color; two carriers get a line each
+        cur=req({'fn':'loadBoardState','args':[],'key':'ont-e2e','warehouse':'ONT'}); st=json.loads(cur['stateJson'])
+        st['pallets']=[x for x in st['pallets'] if x['columnId'] not in ('col-s60','col-s61','col-usps')]
+        for k,(cid,car) in enumerate([('col-s60','UPS Ground'),('col-s61','FedEx'),('col-s61','DHL'),('col-s60','UPS')]):
+            st['pallets'].append({'id':f'pc{k}','slp':f'PC-{k}','orderNumber':f'PCL-T-{k}','columnId':cid,'carrier':car,'createdAt':now,'dockNumber':'','history':[]})
+        print('carrier seed:',req({'fn':'saveBoardState','args':[json.dumps(st),cur['updatedAt']],'key':'ont-e2e','warehouse':'ONT'})['ok'])
+        for (w,h) in [(1920,1080),(1366,768),(390,844)]:
+            ctx=await b.new_context(viewport={'width':w,'height':h}); await ctx.route('https://script.google.com/**',to_gas)
+            pg=await ctx.new_page(); await pg.goto('http://127.0.0.1:8769/dashboard.html'); await pg.wait_for_timeout(600)
+            await pg.fill('#signin-code','ont-e2e'); await pg.click('#signin-btn'); await pg.wait_for_timeout(2500)
+            got=await pg.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#s-side .lane.parcel')].map(l => [l.querySelector('.lname').textContent, [...l.querySelectorAll('.lane-head .pcl')].map(e => {
+                const g=document.createRange(); g.selectNodeContents(e); const t=g.getBoundingClientRect(), L=l.getBoundingClientRect(), S=l.querySelector('.spots').getBoundingClientRect(), Z=l.closest('.zone').getBoundingClientRect();
+                const fits=t.left>=L.left && t.right<=L.right && t.bottom<=S.top+1 && t.top>=l.querySelector('.lname').getBoundingClientRect().bottom-2 && (innerWidth<900 || L.right<=Z.right);
+                return [e.textContent, getComputedStyle(e).backgroundColor, fits]; })]))""")
+            good=[x[0] for x in got.get('S60',[])]==['UPS'] and sorted(x[0] for x in got.get('S61',[]))==['DHL','FedEx'] and [x[0] for x in got.get('USPS',[])]==['—'] \
+                and len({x[1] for l in ('S60','S61') for x in got[l]})==3 and all(x[2] for l in got.values() for x in l)
+            print(f"{w}x{h}: {'PASS' if good else 'FAIL'} carrier names under the parcel lane numbers, one color each, not cut off", got)
+            await pg.screenshot(path=E2E+f'/out/dashboard_carriers_{w}.png')
+            if w==1920: await pg.locator('#s-side').screenshot(path=E2E+'/out/dashboard_carriers_block.png')
+            await ctx.close()
         await b.close()
 os.makedirs(os.path.join(E2E, 'out'), exist_ok=True)
 asyncio.run(main()); gas.terminate(); site.shutdown()

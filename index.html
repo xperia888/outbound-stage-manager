@@ -221,7 +221,7 @@
                         <h1 class="text-xs sm:text-sm md:text-base font-extrabold tracking-tight leading-none truncate">
                             Outbound Pallet Staging
                         </h1>
-                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.77</span>
+                        <span id="app-version-badge" class="text-[10px] font-mono-code font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.2 rounded" title="App version">v1.78</span>
                         <button
                             type="button"
                             id="cloud-sync-pill"
@@ -420,7 +420,7 @@
                         id="quick-order-input"
                         list="existing-orders-datalist"
                         oninput="syncQuickOrderBanner()"
-                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); focusPalletCount('quick-pallet-count'); }"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); orderScanned('quick-order-input', 'quick-pallet-count', syncQuickOrderBanner); }"
                         placeholder="Scan / type order #"
                         autocomplete="off"
                         class="w-full px-2.5 py-1.5 bg-sky-50/70 border border-sky-300 rounded-lg font-mono-code text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:bg-white transition-all"
@@ -681,7 +681,7 @@
                                 id="scanner-order-input"
                                 list="existing-orders-datalist"
                                 oninput="refreshScannerModalBatchSummary()"
-                                onkeydown="if (event.key === 'Enter') { event.preventDefault(); focusPalletCount('scanner-pallet-count'); }"
+                                onkeydown="if (event.key === 'Enter') { event.preventDefault(); orderScanned('scanner-order-input', 'scanner-pallet-count', refreshScannerModalBatchSummary); }"
                                 placeholder="Scan or type, e.g. SO-40210"
                                 class="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono-code text-sm font-extrabold bg-white focus:ring-2 focus:ring-sky-500 outline-none"
                             >
@@ -2051,7 +2051,7 @@
          * 1. STATE & CONSTANTS
          * =========================================================================
          */
-        const APP_VERSION = 'v1.77';   // raised with every change; shown in the header
+        const APP_VERSION = 'v1.78';   // raised with every change; shown in the header
 
         /**
          * Warehouses. Each has its own board, access code, scan queue and sheet tabs.
@@ -3822,6 +3822,7 @@
                                 </button>
                             </div>
                         </div>
+                        ${laneCarrierStrip(col)}
 
                         <!-- Location Card Body with Non-Blocking Greyed-Out Available Floor-Spot Watermark -->
                         <div class="relative flex-1 p-1.5 flex flex-col gap-1.5 min-h-[168px]">
@@ -4236,6 +4237,15 @@
             return [...new Set(appState.pallets.filter(p => p.columnId === col.id && isParcelPallet(p, col)).map(p => palletParcelCarrier(p) || 'Parcel'))];
         }
         /** A parcel lane already holding another carrier's pallets (putting this carrier there would mix them). */
+        const PARCEL_CARRIER_COLORS = { UPS: ['#7c4a1e', '#fff'], FedEx: ['#7c3aed', '#fff'], USPS: ['#334155', '#fff'], DHL: ['#facc15', '#b91c1c'] };   // as on the TV dashboard
+        /** Under a parcel lane's number: the carriers of the pallets in it, each in its color ('' when empty). */
+        function laneCarrierStrip(col) {
+            const list = isParcelLaneCol(col) ? laneParcelCarriers(col) : [];
+            return list.length ? `<div class="flex shrink-0" data-lane-carriers="${escapeHtml(col.name)}">${list.map(c => {
+                const [bg, fg] = PARCEL_CARRIER_COLORS[c] || ['#c026d3', '#fff'];
+                return `<span class="flex-1 text-center text-xs font-extrabold py-0.5" style="background:${bg};color:${fg}">${escapeHtml(c)}</span>`;
+            }).join('')}</div>` : '';
+        }
         const parcelLaneHasOtherCarrier = (col, carrier) => Boolean(carrier) && isParcelLaneCol(col) && laneParcelCarriers(col).some(c => c !== carrier && c !== 'Parcel');
         /** S lanes and N09 sit next to the parcel lanes: overflow goes there first. */
         // ---- Pick lists with more than one carrier (Order Intake "Carrier Split": "UPS: 12; FedEx: 8") ----
@@ -4378,6 +4388,104 @@
             return (intake && intakeRemaining(intake)) || 1;
         }
 
+        // ---- Scan any pick list of a combined parcel PCL: all its pick lists and pallets are put away together ----
+        /**
+         * What a scanned number stands for when it is a PCL or a pick list on one (else null):
+         * { ord, pcls: [{ num, carrier, lists, open, left, staged, shipped, lanes }], todo: the ones still to put away }.
+         * left = pallets still to stage; null while the PCL is still open in the Pick Planner (nobody entered its pallets yet).
+         */
+        function parcelGroupOf(raw) {
+            const ord = normalizeOrderNumber(raw || '');
+            const nums = isParcelPalletNo(ord) ? [ord] : combinedPalletsOf(ord);
+            const pcls = nums.map(num => {
+                const o = findIntakeOrder(num);
+                if (!o) return null;
+                const { staged, shipped } = boardCountsForOrder(num);
+                const open = o.combineStatus === 'open';
+                const lanes = [...new Set(appState.pallets.filter(p => normalizeOrderNumber(p.orderNumber) === num)
+                    .map(p => { const c = appState.columns.find(x => x.id === p.columnId); return p.dockNumber || (c ? c.name : ''); }).filter(Boolean))];
+                return { num, carrier: o.carrier || '', lists: palletPickLists(num).length, open, left: open ? null : intakeRemaining(o) || 0, staged, shipped, lanes };
+            }).filter(Boolean);
+            return pcls.length ? { ord, pcls, todo: pcls.filter(x => x.open || x.left > 0) } : null;
+        }
+        const pclPlural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+        function parcelGroupDoneText(g) {
+            return `${g.ord}: nothing left to put away. ` + g.pcls.map(x => `${x.num} (${pclPlural(x.lists, 'pick list')}): `
+                + (x.staged ? `${pclPlural(x.staged, 'pallet')} at ${x.lanes.join(', ')}` : 'shipped')).join(' · ');
+        }
+        /** Puts the PCL in the order box with the pallets left, so Enter puts all of them away. An open PCL: the total is typed once. */
+        function useParcelPcl(x, orderId, countId, changed) {
+            const inp = document.getElementById(orderId), countInp = document.getElementById(countId);
+            inp.value = x.num;
+            countInp.value = x.open ? '' : String(x.left);   // before changed(): the lane is suggested for all of them
+            changed();
+            showToast(x.open ? `${x.num} is still being packed: enter its pallets once, for all ${pclPlural(x.lists, 'pick list')}`
+                : `${x.num}: ${pclPlural(x.lists, 'pick list')}, ${pclPlural(x.left, 'pallet')}. Press Enter to put all of them away.`, 'info');
+            focusPalletCount(countId);
+        }
+        /** Enter / camera scan in an order box. True when it was a PCL or a pick list on one, and was handled here. */
+        function takeParcelGroup(orderId, countId, changed) {
+            const inp = document.getElementById(orderId), countInp = document.getElementById(countId);
+            const g = inp && countInp ? parcelGroupOf(inp.value) : null;
+            if (!g) return false;
+            if (!g.todo.length) {
+                playScanBeep(false);
+                showToast(parcelGroupDoneText(g), 'warning');
+                inp.value = ''; countInp.value = '';
+                changed();
+                inp.focus();
+            } else if (g.todo.length === 1) {
+                useParcelPcl(g.todo[0], orderId, countId, changed);
+            } else {   // a two-carrier pick list: each carrier has its own PCL and its own lane
+                chooseParcelPcl(g, x => useParcelPcl(x, orderId, countId, changed), () => inp.focus());
+            }
+            return true;
+        }
+        /** Order scanned: a combined parcel fills in its pallets; anything else goes to the pallet count as before. */
+        function orderScanned(orderId, countId, changed) {
+            const inp = document.getElementById(orderId);
+            if (takeParcelGroup(orderId, countId, changed)) return;
+            focusPalletCount(countId);
+            // Combined a moment ago in the Pick Planner? This page's copy of Order Intake can be a minute old: look again
+            const raw = inp ? inp.value : '', ord = normalizeOrderNumber(raw);
+            if (!raw.trim() || !(isParcelPalletNo(ord) || isParcelShipment(ord) || !findIntakeOrder(ord)) || Date.now() - intakeOrdersLoadedAt < 3000) return;
+            loadIntakeOrders({ force: true, onDone: () => { if (inp.value === raw) takeParcelGroup(orderId, countId, changed); } });
+        }
+        /** A pick list on two PCLs (two carriers): which one is being put away? */
+        function chooseParcelPcl(g, cb, onCancel = null) {
+            document.getElementById('pcl-choose-modal')?.remove();
+            const m = document.createElement('div');
+            m.id = 'pcl-choose-modal';
+            m.className = 'fixed inset-0 z-[80] bg-slate-900/60 flex items-center justify-center p-3';
+            m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'pcl-choose-title');
+            m.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+                <div class="bg-violet-700 text-white px-4 py-3"><h3 id="pcl-choose-title" class="font-extrabold text-base">Which carrier are you putting away?</h3>
+                    <div class="text-xs text-violet-100 font-mono-code">${escapeHtml(g.ord)} is on ${g.pcls.length} PCLs</div></div>
+                <div class="p-4 flex flex-col gap-2">${g.todo.map(x => `<button type="button" data-pcl-choose="${escapeHtml(x.num)}" class="flex items-center justify-between gap-2 w-full min-h-[48px] px-3 rounded-xl border-2 border-violet-200 hover:border-violet-600 hover:bg-violet-50 text-left cursor-pointer">
+                    <span><span class="font-extrabold text-slate-900">${escapeHtml(x.carrier)}</span> <span class="font-mono-code text-xs text-slate-600">${escapeHtml(x.num)}</span></span>
+                    <span class="text-xs text-slate-600">${pclPlural(x.lists, 'pick list')} · ${x.open ? 'still packing' : pclPlural(x.left, 'pallet')}</span></button>`).join('')}</div>
+                <div class="px-4 pb-4 flex justify-end"><button type="button" data-pcl-cancel="1" class="px-4 py-2 rounded-lg border border-slate-300 text-sm font-bold cursor-pointer">Cancel</button></div></div>`;
+            const close = () => { m.remove(); document.removeEventListener('keydown', onKey, true); };
+            const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); if (onCancel) onCancel(); } };
+            m.addEventListener('click', e => {
+                const b = e.target.closest('[data-pcl-choose]');
+                if (b) { close(); cb(g.todo.find(x => x.num === b.dataset.pclChoose)); return; }
+                if (e.target === m || e.target.closest('[data-pcl-cancel]')) { close(); if (onCancel) onCancel(); }
+            });
+            document.addEventListener('keydown', onKey, true);
+            document.body.appendChild(m);
+            m.querySelector('[data-pcl-choose]').focus();
+        }
+        /** Saves how many pallets a PCL has (closing it when it is still open), then goes on. Not saved: nothing is staged. */
+        function savePclPallets(num, total, then, onCancel = null) {
+            callCloud('closeParcelPallet', [num, getDeviceLabel(), total], res => {
+                if (!res || !res.ok) { showToast(`${num} not staged: ${(res && res.error) || 'not saved, try again'}`, 'error'); if (onCancel) onCancel(); return; }
+                const o = findIntakeOrder(num);
+                if (o) { o.pallets = total; o.combineStatus = 'closed'; }
+                then();
+            }, err => { showToast(`${num} not staged: ${(err && err.message) || err || 'not saved, try again'}`, 'error'); if (onCancel) onCancel(); });
+        }
+
         // Carrier chosen in the quick bar for a multi-carrier pick list ('' = none / not needed)
         let quickCarrier = '';
         let quickCarrierOrder = '';
@@ -4415,10 +4523,8 @@
             if (!b) return;
             if (b.dataset.openPutback) { openPutBackModal(b.dataset.openPutback); return; }
             if (b.dataset.usePcl) {
-                const inp = document.getElementById('quick-order-input');
-                inp.value = b.dataset.usePcl;
-                inp.dispatchEvent(new Event('input', { bubbles: true }));
-                focusPalletCount('quick-pallet-count');
+                document.getElementById('quick-order-input').value = b.dataset.usePcl;
+                takeParcelGroup('quick-order-input', 'quick-pallet-count', syncQuickOrderBanner);
                 return;
             }
             const raw = document.getElementById('quick-order-input')?.value || '';
@@ -4736,7 +4842,7 @@
          * Adds a shipment. Fits in the chosen lane → added straight away. Too big → offers to spread it
          * over the next lanes. No room anywhere → the usual over-capacity warning for the chosen lane.
          */
-        function requestAddShipment({ orderNumber, count, columnId, carrier = '', destination = '', notes = '', doubleStacked = false }, onDone = null, onCancel = null) {
+        function requestAddShipment({ orderNumber, count, columnId, carrier = '', destination = '', notes = '', doubleStacked = false, pclChecked = false }, onDone = null, onCancel = null) {
             const ord = normalizeOrderNumber(orderNumber);
             if (!String(orderNumber || '').trim() || ord === 'UNASSIGNED') {
                 showToast('Scan or type the order number first.', 'warning');
@@ -4754,16 +4860,31 @@
             }
             const is2x = Boolean(doubleStacked);
             if (blockCancelled(ord, 'stage it')) { if (onCancel) onCancel(); return true; }
-            // A pick list packed on a combined parcel pallet is staged as that pallet (PCL number)
-            const pcls = combinedPalletsOf(ord);
-            if (pcls.length) {
-                const next = pcls.find(n => !appState.pallets.some(p => normalizeOrderNumber(p.orderNumber) === n)
-                    && !(appState.shippedPallets || []).some(p => normalizeOrderNumber(p.orderNumber) === n)) || pcls[0];
-                openConfirmModal(`${ord} is on a combined pallet`,
-                    `${ord} was packed on ${pcls.join(' and ')} with other pick lists. Stage the combined pallet ${next} instead, so nothing is counted twice.`,
-                    () => requestAddShipment({ orderNumber: next, count: 1, columnId, carrier: '', destination, notes, doubleStacked }, onDone, onCancel),
-                    `Stage ${next}`, 'emerald', onCancel);
-                return true;
+            // A combined parcel PCL, or a pick list on one: the whole PCL is put away once, whichever pick list was scanned
+            const group = pclChecked ? null : parcelGroupOf(ord);
+            if (group) {
+                const again = (num, pallets) => requestAddShipment({ orderNumber: num, count: pallets, columnId, carrier: '', destination, notes, doubleStacked, pclChecked: true }, onDone, onCancel);
+                if (!isParcelPalletNo(ord)) {
+                    if (!group.todo.length) { playScanBeep(false); showToast(parcelGroupDoneText(group), 'warning'); if (onDone) onDone(); return true; }
+                    const stage = x => {
+                        const pallets = x.open ? n : x.left;
+                        openConfirmModal(`Put away all of ${x.num}?`,
+                            `${ord} is packed with other pick lists on ${x.num} (${pclPlural(x.lists, 'pick list')}). ${pclPlural(pallets, 'pallet')} will be put away together${x.open ? '. It is still open in the Pick Planner: no more pick lists go on it after this' : ''}.`,
+                            () => (x.open ? savePclPallets(x.num, x.staged + x.shipped + pallets, () => again(x.num, pallets), onCancel) : again(x.num, pallets)),
+                            `Put away ${pclPlural(pallets, 'pallet')}`, 'emerald', onCancel);
+                    };
+                    if (group.todo.length === 1) stage(group.todo[0]); else chooseParcelPcl(group, stage, onCancel);
+                    return true;
+                }
+                const x = group.pcls[0], total = x.staged + x.shipped + n;
+                if (x.open || n > x.left) {
+                    openConfirmModal(x.open ? `${x.num}: is packing finished?` : `More pallets than packed`,
+                        x.open ? `${pclPlural(x.lists, 'pick list')}, ${pclPlural(total, 'pallet')} in total. No more pick lists go on ${x.num} after this. Its labels are printed in the Pick Planner (Reprint labels).`
+                            : `${x.num} was packed on ${pclPlural(x.staged + x.shipped + x.left, 'pallet')}: ${x.staged} on the floor, ${x.shipped} shipped, ${x.left} left. Change it to ${total}?`,
+                        () => savePclPallets(x.num, total, () => again(x.num, n), onCancel),
+                        x.open ? `Put away ${pclPlural(n, 'pallet')}` : `Change to ${total}`, 'emerald', onCancel);
+                    return true;
+                }
             }
             // A pick list with more than one carrier: these pallets need one carrier (ask), and that carrier's lanes
             if (!isSingleCarrier(carrier) && isMultiCarrierOrder(ord)) {
@@ -4867,7 +4988,7 @@
                 return;
             }
             if (!String(countInp?.value || '').trim()) {
-                focusPalletCount('quick-pallet-count');
+                orderScanned('quick-order-input', 'quick-pallet-count', syncQuickOrderBanner);
                 return;
             }
             requestAddShipment({ orderNumber: orderInp.value, count: countInp.value, columnId: colId, doubleStacked: is2x, carrier: quickCarrier }, () => {
@@ -5651,8 +5772,8 @@
                             if (ordInp) ordInp.value = normalizeOrderNumber(decodedText);
                             refreshScannerModalBatchSummary();
                             playScanBeep(true);
-                            showToast(`Order ${normalizeOrderNumber(decodedText)} scanned — enter the number of pallets`, 'info');
-                            focusPalletCount('scanner-pallet-count');
+                            if (!parcelGroupOf(decodedText)) showToast(`Order ${normalizeOrderNumber(decodedText)} scanned — enter the number of pallets`, 'info');
+                            orderScanned('scanner-order-input', 'scanner-pallet-count', refreshScannerModalBatchSummary);
                         },
                         () => {}
                     );
