@@ -86,6 +86,7 @@
       releaseWindow: r.release_window || '', wmsStatus: r.status, wmsShippedAt: iso(r.shipped_at),
       shippedDate: localDay(r.shipped_at), carrierSplit: Object.entries(r.carriers || {}).map(([c, n]) => c + ': ' + n).join('; '),   // the pages' own format: "UPS: 1; FedEx: 1"
       combinedInto: '', combinedOrders: '', combineStatus: '',
+      pickList: r.pick_list && r.pick_list !== r.order_no ? r.pick_list : '',   // LTL: scanning the printed SPK finds the DN
       _wms: { dns: r.dns, kind: r.kind, pickList: r.pick_list, status: r.status }
     };
   }
