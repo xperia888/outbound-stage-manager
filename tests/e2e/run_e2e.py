@@ -592,7 +592,7 @@ async def run_round(browser, wh, rnd, devices):
         # staging outside the parcel lanes or mixing carriers asks first (simulated on a copy of the board)
         pcl = await A.evaluate("""(() => {
             const saved = appState;
-            const col = (id, cap, sp) => ({ id, name: id, capacity: cap, ...(sp ? { smallParcel: true } : {}) });
+            const col = (id, cap, sp) => ({ id, name: id, capacity: cap, ...(sp ? { smallParcel: true, extraSpots: 0 } : {}) });
             const plt = (id, ord, colId, carrier) => ({ id, slp: id, orderNumber: ord, columnId: colId, carrier, createdAt: Date.now() });
             appState = Object.assign({}, saved, {
                 columns: [col('W05.90', 4), col('P1', 2, true), col('P2', 2, true), col('P3', 1, true), col('S55', 8), col('S56', 8), col('L9', 8)],

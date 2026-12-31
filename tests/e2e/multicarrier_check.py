@@ -213,11 +213,29 @@ async def main():
                 appState.pallets = []; add('S60', 'USPS', 2); add('S61', 'DHL', 2); see();                       // only shared parcel lanes
                 L.push({ id: 'h1', name: 'USPS', capacity: 8 }, { id: 'h2', name: 'DHL', capacity: 8 });
                 appState.pallets = []; see();                                                                     // all empty
-                add('S60', 'UPS', 8); add('S61', 'FedEx', 8); add('USPS', 'USPS', 2); see();                      // shared full: the DHL lane is still a parcel lane
-                add('DHL', 'DHL', 2); see(); add('USPS', 'USPS', 6); add('DHL', 'DHL', 6); see();                 // all taken, then all full
+                add('S60', 'UPS', 10); add('S61', 'FedEx', 10); add('USPS', 'USPS', 2); see();                    // shared full, extra pallets too: the DHL lane is still a parcel lane
+                add('DHL', 'DHL', 2); see(); add('USPS', 'USPS', 8); add('DHL', 'DHL', 8); see();                 // all taken, then all full
                 L.length = n; appState.pallets = keepP; return out;
             }""")
             record('USPS and DHL: own lane first, then parcel lanes, outside when full', seen == ['outside outside S60 S61', 'S60 S60 USPS DHL', 'DHL DHL USPS DHL', 'outside outside USPS DHL', 'outside outside outside outside'], seen)
+            # one carrier fills its lane, then 2 more; further over goes elsewhere
+            got = await pg.evaluate("""() => {
+                const L = appState.columns, keepP = appState.pallets, s60 = L.find(c => c.name === 'S60'), out = {};
+                const put = (lane, carrier, k) => { for (let i = 0; i < k; i++) appState.pallets.push({ id: lane + carrier + i + Math.random(), slp: 'x', orderNumber: 'X' + carrier, columnId: L.find(c => c.name === lane).id, carrier }); };
+                const ups = n => { const r = getBestAvailableLocationForOrder('', false, 'UPS', n); return isParcelLaneCol(r.col) ? r.col.name + (r.over ? '+' + r.over : '') : 'outside'; };
+                const over = (carrier, n) => Boolean(getOverCapacityInfo(s60.id, Array.from({ length: n }, (_, i) => ({ id: 'n' + i, carrier }))));
+                appState.pallets = []; put('S60', 'UPS', 8);
+                out.upTo2 = [ups(1), ups(2), ups(3)]; put('S61', 'FedEx', 1); out.noOther = [ups(2), ups(3)];
+                out.byHand = [over('UPS', 2), over('UPS', 3), over('FedEx', 1)];
+                out.plan = planShipmentLanes(s60.id, 2, false, 'PX1', 'UPS').plan.map(x => x.col.name + x.n);
+                s60.extraSpots = 0; out.setTo0 = ups(1); delete s60.extraSpots;
+                appState.pallets = keepP; return out;
+            }""")
+            record('a full lane takes 2 more of its carrier, not 3', got == {'upTo2': ['S60+1', 'S60+2', 'S61'], 'noOther': ['S60+2', 'outside'], 'byHand': [False, True, True], 'plan': ['S602'], 'setTo0': 'outside'}, got)
+            await pg.evaluate("openLocationModal(appState.columns.find(c => c.name === 'S60').id)")
+            await pg.fill('#location-extra-input', '1'); await pg.screenshot(path=str(OUT / 'parcel_lane_extra.png'))
+            await pg.click('#location-modal button[type=submit]'); await pg.wait_for_timeout(300)
+            record('Edit Location sets it per lane', await pg.evaluate("appState.columns.find(c => c.name === 'S60').extraSpots") == 1)
             await by_carrier('LTL-1', 'UPS'); record('an LTL order is refused', await on('LTL-1') == [] and not await pg.is_visible('#confirm-modal-ok-btn'))
             await by_carrier('SPK-MC-7', 'FedEx'); await confirm_if_asked(pg)
             record('a two-carrier pick list: the lane is the carrier', sorted(c for c, _ in await on('SPK-MC-7')) == ['FedEx', 'UPS'], await on('SPK-MC-7'))
