@@ -819,6 +819,19 @@ const listField_ = text => String(text || '').split(/[;,]\s*/).map(x => x.trim()
 /** "UPS" → "UPS", "FedEx Ground" → "FEDEX", "Amazon Freight" → "AMAZO": letters and digits of the first word, at most 5. */
 const carrierCode_ = c => (String(c || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().split(/\s+/)[0] || 'PARCEL').slice(0, 5);
 
+/**
+ * Carriers that leave on the same truck go on one PCL: every UPS service, every USPS service, FedEx Ground (Home Delivery,
+ * SmartPost, plain "FedEx"); FedEx Express apart. Freight and all others: only the same name. Same rule in pick-planner.html (carrierGroup).
+ */
+const carrierGroup_ = c => {
+  const t = String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (/freight|\bltl\b|mail innovations/.test(t)) return t;
+  if (/\bups\b/.test(t)) return 'ups';
+  if (/\busps\b/.test(t)) return 'usps';
+  if (!/\bfed ?ex/.test(t)) return t;
+  return !/ground|home/.test(t) && /express|overnight|priority|2 ?day|\bfirst\b|international/.test(t) ? 'fedex express' : 'fedex';
+};
+
 function parcelPalletView_(o) {
   return { orderNumber: o.orderNumber, carrier: o.carrier, cartons: Number(o.cartons) || 0, pallets: Math.max(1, Number(o.pallets) || 1), status: o.combineStatus || '',
     orders: parseCombined_(o.combinedOrders), createdAt: o.createdAt, createdBy: o.createdBy, updatedAt: o.updatedAt, cancelled: o.status === 'Cancelled' };
@@ -873,7 +886,8 @@ function combineParcel_(input) {
     if (mi == null) return { ok: false, error: 'No order ' + ord + ' in Order Intake' };
     const member = rows[mi];
     if (member[col.status] === 'Cancelled') return { ok: false, error: ord + ' is cancelled' };
-    const sameCarrier = r => String(r[col.carrier] || '').trim().toLowerCase() === carrier.toLowerCase();
+    const group = carrierGroup_(carrier);
+    const sameCarrier = r => carrierGroup_(r[col.carrier]) === group;
     // already on a pallet of this carrier?
     const onPallets = listField_(member[col.combinedInto]);
     const already = onPallets.map(n => index[normalizeOrderNumber_(n)]).filter(i => i != null && rows[i][col.status] !== 'Cancelled' && sameCarrier(rows[i]));
@@ -884,7 +898,7 @@ function combineParcel_(input) {
       const own = ownPalletsOnBoard_(ord);
       if (!own.ok) return own;
       if (own.onFloor.length && !inp.takeOffFloor) return { ok: false, onFloor: own.onFloor, error: ord + ' is already staged on its own' };
-      if (!own.onFloor.length && own.shipped.some(c => !c || c === carrier.toLowerCase())) return { ok: false, shipped: true, error: ord + ' already shipped from the staging board' };
+      if (!own.onFloor.length && own.shipped.some(c => !c || carrierGroup_(c) === group)) return { ok: false, shipped: true, error: ord + ' already shipped from the staging board' };
       floorIds = own.onFloor.map(p => p.id);
     }
     // the open pallet of this carrier, else a new one: PCL-UPS-1217-02
@@ -898,7 +912,7 @@ function combineParcel_(input) {
       const row = ORDER_FIELDS_.map(() => '');
       row[col.orderNumber] = stem + String(seq + 1).padStart(2, '0');
       row[col.customer] = 'Parcel pallet';
-      row[col.carrier] = carrier;
+      row[col.carrier] = group === 'ups' || group === 'usps' ? group.toUpperCase() : carrier;   // it can hold every UPS service
       row[col.orderType] = 'Parcel pallet';
       row[col.pallets] = 1;
       row[col.cartons] = 0;

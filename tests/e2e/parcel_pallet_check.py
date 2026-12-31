@@ -320,27 +320,50 @@ async def main():
             strip = await sg.evaluate("[...document.querySelectorAll('[data-lane-carriers] span')].map(e => [e.textContent, getComputedStyle(e).backgroundColor])")
             record('a parcel lane shows its carrier under the lane name, in its color', ['DHL', 'rgb(250, 204, 21)'] in strip, strip)
             await sg.screenshot(path=str(OUT / 'staging_carrier_strip.png'))
-            # ---------------- one pick list on several pallets: ship them one by one ----------------
-            call('upsertOrders', [{'orderNumber': 'BIG-3', 'customer': 'C', 'carrier': 'XPO', 'cartons': 30, 'pallets': 3, 'orderType': 'Drop'}], {'enteredBy': 'Amy'})
+            # ---------------- several pallets: Ship ships all; small parcel can leave in part ----------------
+            call('upsertOrders', [{'orderNumber': n, 'customer': 'C', 'carrier': c, 'cartons': 30, 'pallets': 3, 'orderType': 'Drop'} for n, c in (('BIG-3', 'XPO'), ('P903', 'UPS'), ('P904', 'UPS'))], {'enteredBy': 'Amy'})
             await fresh()
-            await sg.evaluate("requestAddShipment({ orderNumber: 'BIG-3', count: 3, columnId: appState.columns[6].id, carrier: 'XPO' })"); await sg.wait_for_timeout(300); await ok()
-            slps = await sg.evaluate("appState.pallets.filter(p => p.orderNumber === 'BIG-3').map(p => p.slp)")
-            card = sg.locator('.board-card', has_text=slps[1])
-            async def left(): return await sg.evaluate("appState.pallets.filter(p => p.orderNumber === 'BIG-3').map(p => p.slp)")
-            await card.get_by_role('button', name='Ship', exact=True).click()
+            async def left(n): return await sg.evaluate("n => appState.pallets.filter(p => p.orderNumber === n).map(p => p.slp)", n)
+            async def stage3(n, c, i):
+                await sg.evaluate("([n, c, i]) => requestAddShipment({ orderNumber: n, count: 3, columnId: appState.columns[i].id, carrier: c })", [n, c, i]); await sg.wait_for_timeout(300); await ok()
+                return await left(n)
+            async def ship_card(slp): await sg.locator('.board-card', has_text=slp).get_by_role('button', name='Ship', exact=True).click(); await sg.wait_for_timeout(200)
+            big = await stage3('BIG-3', 'XPO', 6); await ship_card(big[1])
+            record('LTL: Ship on a card is the whole order, no part option', await sg.is_visible('#confirm-modal-ok-btn') and not await sg.is_visible('#ship-choose-modal'))
+            await ok(); record('…all 3 shipped', await left('BIG-3') == [])
+            slps = await stage3('P903', 'UPS', 7); await ship_card(slps[1])
+            record('small parcel: Ship all is the default, the list is closed', await sg.evaluate("document.activeElement.dataset.shipAll") == '1' and not await sg.is_visible('[data-ship-pallet]') and not await sg.is_visible('[data-ship-go]'))
+            await sg.screenshot(path=str(OUT / 'staging_ship_default.png'))
+            await sg.click('[data-ship-some]')
             sel = await sg.evaluate("[...document.querySelectorAll('[data-ship-pallet]')].map(x => x.checked)")
-            record('Ship on a pallet card: only that pallet is ticked', sel == [False, True, False] and await sg.text_content('[data-ship-go]') == 'Ship 1 pallet', sel)
+            record('Ship individual pallets: the list opens with that pallet ticked', sel == [False, True, False] and await sg.text_content('[data-ship-go]') == 'Ship 1 pallet' and not await sg.is_visible('[data-ship-all]'), sel)
             await sg.screenshot(path=str(OUT / 'staging_ship_choose.png'))
-            await sg.click('[data-ship-cancel]')
-            record('Cancel ships nothing', len(await left()) == 3)
-            await card.get_by_role('button', name='Ship', exact=True).click(); await sg.click('[data-ship-go]'); await sg.wait_for_timeout(2500)
-            record('…one pallet shipped, the other two stay', await left() == [slps[0], slps[2]], await left())
-            call('orderProgress'); o = orders()['BIG-3']
+            await sg.click('[data-ship-cancel]'); record('Cancel ships nothing', len(await left('P903')) == 3)
+            await ship_card(slps[1]); await sg.click('[data-ship-some]'); await sg.click('[data-ship-go]'); await sg.wait_for_timeout(2500)
+            record('…one pallet shipped, the other two stay', await left('P903') == [slps[0], slps[2]], await left('P903'))
+            call('orderProgress'); o = orders()['P903']
             record('the order is not shipped yet', not o.get('shippedDate'), o.get('shippedDate'))
-            await sg.evaluate("confirmShipWholeOrder('BIG-3')"); await sg.wait_for_timeout(200)
-            record('Ship on the order: all ticked', await sg.text_content('[data-ship-go]') == 'Ship all 2')
-            await sg.click('[data-ship-go]'); await sg.wait_for_timeout(2500); call('orderProgress')
-            record('the last ones shipped: off the floor, 3 in the shipped list, Shipped Date set', await left() == [] and await sg.evaluate("appState.shippedPallets.filter(p => p.orderNumber === 'BIG-3').length") == 3 and bool(orders()['BIG-3'].get('shippedDate')), orders()['BIG-3'].get('shippedDate'))
+            await ship_card(slps[0]); await sg.press('[data-ship-all]', 'Enter'); await sg.wait_for_timeout(2500); call('orderProgress')
+            record('Enter ships the rest; Shipped Date set', await left('P903') == [] and bool(orders()['P903'].get('shippedDate')), orders()['P903'].get('shippedDate'))
+
+            # ---------------- one PCL per truck: UPS services together, FedEx Ground and Express apart ----------------
+            put = lambda n, c: call('combineParcel', {'orderNumber': n, 'carrier': c, 'cartons': 2, 'by': 'x'})['pallet']
+            cars = ['UPS Ground', 'UPS', 'UPS_NEXT_DAY_AIR', 'UPS Freight', 'FedEx Ground', 'FEDEX_HOME_DELIVERY', 'FedEx', 'FedEx Express', 'FedEx 2Day', 'USPS Priority', 'USPS']
+            call('upsertOrders', [{'orderNumber': f'P95{i}', 'customer': 'C', 'carrier': c, 'cartons': 2, 'orderType': 'Drop'} for i, c in enumerate(cars)] + [
+                {'orderNumber': 'SPK990', 'customer': 'C', 'carrier': 'UPS Ground + UPS Next Day', 'carrierSplit': 'UPS Ground: 5; UPS Next Day: 3', 'cartons': 8, 'orderType': 'Drop'}], {'enteredBy': 'Amy'})
+            for x in call('listParcelPallets')['pallets']:
+                if x['status'] == 'open': call('closeParcelPallet', x['orderNumber'], 'x', 1)
+            got = {c: put(f'P95{i}', c) for i, c in enumerate(cars)}; num = {c: x['orderNumber'] for c, x in got.items()}
+            groups = [cars[0:3], cars[3:4], cars[4:7], cars[7:9], cars[9:11]]
+            record('one PCL per truck', all(len({num[c] for c in g}) == 1 for g in groups) and len(set(num.values())) == len(groups), num)
+            record('…the UPS one is called UPS', got['UPS']['carrier'] == 'UPS', got['UPS'])
+            rule = (REPO / 'pick-planner.html').read_text().split('const carrierGroup = ')[1].split('\n};')[0] + '\n}'
+            same = await pl.evaluate("([rule, cars]) => cars.map((0, eval)('(' + rule + ')'))", [rule, cars])
+            record('…the Pick Planner has the same rule', [same.index(x) for x in same] == [list(num.values()).index(x) for x in num.values()], same)
+            await pl.reload(); await pl.wait_for_function("() => /Live from Order Intake/.test(document.querySelector('#dataTag').textContent)", timeout=10000)
+            await pl.click('nav.tabs button[data-view="scan"]'); await pl.wait_for_timeout(600); await scan(pl, 'SPK990'); await pl.wait_for_timeout(1200)
+            ups = next(x for x in call('listParcelPallets')['pallets'] if x['orderNumber'] == num['UPS'])
+            record('a pick list with two UPS services goes on it once, with all 8 cartons', orders()['SPK990']['combinedInto'] == num['UPS'] and ups['cartons'] == 14, (orders()['SPK990']['combinedInto'], ups['cartons']))
             record('no page errors after one-scan put away', not pl.errs and not sg.errs, (pl.errs, sg.errs))
             await browser.close()
     finally:
