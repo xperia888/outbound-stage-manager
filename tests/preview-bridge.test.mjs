@@ -37,7 +37,7 @@ test('a WMS row becomes an Order Intake order', () => {
     assert.equal(o.status, 'Released');
     assert.equal(o.shipDate, '2026-12-20', 'pickup default when no date is set');
     assert.equal(o.stageLanes, 'S60');
-    assert.equal(o.carrierSplit, 'UPS, FedEx');
+    assert.equal(o.carrierSplit, 'UPS: 1; FedEx: 1');
     assert.equal(o.releaseWindow, '10:00am-12:00pm');
     assert.equal(b.toOrder({ ...row, status: 'CANCELED' }).status, 'Cancelled');
 });
