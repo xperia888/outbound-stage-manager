@@ -149,9 +149,9 @@ async def main():
             await sg.fill('#quick-order-input', '')
             # staging a pick list by any button is redirected to the PCL
             await sg.evaluate("requestAddShipment({ orderNumber: 'P100', count: 1, columnId: appState.columns[2].id })"); await sg.wait_for_timeout(300)
-            msg = await sg.text_content('#confirm-modal') or ''
-            record('staging a combined pick list asks to stage the PCL instead', pcl in msg, msg[:200])
-            await sg.click('#confirm-modal-ok-btn'); await sg.wait_for_timeout(400)
+            msg = await sg.text_content('#pcl-count-modal') or ''
+            record('staging a combined pick list: count the pick lists of its PCL first', pcl in msg and 'there must be 3' in msg and all(n in msg for n in ('P100', 'SUB200', 'SPK300')), msg[:300])
+            await sg.click('[data-pcl-count-ok]'); await sg.wait_for_timeout(400)
             if await sg.is_visible('#confirm-modal-ok-btn'): await sg.click('#confirm-modal-ok-btn'); await sg.wait_for_timeout(300)
             pals = await sg.evaluate("appState.pallets.map(p => [p.orderNumber, p.carrier])")
             record('one pallet staged as the PCL, carrier UPS (not P100)', pals == [[pcl, 'UPS']], pals)
@@ -251,6 +251,9 @@ async def main():
             async def ok():
                 txt = ''
                 for _ in range(3):
+                    if await sg.is_visible('#pcl-count-modal'):
+                        txt += await sg.text_content('#pcl-count-modal') or ''
+                        await sg.click('[data-pcl-count-ok]'); await sg.wait_for_timeout(900)
                     if not await sg.is_visible('#confirm-modal-ok-btn'): break
                     txt += await sg.text_content('#confirm-modal') or ''
                     await sg.click('#confirm-modal-ok-btn'); await sg.wait_for_timeout(900)
@@ -285,7 +288,19 @@ async def main():
             await quick('P602'); await sg.wait_for_timeout(1500)
             record('staging: one scan fills in the PCL and its 3 pallets', await box() == [dhl, '3', 'quick-pallet-count'], await box())
             await sg.screenshot(path=str(OUT / 'staging_scan_one.png'))
-            await sg.press('#quick-pallet-count', 'Enter'); await sg.wait_for_timeout(500); await ok()
+            await sg.press('#quick-pallet-count', 'Enter'); await sg.wait_for_timeout(500)
+            cnt = await sg.text_content('#pcl-count-modal') or ''
+            record('then: count the paper pick lists, all 5 listed; nothing put away yet', 'there must be 5' in cnt and all(n in cnt for n in names + ('P650',)) and await count(dhl) == 0, cnt[:300])
+            await sg.keyboard.type('P999'); await sg.keyboard.press('Enter'); await sg.wait_for_timeout(100)
+            record('a scan there never confirms: a stray pick list is refused', 'P999 is NOT in this group' in (await sg.text_content('#pcl-count-modal') or '') and await count(dhl) == 0)
+            for n in ('P601', 'p602', 'P603', 'P604'):
+                await sg.keyboard.type(n); await sg.keyboard.press('Enter')
+            record('…and the missing one is named', '4 of 5 checked. Not checked yet: P650' in (await sg.text_content('#pcl-count-modal') or ''), await sg.text_content('#pcl-count-modal'))
+            await sg.screenshot(path=str(OUT / 'staging_pcl_count.png'))
+            await sg.keyboard.press('Escape'); await sg.wait_for_timeout(200)
+            record('Cancel puts nothing away and keeps the box', await count(dhl) == 0 and (await box())[:2] == [dhl, '3'], await box())
+            await sg.press('#quick-pallet-count', 'Enter'); await sg.wait_for_timeout(300)
+            await sg.keyboard.press('Enter'); await sg.wait_for_timeout(500); await ok()
             record('Enter puts all 3 away', await count(dhl) == 3 and await box() == ['', '', 'quick-order-input'], (await count(dhl), await box()))
             await quick('P603')
             record('the next pick list of it: nothing asked, nothing added', await count(dhl) == 3 and await box() == ['', '', 'quick-order-input'], await box())
@@ -314,7 +329,8 @@ async def main():
             for num, k in zip(both, (2, 1)): call('closeParcelPallet', num, 'x', k)
             await fresh(); await quick('SPK701')
             record('two packed PCLs: pallets filled in, ready to confirm', await sg.input_value('[data-cw-count="0"]') == '2' and await sg.input_value('[data-cw-count="1"]') == '1' and await sg.text_content('[data-cw-go]') == 'Put away 3 pallets')
-            await sg.keyboard.press('Enter'); await sg.wait_for_timeout(400); await ok()
+            await sg.keyboard.press('Enter'); await sg.wait_for_timeout(400); txt = await ok()
+            record('two carriers: the pick lists are counted once for both', txt.count('Count your pick lists') == 1 and both[0] in txt and both[1] in txt and 'there must be 3' in txt, txt[:300])
             lanes = [await sg.evaluate("n => [...new Set(appState.pallets.filter(p => p.orderNumber === n).map(p => p.columnId))]", n) for n in both]
             record('…both put away, each carrier in its own lane', await count(both[0]) == 2 and await count(both[1]) == 1 and not set(lanes[0]) & set(lanes[1]), lanes)
             # camera window

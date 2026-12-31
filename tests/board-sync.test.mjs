@@ -977,7 +977,7 @@ test('orders: stage lanes from the board are written into the Orders tab by Orde
     call('upsertOrders', [[{ orderNumber: 'DN9', customer: 'Late entry' }]]);
     o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
     assert.equal(o.DN9.stageLanes, 'S51');
-    assert.deepEqual(sheets.get('Orders').rows[0].slice(-23), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'FRD Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status', 'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note', 'Order Ready At', 'Pallets Packed', 'Pallets Final']);
+    assert.deepEqual(sheets.get('Orders').rows[0].slice(-24), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'FRD Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status', 'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note', 'Order Ready At', 'Pallets Packed', 'Pallets Final', 'Pick List #']);
 });
 
 test('reports: floor history from the Scan Log per order, activity in range, floor orders missing from intake', () => {
@@ -1189,6 +1189,42 @@ test('WMS pull: ONUS style — POST body startRow/endRow, plain-array answer, SH
     assert.equal(rep.records.length, 2);
     assert.equal(rep.pages, 2, 'stopped when the page repeated');
     assert.equal(n, 5, 'one batch of 5 asked for, no more');
+});
+
+test('LTL: the SPK on the printed pick list is kept on its DN, filled on orders already here, and found by a scan', () => {
+    const wms = [
+        { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
+        { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK2', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
+        { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK3', carrier_name: 'UPS Ground', outbound_status: 'ALLOCATED', owner_name: 'A' },
+        { outbound_no: 'DN4', pickinglist_no_byproduct: '-', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
+        { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK5', carrier_name: 'Saia', outbound_status: 'SHIPPED', owner_name: 'A' }];
+    const { call, sheets } = wmsGs((url, o) => { const b = JSON.parse(o.payload); return { code: 200, body: wms.slice(b.startRow, b.endRow) }; });
+    call('upsertOrders', [[
+        { orderNumber: 'DN1', customer: 'Mine', pallets: 4, notes: 'keep' },
+        { orderNumber: 'DN2', customer: 'Mine', pickList: 'spk-old ' },
+        { orderNumber: 'DN5', customer: 'Mine' },
+        { orderNumber: 'SPK3', customer: 'Mine', pickList: 'SPK3' }], { enteredBy: 'Amy' }]);
+    const get = n => call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === n);
+    assert.equal(get('DN2').pickList, 'SPK-OLD', 'stored the way it is scanned');
+    assert.equal(get('SPK3').pickList, '', 'not kept twice on an order named by its pick list');
+    call('wmsPullSaveConfig', [{ url: 'https://x.example.com/q', method: 'POST', auth: 'bearer', paging: 'rows', pageSize: '50', body: '{}', skipField: 'outbound_status', skipValues: 'SHIPPED' }, 't']);
+    const row = JSON.stringify(sheets.get('Orders').rows[1].slice(0, -1));
+    assert.equal(call('wmsPullFetch', [{ test: true }]).pickListsFilled, undefined);
+    assert.equal(get('DN1').pickList, '', 'Test connection writes nothing');
+    const r = call('wmsPullFetch', [{}]);
+    assert.equal(r.pickListsFilled, 2);
+    assert.deepEqual(r.records.map(x => [x.order_number, x.pick_list_no]), [['DN1', 'SPK1'], ['DN2', 'SPK2'], ['SPK3', '']]);
+    assert.equal(get('DN1').pickList, 'SPK1');
+    assert.equal(get('DN2').pickList, 'SPK2', 'the WMS number wins: it is the one on the paper');
+    assert.equal(JSON.stringify(sheets.get('Orders').rows[1].slice(0, -1)), row, 'nothing else on the order changed');
+    assert.equal(call('wmsPullFetch', [{}]).pickListsFilled, 0);
+    assert.equal(call('wmsSyncShipped', []).pickListsFilled, 1, 'Check WMS shipped reads shipped ones too');
+    assert.equal(get('DN5').pickList, 'SPK5');
+    // The printed list comes back to the office: its barcode is the SPK
+    assert.equal(call('setPickStatus', ['DN1', 'picking', 'Amy', null, 'Jo']).ok, true);
+    const back = call('setPicklistBack', ['SPK1', 'Amy']);
+    assert.equal(back.id, 'DN1', back.error);
+    assert.equal(call('setPicklistBack', ['SPK-NONE', 'Amy']).notAssigned, true);
 });
 
 function onusFake(outbound, tasks, calls = []) {

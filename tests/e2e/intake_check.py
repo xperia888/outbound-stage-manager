@@ -784,7 +784,7 @@ async def main():
                and o.get('Customer') == 'Etekcity Corp' and o.get('Pallets') == 4 and o.get('Cartons') == 14 and o.get('Carrier') == 'UPS Ground'
                and 'DNs: DN2611201697, DN2611201694' in str(o.get('Notes')) and o.get('Reference') == 'SF-RO-20261120-27139, SF-RO-20261120-27140' and o.get('Destination') == 'Reno, NV' and o.get('Source') == 'WMS pull'
                and o.get('Picker') == 'Maria L', o)
-        record('ONUS pull: LTL order keeps its DN number', ltl.get('Pallets') == 6 and ltl.get('Carrier') == 'Saia', ltl)
+        record('ONUS pull: LTL order keeps its DN number, with its SPK in Pick List #', ltl.get('Pick List #') == 'SPK202611200090' and o.get('Pick List #') == '' and ltl.get('Pallets') == 6 and ltl.get('Carrier') == 'Saia', ltl)
         record('ONUS pull: Released to Warehouse = committed date (pick task created), window from its time',
                str(o.get('Released to Warehouse', '')).startswith('2026-11-24') and o.get('Release Window') == '10:00am-12:00pm'
                and str(ltl.get('Released to Warehouse', '')).startswith('2026-11-24') and ltl.get('Release Window') == '12:30pm-14:00pm',

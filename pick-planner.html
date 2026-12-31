@@ -591,6 +591,7 @@ async function loadLive(quiet) {
   const orders = r.orders.filter(PC.isOpen).map(PC.toPlannerOrder);
   // cancelled in Order Intake and not put back yet: a scan of one says "put back"
   cancelledOrders = r.orders.filter(o => o.status === 'Cancelled' && !o.putBackAt).map(o => ({ orderNumber: String(o.orderNumber).trim(), cancelledBy: o.cancelledBy || '', customer: o.customer || '' }));
+  pickListOrders = r.orders.filter(o => String(o.pickList || '').trim()).map(o => ({ pickList: o.pickList, orderNumber: String(o.orderNumber).trim(), cancelled: o.status === 'Cancelled' }));
   stagedOrders = r.orders.filter(o => o.status !== 'Cancelled' && Number(o.palletsOnFloor) > 0 && !/^PCL-/i.test(o.orderNumber)).map(PC.toPlannerOrder);
   const keepArranged = new Set(saved ? saved.arranged || [] : (data.source === 'live' && data.day === day ? data.arranged || [] : []));
   data = { day, orders, pending: [], source: 'live', fileName: '', arranged: orders.map(o => o.orderNumber).filter(n => keepArranged.has(n)),
@@ -1374,9 +1375,19 @@ const SCAN_MODES = {
 let batchDriver = '', batchLists = [];   // "Many lists, one driver": the chosen driver and the picklists given to them in this batch
 let cancelledOrders = [];
 let stagedOrders = [];       // staged on their own: out of the plan, but Combine parcels can still take them
+let pickListOrders = [];     // orders with a WMS pick list number (SPK…): { pickList, orderNumber, cancelled }
+/** A scanned WMS pick list (SPK…, the barcode on the printed list) → its Order # (DN). Anything else comes back as it is. */
+function orderOfScan(code) {
+  const tidy = v => String(v || '').trim().toUpperCase().replace(/\s+/g, '');
+  const c = tidy(code);
+  if (!c || (data.orders || []).some(o => tidy(o.orderNumber) === c)) return c;
+  const hits = (pickListOrders.length ? pickListOrders : data.orders || []).filter(o => tidy(o.pickList) === c);
+  const open = hits.filter(o => !o.cancelled), pick = open.length ? open : hits;
+  return pick.length === 1 ? tidy(pick[0].orderNumber) : c;
+}
 let putBackAsk = null;   // { orderNumber, by }: a cancelled pick list was scanned
 function findList(code, again) {
-  const c = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+  const c = orderOfScan(code);
   if (!c) return { err: 'Scan or type a picklist number.' };
   const cx = cancelledOrders.find(x => x.orderNumber.toUpperCase().replace(/\s+/g, '') === c.replace(/#\d+$/, ''));
   putBackAsk = null;
@@ -1403,7 +1414,7 @@ function findList(code, again) {
     if (r.t) r.added = true;
     return r;
   }
-  return { err: `No picklist ${code} in today's plan, and no released order ${code} in Order Intake. Check the number, or refresh if it was just released.` };
+  return { err: `No picklist ${code} in today's plan, and no released order ${code} in Order Intake. Check the number, or refresh if it was just released.${/^SPK/i.test(c) ? ' LTL: if this SPK has no DN in Order Intake yet, type the DN.' : ''}` };
 }
 function logScan(text) { scanLog.unshift({ at: new Date(), text }); scanLog = scanLog.slice(0, 12); }
 function renderScan(keepFocus) {
@@ -1463,7 +1474,7 @@ function renderScan(keepFocus) {
   ${scanMode === 'many' ? `<div class="panel scan-card" id="batchCard">${body}</div>` : ''}
   ${scanMode === 'combine' ? `<div class="panel scan-card" id="combineCard">${body}</div>` : ''}
   ${t && scanMode !== 'many' && scanMode !== 'combine' ? `<div class="panel scan-card">
-    <div class="scan-fields"><div><span>Picklist #</span><b>${esc(t.pl)}</b></div><div><span>Order #</span><b>${esc(t.order.orderNumber)}</b></div><div><span>Cartons</span><b class="big">${t.cartons}</b></div>
+    <div class="scan-fields"><div><span>Picklist #</span><b>${esc(t.pl)}</b></div><div><span>Order #</span><b>${esc(t.order.orderNumber)}</b></div>${t.order.pickList ? `<div><span>SPK</span><b>${esc(t.order.pickList)}</b></div>` : ''}<div><span>Cartons</span><b class="big">${t.cartons}</b></div>
       <div><span>Status</span><span class="pill ${st[2]}" style="font-size:13px;text-transform:none;letter-spacing:0">${st[1]}</span></div>${i.driver && st[0] !== 'waiting' ? `<div><span>Driver</span><b style="font-family:var(--f-body)">${esc(i.driver)}</b></div>` : ''}${taskDone(t) ? `<div><span>Pallets</span><b class="big">${packed[t.id]}</b></div>` : ''}</div>
     ${scanMode === 'auto' ? (mode === 'assign' ? `<div class="msg bad">1st scan: tap the driver. This picklist stays on this step until a driver is chosen, so scanning it again won't mark picking done.</div>` : `<div class="muted" style="font-size:12px">3rd scan: enter the pallets after packing.</div>`) : ''}
     ${body}
@@ -1484,7 +1495,7 @@ function scanLookup(code) {
     if (String(code || '').trim() && (combineBusy || (combineQueue.length && combineAsking()))) { combineQueue.push(code); renderScan(); return; }
     let r = findList(code);
     if (r.err && !r.cancelled) {
-      const n = String(code || '').trim().toUpperCase().replace(/\s+/g, ''), o = stagedOrders.find(x => x.orderNumber.toUpperCase().replace(/\s+/g, '') === n);
+      const n = orderOfScan(code), o = stagedOrders.find(x => x.orderNumber.toUpperCase().replace(/\s+/g, '') === n);
       if (o) r = { t: { id: o.orderNumber, pl: o.orderNumber, order: o, cartons: o.cartons } };
     }
     scanCur = null;

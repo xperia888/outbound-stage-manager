@@ -643,6 +643,11 @@
                         </div>
                     </div>
                     <div class="field">
+                        <label for="f-pickList">Pick list # (SPK)</label>
+                        <input type="text" id="f-pickList" class="mono" placeholder="e.g. SPK202612310001" autocomplete="off">
+                        <div class="hint">On the printed pick list when Order # is the DN. Scanning it finds this order. Filled by a WMS pull</div>
+                    </div>
+                    <div class="field">
                         <label for="f-scac">SCAC</label>
                         <input type="text" id="f-scac" class="mono" maxlength="4" placeholder="SAIA">
                     </div>
@@ -1037,7 +1042,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.84';
+    const APP_VERSION = '1.85';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1082,7 +1087,9 @@
         { key: 'shippedDate', label: 'Shipped date', type: 'date', synonyms: ['shippeddate', 'shipped', 'dateshipped', 'shippedon', 'actualshipdate', 'actualshipdates'] },
         { key: 'destination', label: 'Destination', type: 'text', synonyms: ['destination', 'dest', 'shiptocity', 'city', 'shiptoaddress', 'address', 'deliverto'] },
         { key: 'notes', label: 'Notes', type: 'text', synonyms: ['notes', 'note', 'comments', 'comment', 'remarks', 'instructions', 'specialinstructions'] },
-        { key: 'status', label: 'Status (Released / Cancelled)', type: 'status', synonyms: ['status', 'orderstatus'] }
+        { key: 'status', label: 'Status (Released / Cancelled)', type: 'status', synonyms: ['status', 'orderstatus'] },
+        // The WMS pick list on the printed paper of an LTL order (Order # = DN). Last, so it never takes another field's column
+        { key: 'pickList', label: 'Pick list # (SPK)', type: 'text', synonyms: ['picklist', 'picklistnumber', 'picklistno', 'pickinglist', 'pickinglistnumber', 'pickinglistno', 'spk', 'spknumber', 'spkno'] }
     ];
 
     // ===================================================================================
@@ -1596,7 +1603,7 @@
         const pclView = $('status-filter').value === 'pclpallets';
         const list = inReleaseWindow(orders).filter(o => pclView === isParcelPallet(o));
         if (!q) return list;
-        return list.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, stageLanesOf(o).lanes.join(' ')]
+        return list.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, o.pickList, stageLanesOf(o).lanes.join(' ')]
             .some(v => String(v || '').toLowerCase().includes(q)));
     }
 
@@ -1678,7 +1685,7 @@
                 return `<tr data-order="${esc(o.orderNumber)}" class="${o.status === 'Cancelled' ? 'cancelled' : ''}${sel ? ' selected' : ''}">
                     <td class="sel-col"><input type="checkbox" class="sel-row" data-ono="${esc(norm(o.orderNumber))}"${sel ? ' checked' : ''} aria-label="Select ${esc(o.orderNumber)}"></td>
                     <td class="nw">${releasedCell(o)}<div class="sub2">${esc(o.enteredBy || '')}</div></td>
-                    <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><div class="sub2 nw">${shipTypeCell(o)}</div></td>
+                    <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>${o.pickList ? `<div class="sub2 mono" title="WMS pick list: scan it to find this order">${esc(o.pickList)}</div>` : ''}<div class="sub2 nw">${shipTypeCell(o)}</div></td>
                     <td class="w-cust"><div class="cust" title="${esc(o.customer)}">${esc(o.customer)}</div>${o.destination ? `<div class="sub2">${esc(o.destination)}</div>` : ''}</td>
                     <td class="w-mid">${o.reference ? `<span class="sub2">${esc(o.refType || '')}</span> <span class="mono">${esc(o.reference)}</span>` : (o.refType ? esc(o.refType) : '')}</td>
                     <td class="num nw">${o.pallets == null ? '' : `<b>${o.pallets}</b>`}${o.cartons == null ? '' : `<div class="sub2">${o.cartons} ctn</div>`}${o.palletsFinal ? `<div class="sub2" title="Total set by the floor on the staging page">${o.palletsFinal} by floor</div>` : ''}${o.palletsPacked && Number(o.palletsPacked) !== Number(o.pallets) ? `<div class="sub2" title="Pallets entered at packing">${o.palletsPacked} packed</div>` : ''}</td>
@@ -1878,7 +1885,7 @@
         btn.disabled = false;
         btn.textContent = was;
         if (!r || !r.ok) { toast((r && r.error) || 'Could not check the WMS', true); return; }
-        toast(`WMS checked: ${r.newlyShipped} order(s) newly shipped (moved to Shipped) · ${r.shipped} shipped in all · ${r.notFound} not in the ${r.read} WMS orders read`);
+        toast(`WMS checked: ${r.newlyShipped} order(s) newly shipped (moved to Shipped) · ${r.pickListsFilled ? `pick list # (SPK) filled on ${r.pickListsFilled} · ` : ''}${r.shipped} shipped in all · ${r.notFound} not in the ${r.read} WMS orders read`);
         await loadOrders();
     });
     $('refresh-btn').addEventListener('click', loadOrders);
@@ -1893,7 +1900,7 @@
     }
 
     $('export-btn').addEventListener('click', () => {
-        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'carrierSplit', 'destination', 'notes', 'status', 'source', 'enteredBy'];
+        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'carrierSplit', 'destination', 'notes', 'status', 'source', 'enteredBy', 'pickList'];
         const labels = cols.map(k => (FIELDS.find(f => f.key === k) || { label: k === 'source' ? 'Source' : 'Entered by' }).label);
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const list = filteredOrders();
@@ -1921,7 +1928,7 @@
     // ===================================================================================
     let formReleaseTime = '';   // the release time ("HH:MM") of the order being edited
     const fmtClock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; };
-    const FORM_KEYS = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'orderType', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes'];
+    const FORM_KEYS = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'orderType', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes', 'pickList'];
     let editing = null; // the order being edited, or null for a new one
 
     function openForm(order) {
@@ -1983,7 +1990,7 @@
         const o = {};
         FORM_KEYS.forEach(k => {
             const v = $('f-' + k).value.trim();
-            if (k === 'orderNumber') o[k] = norm(v);
+            if (k === 'orderNumber' || k === 'pickList') o[k] = norm(v);
             else if (k === 'scac' || k === 'vrid') o[k] = v.toUpperCase();
             else o[k] = v;
         });
@@ -2139,7 +2146,7 @@
     let templatesError = '';
     const JOIN = { destination: ', ' };
     const SLOT_GROUPS = [
-        ['Order', ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'readyDate', 'orderType', 'status']],
+        ['Order', ['orderNumber', 'pickList', 'customer', 'releaseDate', 'releaseTime', 'readyDate', 'orderType', 'status']],
         ['Quantities & picker', ['cartons', 'pallets', 'picker']],
         ['Reference', ['refType', 'reference']],
         ['Carrier', ['carrier', 'scac', 'proBol', 'vrid', 'shipDate', 'shippedDate']],
@@ -2702,6 +2709,7 @@
         if (o.orderNumber != null) o.orderNumber = norm(o.orderNumber);
         if (o.scac) o.scac = o.scac.toUpperCase();
         if (o.vrid) o.vrid = o.vrid.toUpperCase();
+        if (o.pickList) o.pickList = norm(o.pickList);
         return { o, problems };
     }
 
@@ -3378,7 +3386,7 @@
         template: { mode: 'insertOnly', defaults: { refType: 'PO#' }, mapping: {
             orderNumber: ['order_number'], releaseDate: ['committed_at'], customer: ['owner_name'], cartons: ['ttl_box'], pallets: ['ttl_pallet'], carrier: ['carrier_name'],
             scac: ['scac'], proBol: ['bol_no'], reference: ['po_no'], orderType: ['outbound_type'], shipDate: ['ship_no_later'],
-            destination: ['consignee_city', 'consignee_state'], notes: ['parcel_dns', 'outbound_note'], picker: ['picker_name'] } }
+            destination: ['consignee_city', 'consignee_state'], notes: ['parcel_dns', 'outbound_note'], picker: ['picker_name'], pickList: ['pick_list_no'] } }
     };
     $('wms-preset-btn').addEventListener('click', () => {
         Object.entries(WMS_FIELDS).forEach(([k, id]) => {
@@ -3686,11 +3694,14 @@
             if (imp.headers.includes('order_number') && imp.headers.includes('ttl_pallet')) applyTemplate(ONUS_WMS_TEMPLATE);
             else { applyAutoMatch(true); $('tpl-msg').textContent = ''; }
         }
+        // Templates saved before this field: the pick list number (SPK) always comes along
+        const plCol = imp.headers.findIndex(h => sameHeader(h, 'pick_list_no'));
+        if (plCol !== -1) imp.mapping.pickList = [plCol];
         setWmsImportLock(true);
         renderImportMatching();
         setImportStep(2);
         showView('import');
-        toast(`${r.records.length} order(s) read from the WMS${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.created && r.created.outOfRange ? `, ${r.created.outOfRange} created outside ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })} left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
+        toast(`${r.records.length} order(s) read from the WMS${r.pickListsFilled ? `, pick list # (SPK) filled on ${r.pickListsFilled} order(s) already here` : ''}${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.created && r.created.outOfRange ? `, ${r.created.outOfRange} created outside ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })} left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
     }
 
     /** Small parcel orders use the pick list number (SPK…) as the Order # */

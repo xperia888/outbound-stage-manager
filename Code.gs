@@ -758,11 +758,13 @@ const ORDER_FIELDS_ = [
   { key: 'readyAt', header: 'Order Ready At', type: 'datetime' },
   { key: 'palletsPacked', header: 'Pallets Packed', type: 'int' },
   // The floor's own total from the staging page ("That's all"): wins over Pallets Packed and the count CS entered
-  { key: 'palletsFinal', header: 'Pallets Final', type: 'int' }
+  { key: 'palletsFinal', header: 'Pallets Final', type: 'int' },
+  // The WMS pick list (SPK…) printed on the paper of an order whose Order # is its DN (LTL): scanning it finds the DN
+  { key: 'pickList', header: 'Pick List #', type: 'text' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
-  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate', 'carrierSplit'];
+  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate', 'carrierSplit', 'pickList'];
 const ORDER_STATUSES_ = ['Released', 'Cancelled'];
 const ORDERS_MAX_BATCH_ = 2000;
 
@@ -1353,6 +1355,10 @@ function upsertOrders_(orders, options, role) {
           values[key] = cleanOrderValue_(ORDER_FIELDS_[col[key]], o[key]);
         });
         if (!values.enteredBy && batchUser) values.enteredBy = batchUser;
+        if (values.pickList) {   // same form as a scan; an order named by its pick list doesn't need it twice
+          values.pickList = normalizeOrderNumber_(values.pickList);
+          if (values.pickList === orderNumber) values.pickList = '';
+        }
         if (values.picker) values.picker = canonPickerName_(pickerDisplayName_(values.picker, pickerNames), pickerCanon);   // PDA account → the person's name, spelled as in the planner
         if (o.status !== undefined && o.status !== '') {
           const st = ORDER_STATUSES_.find(x => x.toLowerCase() === String(o.status).trim().toLowerCase());
@@ -2382,8 +2388,48 @@ function wmsSyncShipped_() {
       sheet.getRange(2, col.wmsStatus + 1, rows.length, 1).setNumberFormat('@');
       sheet.getRange(2, col.wmsShippedAt + 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
     }
-    return { ok: true, read: wh.records.length, morePages: Boolean(got.morePages), checked: rows.length, found: found,
+    const pickListsFilled = rows.length ? fillPickLists_(cfg, wh.records, sheet, rows) : 0;
+    return { ok: true, read: wh.records.length, morePages: Boolean(got.morePages), checked: rows.length, found: found, pickListsFilled: pickListsFilled,
       shipped: shipped, newlyShipped: newlyShipped, notFound: rows.filter(r => normalizeOrderNumber_(r[col.orderNumber]) && str(r[col.status]) !== 'Cancelled').length - found };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Writes the WMS pick list number (SPK…) on the orders whose Order # is that DN: where it is blank, or the WMS now has
+ * another one. Only the Pick List # cells are written. Returns how many. The caller holds the lock.
+ */
+function fillPickLists_(cfg, records, sheet, rows) {
+  const dnField = cfg.orderKeyField || 'outbound_no', plField = cfg.groupField || 'pickinglist_no_byproduct';
+  const byDn = {};
+  records.forEach(r => {
+    const dn = normalizeOrderNumber_(r[dnField]), pl = normalizeOrderNumber_(wmsPickList_(r, plField));
+    if (dn && pl && pl !== dn) byDn[dn] = pl;
+  });
+  const key = ORDER_FIELDS_.findIndex(f => f.key === 'pickList');
+  let n = 0;
+  const cells = rows.map(r => {
+    const pl = byDn[normalizeOrderNumber_(r[0])];
+    if (!pl || pl === normalizeOrderNumber_(r[key])) return [r[key]];
+    n++;
+    return [pl];
+  });
+  if (n) sheet.getRange(2, key + 1, cells.length, 1).setNumberFormat('@').setValues(cells);
+  return n;
+}
+
+/** The same for a pull: orders already in Order Intake get their pick list number too. Skipped when the sheet is busy. */
+function pullPickLists_(cfg, records) {
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet)) return 0;   // no orders yet
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return 0;
+  try {
+    const sheet = getOrdersSheet_();
+    return fillPickLists_(cfg, records, sheet, readOrderRows_(sheet));
+  } catch (e) {
+    console.log('Pick list numbers not filled: ' + e);
+    return 0;
   } finally {
     lock.releaseLock();
   }
@@ -2408,6 +2454,7 @@ function wmsPullFetch_(options) {
     }
     got.records = wh.records;
     got.otherWarehouse = wh.otherWarehouse;
+    if (!opts.test) got.pickListsFilled = pullPickLists_(cfg, got.records);
     // Created date range (e.g. yesterday → today). A pick list stays whole: if any DN on it is in range, all come in.
     if (opts.createdFrom || opts.createdTo) {
       const cr = wmsByCreated_(cfg, got.records, opts.createdFrom, opts.createdTo);
@@ -2541,7 +2588,8 @@ function wmsOrderNumbers_(cfg, records, existing) {
   const groups = {};
   records.forEach(r => {
     const dn = String(r[dnField] == null ? '' : r[dnField]).trim();
-    if (!(plField in r) || !wmsIsSmallParcel_(r)) { r.order_number = dn; out.push(r); return; }
+    // pick_list_no: the SPK on the printed pick list, kept on the DN so a scan of it finds the order
+    if (!(plField in r) || !wmsIsSmallParcel_(r)) { r.order_number = dn; r.pick_list_no = wmsPickList_(r, plField); out.push(r); return; }
     const pl = wmsPickList_(r, plField);
     if (!pl) { stats.waitingForPickList++; return; }
     if (!groups[pl]) { groups[pl] = []; out.push({ __group: pl }); }
@@ -2557,6 +2605,7 @@ function wmsOrderNumbers_(cfg, records, existing) {
     if (dns.some(d => has[normalizeOrderNumber_(d)])) { stats.alreadyAsDn++; return; }
     const m = Object.assign({}, list[0]);
     m.order_number = r.__group;
+    m.pick_list_no = '';
     m.parcel_dns = list.length > 1 || dns.length ? 'DNs: ' + dns.join(', ') : '';
     m.ttl_box = list.reduce((t, x) => t + num(x.ttl_box), 0);
     m.ttl_pallet = list.reduce((t, x) => t + num(x.ttl_pallet), 0);
@@ -3384,8 +3433,16 @@ function syncReadyToOrders_(map, lists, listId) {
  * Paperwork: the printed picklist came back to the office. The Scan Station's driver assignment is the "sent out" scan
  * (assignedAt); this stamps paperBackAt / paperBackBy on the same status entry. undo: true takes the stamp off.
  */
+/** The Order # (DN) of a scanned WMS pick list number (SPK…), or '' when no order, or more than one, has it. */
+function orderOfPickList_(code) {
+  const sheet = getOrdersSheet_();
+  const key = ORDER_FIELDS_.findIndex(f => f.key === 'pickList');
+  const hits = readOrderRows_(sheet).filter(r => normalizeOrderNumber_(r[key]) === code).map(r => normalizeOrderNumber_(r[0]));
+  return hits.length === 1 ? hits[0] : '';
+}
+
 function setPicklistBack_(listId, by, undo) {
-  const want = pickText_(listId).trim().toUpperCase().replace(/\s+/g, '');
+  let want = pickText_(listId).trim().toUpperCase().replace(/\s+/g, '');
   const who = pickText_(by).trim();
   if (!want) return { ok: false, error: 'Scan or type a picklist number' };
   if (!who && !undo) return { ok: false, error: 'Enter your name first' };
@@ -3396,7 +3453,11 @@ function setPicklistBack_(listId, by, undo) {
     const rows = readPickRows_(sheet);
     const doc = readPickDoc_(rows, 'status');
     const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
-    const id = Object.keys(map).find(k => k.toUpperCase() === want);
+    let id = Object.keys(map).find(k => k.toUpperCase() === want);
+    if (!id) {   // the paper's barcode is the WMS pick list (SPK…): the list goes by its DN here
+      const dn = orderOfPickList_(want);
+      if (dn) { want = dn; id = Object.keys(map).find(k => k.toUpperCase() === dn); }
+    }
     if (!id) {
       const parts = Object.keys(map).filter(k => k.toUpperCase().replace(/-\d{1,2}$/, '') === want);
       if (parts.length) return { ok: false, error: 'Order ' + want + ' has ' + parts.length + ' picklists (' + parts.join(', ') + '). Scan the picklist number.', parts: parts };
