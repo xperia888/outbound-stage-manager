@@ -192,6 +192,19 @@ async def main():
             record('import by DN: gets its SPK by itself, also when the connection drops', dropped == ['upsertOrders', 'wmsSwitchToSpk'] and '3 added' in out and '1 order(s) now go by their SPK' in out and '1 have no pick list' in out
                    and os_['SPK900020']['dn'] == 'DN-IMP-1' and os_['SPK900020']['arn'] == '88001' and 'DN-IMP-2' in os_ and 'P778' in os_, [dropped, out, sorted(os_)])
             await it.screenshot(path=str(OUT / 'spk_import.png'))
+            # CS's file from now on: an SPK column and a DN column, with the template saved for the old file
+            gas({'fn': 'saveImportTemplate', 'warehouse': 'ONT', 'key': 'cs-e2e', 'args': ['Import', {'mapping': {'orderNumber': ['Order Number'], 'customer': ['Customer'], 'pallets': ['# of PLT'], 'carrier': ['Carrier'], 'notes': ['NOTE']}, 'defaults': {}, 'mode': 'upsert'}, 'Amy']})
+            for head, name in (('Order Number,SPK', 'next to Order Number'), ('SPK,DN', 'SPK and DN columns'), ('Order Number,DN', 'SPK typed under Order Number')):
+                spk_first = not head.endswith('SPK')
+                row = lambda s, d: f'{s},{d}' if spk_first else f'{d},{s}'
+                Path(csv).write_text(f'{head},Customer,# of PLT,Carrier,NOTE\n{row("SPK900031", "DN-CS-1")},Etekcity,2,Saia,hi\n{row("", "DN-CS-2")},Etekcity,1,Saia,\n')
+                await it.click('button[data-view="import"]'); await it.click('#imp-change-file') if await it.is_visible('#imp-change-file') else None
+                await it.set_input_files('#imp-file', csv); await it.wait_for_timeout(1800); await it.click('#imp-preview-btn'); await it.wait_for_timeout(300)
+                got = await it.evaluate("imp.parsed.map(x => [x.o.orderNumber, x.o.dn || '', x.o.pallets, x.o.notes || '', x.result])")
+                record(f'CS file, {name}: Order # = SPK, DN kept, a row without SPK goes by its DN', got == [['SPK900031', 'DN-CS-1', 2, 'hi', 'new'], ['DN-CS-2', '', 1, '', 'new']], got)
+            Path(csv).write_text('SPK,DN,Customer,# of PLT,Carrier,NOTE\nSPK900099,DN-IMP-2,Etekcity,1,Saia,\n')
+            await it.click('#imp-back-btn'); await it.click('#imp-change-file'); await it.set_input_files('#imp-file', csv); await it.wait_for_timeout(1800); await it.click('#imp-preview-btn'); await it.wait_for_timeout(300)
+            record('CS file: an SPK whose order is still here under its DN is not added twice', 'already here under its DN' in (await it.text_content('#imp-preview-body') or ''), await it.text_content('#imp-preview-body'))
             await it.context.unroute('https://script.google.com/**', drop)
 
             # ---- Pick Planner
