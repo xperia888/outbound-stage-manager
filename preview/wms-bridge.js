@@ -243,6 +243,7 @@
       }
       case 'setOrderStatus': return notHere('Cancel / re-release');
       case 'deleteOrders': return notHere('Deleting orders');
+      case 'jobResult': return { ok: true, unknown: true };   // the WMS answers directly
       case 'fillCarriersByArn': return notHere('Filling carriers by ARN');
       case 'savePickerNames': return notHere('Picker names come from the WMS roster;');
       case 'setPicklistBack': return notHere('Sending a pick list back');
