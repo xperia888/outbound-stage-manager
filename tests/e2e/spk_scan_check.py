@@ -173,6 +173,27 @@ async def main():
             record('New order with a DN that is here under its SPK is stopped', 'already here as SPK900001' in (await it.text_content('#form-error') or '') and 'DN-L-1' not in orders())
             await it.click('#form-close-btn')
 
+            # ---- a file that goes by DN, on a network that drops every request that takes long (the server still finishes)
+            dropped = []
+            async def drop(route):
+                b = json.loads(route.request.post_data or '{}')
+                if b.get('fn') in ('wmsSwitchToSpk', 'upsertOrders'):
+                    await asyncio.to_thread(lambda: urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{GAS_PORT}/exec', data=route.request.post_data.encode(), method='POST')).read())
+                    dropped.append(b['fn']); await route.abort(); return
+                await route.fallback()
+            await it.context.route('https://script.google.com/**', drop)
+            WMS_ROWS.append(wms_row('DN-IMP-1', 'SPK900020', reference_no2='88001'))
+            csv = str(OUT / 'cs_import.csv'); Path(csv).write_text('Order Number,Customer,# of PLT,Carrier\nDN-IMP-1,Etekcity,2,Saia\nDN-IMP-2,Etekcity,1,Saia\nP778,Other,1,Saia\n')
+            await it.click('button[data-view="import"]'); await it.set_input_files('#imp-file', csv); await it.wait_for_timeout(1200)
+            await it.click('#imp-preview-btn'); await it.wait_for_timeout(500); await it.click('#imp-go-btn')
+            await it.wait_for_function("() => /now go by their SPK|still under/.test((document.querySelector('#imp-spk') || {}).textContent || '')", timeout=40000)
+            out = await it.text_content('#imp-result') or ''
+            os_ = orders()
+            record('import by DN: gets its SPK by itself, also when the connection drops', dropped == ['upsertOrders', 'wmsSwitchToSpk'] and '3 added' in out and '1 order(s) now go by their SPK' in out and '1 have no pick list' in out
+                   and os_['SPK900020']['dn'] == 'DN-IMP-1' and os_['SPK900020']['arn'] == '88001' and 'DN-IMP-2' in os_ and 'P778' in os_, [dropped, out, sorted(os_)])
+            await it.screenshot(path=str(OUT / 'spk_import.png'))
+            await it.context.unroute('https://script.google.com/**', drop)
+
             # ---- Pick Planner
             pl = await new_page(browser, 'Lee')
             await pl.goto(f'http://127.0.0.1:{SITE_PORT}/pick-planner.html')

@@ -65,8 +65,8 @@ const ctx = {
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     CacheService: {
         getScriptCache: () => ({
-            getAll: ks => Object.fromEntries(ks.filter(k => cache.has(k)).map(k => [k, '1'])),
-            putAll: o => Object.keys(o).forEach(k => cache.set(k, '1')),
+            getAll: ks => Object.fromEntries(ks.filter(k => cache.has(k)).map(k => [k, cache.get(k)])),
+            putAll: o => Object.keys(o).forEach(k => { if (String(o[k]).length > 100000) throw new Error('Argument too large: value'); cache.set(k, String(o[k])); }),
             get: k => (valueCache.has(k) ? valueCache.get(k) : null),
             put: (k, v) => valueCache.set(k, v)
         })

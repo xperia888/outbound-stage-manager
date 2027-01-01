@@ -553,7 +553,7 @@
                 <table class="fit" id="orders-table">
                     <thead>
                         <tr>
-                            <th class="sel-col"><input type="checkbox" id="sel-all" aria-label="Select all shown" title="Select all shown"></th><th>Released</th><th>Order # (SPK) / Type</th><th>DN #</th><th>Customer</th><th>Reference</th>
+                            <th class="sel-col"><input type="checkbox" id="sel-all" aria-label="Select all shown" title="Select all shown"></th><th>Released</th><th>Order # (SPK) / Type</th><th>DN # / ARN</th><th>Customer</th><th>Reference</th>
                             <th class="num">Plt / Ctn</th><th>Floor</th><th>Stage Lane</th><th>Picker</th><th>Carrier / VRID</th><th>Ready / Ship</th><th>Source</th>
                         </tr>
                     </thead>
@@ -1052,7 +1052,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.85';
+    const APP_VERSION = '1.86';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1209,14 +1209,29 @@
 
     const CLOUD_TIMEOUT_MS = 30000;
     const WMS_TIMEOUT_MS = 6 * 60000;   // WMS reads can be slow; Apps Script stops a request after 6 minutes anyway
+    // Requests that can take long. Some networks drop a waiting connection after a few seconds although the server goes on
+    // and finishes: these carry a job id, and the page then asks for the answer until it is there.
+    const JOB_FNS = ['wmsPullFetch', 'wmsFillPickers', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'wmsLogin', 'fillCarriersByArn', 'upsertOrders', 'reportData'];
+    const JOB_POLL_MS = 4000;
+    async function jobAnswer(job, opts, until) {
+        let misses = 0;
+        while (Date.now() < until && misses < 6) {
+            await new Promise(r => setTimeout(r, JOB_POLL_MS));
+            const r = await cloud('jobResult', [job], Object.assign({}, opts, { timeout: CLOUD_TIMEOUT_MS }));
+            if (r && r.ok && r.answer) return r.answer;
+            if (r && r.ok && r.waiting) misses = 0; else misses++;   // not reached, or the server never got the request
+        }
+        return { ok: false, error: misses ? 'Could not reach the server' : 'The server took too long to answer' };
+    }
     async function cloud(fn, args = [], { key = null, warehouse = null, timeout = CLOUD_TIMEOUT_MS } = {}) {
         const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
         const timer = setTimeout(() => ctrl && ctrl.abort(), timeout);
+        const t0 = Date.now(), job = JOB_FNS.includes(fn) ? `${t0.toString(36)}-${Math.random().toString(36).slice(2, 12)}` : undefined;
         try {
             const res = await fetch(CLOUD_API_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // no CORS preflight
-                body: JSON.stringify({ fn, args, key: key == null ? currentKey() : key, warehouse: warehouse || WH }),
+                body: JSON.stringify({ fn, args, key: key == null ? currentKey() : key, warehouse: warehouse || WH, job }),
                 signal: ctrl ? ctrl.signal : undefined
             });
             const r = await res.json();
@@ -1226,6 +1241,7 @@
             if (r && r.unauthorized && key == null && !r.forbidden) showSignIn('That code no longer works. Please sign in again.');
             return r || { ok: false, error: 'No answer' };
         } catch (e) {
+            if (job) return jobAnswer(job, { key, warehouse }, t0 + WMS_TIMEOUT_MS + 30000);
             return { ok: false, error: e && e.name === 'AbortError' ? `The server took too long to answer (more than ${Math.round(timeout / 1000)} s)` : 'Could not reach the server' };
         } finally {
             clearTimeout(timer);
@@ -2949,6 +2965,25 @@
         setImportStep(3);
     }
 
+    /** After a file import that goes by DN: those orders get their SPK from the WMS right away. */
+    async function importedDnToSpk(dns) {
+        if (!dns.length) return;
+        const box = document.createElement('div');
+        box.className = 'note'; box.style.marginTop = '8px'; box.id = 'imp-spk';
+        box.textContent = `${dns.length} order(s) came in under their DN. Looking up their SPK in the WMS, about a minute…`;
+        $('imp-result').appendChild(box);
+        const r = await cloud('wmsSwitchToSpk', [{ apply: true, only: dns, by: userName }], { timeout: WMS_TIMEOUT_MS });
+        if (!r.ok) {
+            box.className = 'note warn';
+            box.innerHTML = `<b>${dns.length} order(s) are still under their DN:</b> ${esc(r.error || 'No answer')}. Open API Connector, sign in to the WMS, then press <b>Change DN to SPK…</b>`;
+            return;
+        }
+        const left = r.check.length + r.openNotFound;
+        box.className = 'note ' + (left || r.warning ? 'warn' : 'ok');
+        box.innerHTML = `<b>${r.changes.length} order(s) now go by their SPK.</b>${r.openNotFound ? ` ${r.openNotFound} have no pick list in the WMS yet: press <b>Change DN to SPK…</b> (API Connector) later.` : ''}${r.check.length ? ` ${r.check.length} to check: ${esc(r.check.slice(0, 8).map(x => `${x.dn} (${x.why})`).join('; '))}${r.check.length > 8 ? '…' : ''}.` : ''}${r.warning ? ` ${esc(r.warning)}` : ''}`;
+        await loadOrders();
+    }
+
     async function runImport() {
         if (!(await ensureName())) return;
         const mode = imp.fromWms ? 'insertOnly' : document.querySelector('input[name=imp-mode]:checked').value;
@@ -2975,6 +3010,7 @@
         $('imp-go-btn').textContent = 'Done';
         toast(`Imported: ${total.inserted} added, ${total.updated} updated`);
         await loadOrders();
+        if (!imp.fromWms) await importedDnToSpk(todo.map(o => o.orderNumber).filter(n => /^DN/.test(n)));
     }
 
     $('imp-file').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) readImportFile(f); e.target.value = ''; });

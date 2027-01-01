@@ -66,12 +66,12 @@ WAREHOUSES_.TEST.pickSheet = 'Pick Plan TEST';
 const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'fillCarriersByArn',
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'fillCarriersByArn', 'jobResult',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
     'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack', 'setFinalPallets'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'fillCarriersByArn',
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'fillCarriersByArn', 'jobResult',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
     'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack'],
   api: ['listOrders', 'upsertOrders']
@@ -127,7 +127,7 @@ function api(request) {
   if (!ACTIVE_WH_.codeProperty) {
     const testMode = String(PropertiesService.getScriptProperties().getProperty('TEST_MODE') || '').toLowerCase();
     if (testMode !== 'on') return { ok: false, error: 'Test mode is off (set Script Property TEST_MODE to "on")' };
-    return runRequest_(req, 'floor');
+    return runJob_(req, 'floor');
   }
 
   const props = PropertiesService.getScriptProperties();
@@ -140,7 +140,45 @@ function api(request) {
   if (ROLE_FUNCTIONS_[role].indexOf(req.fn) === -1) {
     return { ok: false, unauthorized: true, forbidden: true, error: 'This code cannot do ' + req.fn };
   }
-  return runRequest_(req, role);
+  return runJob_(req, role);
+}
+
+/**
+ * Some networks drop a connection that waits more than a few seconds, while the script runs on and finishes. A page sends
+ * a job id with these requests; the answer is also kept for 30 minutes, and the page asks for it with jobResult.
+ */
+const JOB_FUNCTIONS_ = ['wmsPullFetch', 'wmsFillPickers', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'wmsLogin', 'fillCarriersByArn', 'upsertOrders', 'reportData'];
+const JOB_TTL_S_ = 1800, JOB_CHUNK_ = 30000, JOB_MAX_CHUNKS_ = 600;   // a cache value holds 100 KB; 30,000 characters always fit
+const jobKey_ = id => 'JOB_' + ACTIVE_WH_.id + '_' + String(id).replace(/[^\w-]/g, '').slice(0, 60);
+function runJob_(req, role) {
+  if (!req.job || JOB_FUNCTIONS_.indexOf(req.fn) === -1) return runRequest_(req, role);
+  const cache = CacheService.getScriptCache(), key = jobKey_(req.job);
+  let r;
+  try { cache.put(key, 'running', JOB_TTL_S_); } catch (e) { /* the answer still goes back directly */ }
+  try { r = runRequest_(req, role); } catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+  try {
+    let json = JSON.stringify(r);
+    if (json.length > JOB_CHUNK_ * JOB_MAX_CHUNKS_) json = JSON.stringify({ ok: false, error: 'The answer is too large. Choose fewer days.' });
+    const n = Math.ceil(json.length / JOB_CHUNK_);
+    for (let i = 0; i < n; i += 20) {
+      const part = {};
+      for (let j = i; j < Math.min(n, i + 20); j++) part[key + '_' + j] = json.slice(j * JOB_CHUNK_, (j + 1) * JOB_CHUNK_);
+      cache.putAll(part, JOB_TTL_S_);
+    }
+    cache.put(key, String(n), JOB_TTL_S_);   // last: everything is there
+  } catch (e) { console.log('Job answer not kept: ' + e); }
+  return r;
+}
+/** { ok, waiting: true } while it runs, { ok, answer } when done. */
+function jobResult_(id) {
+  const cache = CacheService.getScriptCache(), key = jobKey_(id);
+  const state = cache.get(key);
+  if (!state) return { ok: true, unknown: true };
+  if (state === 'running') return { ok: true, waiting: true };
+  const keys = Array.from({ length: Number(state) }, (_, i) => key + '_' + i);
+  const got = cache.getAll(keys);
+  if (keys.some(k => got[k] == null)) return { ok: true, unknown: true };
+  return { ok: true, answer: JSON.parse(keys.map(k => got[k]).join('')) };
 }
 
 /** floor / cs / api for a warehouse's floor code, CS code or WMS key; null if none match. */
@@ -195,6 +233,7 @@ function runRequest_(req, role) {
     case 'wmsFillPickers': return wmsFillPickers_(args[0]);
     case 'wmsExplain': return wmsExplain_(args[0]);
     case 'wmsSyncShipped': return wmsSyncShipped_();
+    case 'jobResult': return jobResult_(args[0]);
     case 'wmsSwitchToSpk': return wmsSwitchToSpk_(args[0]);
     case 'fillCarriersByArn': return fillCarriersByArn_(args[0], args[1]);
     case 'wmsLogin': return wmsLogin_(args[0], args[1]);
@@ -2563,6 +2602,7 @@ function dnOrdersLeft_(cfg, records, rows) {
  * options.apply false: only says what would change. Changed together: the Orders tab (also inside combined parcels), the
  * pallets on the staging board, the pick plan and the pick statuses. The Scan Log keeps what was scanned; reports match it
  * by DN #. Copies of the three tabs are made first; without them nothing changes. Nothing is written to the WMS.
+ * options.only: just these DNs (after a file import that goes by DN); of those copies only the newest 3 are kept.
  * Left alone and listed in `check`: an SPK that is an order here already, or that also has other DNs.
  */
 function wmsSwitchToSpk_(options) {
@@ -2586,12 +2626,14 @@ function wmsSwitchToSpk_(options) {
   const col = {};
   ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
 
+  const only = Array.isArray(opts.only) ? opts.only.reduce((o, n) => { o[normalizeOrderNumber_(n)] = true; return o; }, {}) : null;
   const planFor = rows => {
     const have = {}, want = {}, change = [], check = [];
     let openNotFound = 0;
     rows.forEach(r => { const k = normalizeOrderNumber_(r[0]); if (k) { have[k] = true; const x = w.byDn[k]; if (x && x.pl) want[x.pl] = (want[x.pl] || 0) + 1; } });
     rows.forEach((r, i) => {
       const dn = normalizeOrderNumber_(r[0]);
+      if (only && !only[dn]) return;
       const x = w.byDn[dn];
       if (!x || !x.pl) {
         if (/^DN/.test(dn) && r[col.status] !== 'Cancelled' && !r[col.shippedDate] && !r[col.wmsShippedAt] && !(Number(r[col.palletsShipped]) > 0)) openNotFound++;
@@ -2616,9 +2658,12 @@ function wmsSwitchToSpk_(options) {
     try {
       const ss = SpreadsheetApp.getActiveSpreadsheet();
       const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+      const label = only ? ' before SPK (import) ' : ' before SPK ';
       [ACTIVE_WH_.ordersSheet, ACTIVE_WH_.stateSheet, ACTIVE_WH_.pickSheet].forEach(name => {
         const sheet = ss.getSheetByName(name);
-        if (sheet) backups.push(sheet.copyTo(ss).setName(name + ' before SPK ' + stamp).getName());
+        if (!sheet) return;
+        backups.push(sheet.copyTo(ss).setName(name + label + stamp).getName());
+        if (only) ss.getSheets().filter(x => x.getName().indexOf(name + label) === 0).sort((a, b) => (a.getName() < b.getName() ? 1 : -1)).slice(3).forEach(x => ss.deleteSheet(x));
       });
     } catch (e) {
       return { ok: false, error: 'The copies could not be made, so nothing was changed: ' + (e && e.message || e) };
@@ -2704,11 +2749,11 @@ function wmsSwitchToSpk_(options) {
 // ---------------------------------------------------------------------------------------------
 // Carriers from the shipping label report: ARN + carrier.
 // ---------------------------------------------------------------------------------------------
-/** Same form on both sides: no spaces, upper case, no leading zeros (Excel drops them). */
-const arnKey_ = v => String(v == null ? '' : v).toUpperCase().replace(/[\s#]+/g, '').replace(/^0+(?=.)/, '');
+/** Same form on both sides: no spaces, upper case, no "ARN" in front, no leading zeros (Excel drops them). */
+const arnKey_ = v => String(v == null ? '' : v).toUpperCase().replace(/[\s#]+/g, '').replace(/^ARN[:\-]*(?=\d)/, '').replace(/^0+(?=.)/, '');
 
 /**
- * items: [{ arn, carrier }]. Fills Carrier on every order with that ARN (ARN column, or Reference when its type is ARN).
+ * items: [{ arn, carrier }]. Fills Carrier on every order with that ARN (ARN column, or Reference when its type is ARN or not set).
  * options: { apply, replace, by }. Without replace only blank carriers are filled. Never filled: cancelled orders, orders
  * whose ARNs have different carriers in the file, orders with a Carrier Split; a shipped order keeps the carrier it has.
  */
@@ -2740,7 +2785,7 @@ function fillCarriersByArn_(items, options) {
     rows.forEach((r, i) => {
       const ord = normalizeOrderNumber_(r[0]);
       if (!ord || isParcelPalletNumber_(ord)) return;
-      const arns = listField_(r[col.arn]).concat(/arn/i.test(String(r[col.refType] || '')) ? listField_(r[col.reference]) : []).map(arnKey_).filter((x, n, a) => byArn[x] && a.indexOf(x) === n);
+      const arns = listField_(r[col.arn]).concat(/arn|^$/i.test(String(r[col.refType] || '').trim()) ? listField_(r[col.reference]) : []).map(arnKey_).filter((x, n, a) => byArn[x] && a.indexOf(x) === n);
       if (!arns.length) return;
       arns.forEach(a => { used[a] = true; });
       if (r[col.status] === 'Cancelled') { cancelled++; return; }
