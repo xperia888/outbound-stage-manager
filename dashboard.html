@@ -814,7 +814,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.75';
+    const APP_VERSION = '1.76';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1034,9 +1034,11 @@
      * Orders whose ship / appointment date is today (and earlier ones still not shipped).
      * Shipped = it has shipped pallets and nothing left on the floor.
      */
-    /** Small parcel: pick list order # (SPK… / P + digits), drop ship, or a UPS / FedEx / USPS / DHL carrier (not freight). */
+    /** Pick list numbers that are small parcel: P + digits, and SPK… unless the WMS says Regular (LTL). Not in Order Intake: a freight carrier says so. */
+    const isParcelNumber = (ono, o, carrier = '') => /^P\d/i.test(ono) || (/^SPK/i.test(ono) && (o ? o.shipKind !== 'Regular' : !String(carrier || '').trim()));
+    /** Small parcel: a small parcel pick list number, drop ship, or a UPS / FedEx / USPS / DHL carrier (not freight). */
     function isSmallParcelOrder(o, ono) {
-        if (/^SPK|^P\d/i.test(ono)) return true;
+        if (isParcelNumber(ono, o)) return true;
         if (/^drop[\s_-]*ship/i.test(String(o.orderType || '').trim())) return true;
         const c = String(o.carrier || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
         if (!c.trim() || /freight|\bltl\b/.test(c)) return false;
@@ -1067,7 +1069,7 @@
                 || (col && /^(USPS|DHL)$/i.test(String(col.name).trim()) ? (norm(col.name) === 'USPS' ? 'USPS' : 'DHL') : '');
             // In a parcel lane with no carrier known, it's parcel; a known freight carrier (Saia, FedEx Freight) isn't
             const knownCarrier = String(p.carrier || (o && o.carrier) || '').trim();
-            const sp = carrier || /^SPK|^P\d/i.test(ono) || (o && isSmallParcelOrder(o, ono)) || (col && parcelColIds.has(col.id) && !knownCarrier);
+            const sp = carrier || isParcelNumber(ono, o, p.carrier) || (o && isSmallParcelOrder(o, ono)) || (col && parcelColIds.has(col.id) && !knownCarrier);
             if (sp) out.set(p.id, { carrier });
         });
         return out;
