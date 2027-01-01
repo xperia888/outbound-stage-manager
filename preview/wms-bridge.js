@@ -86,6 +86,9 @@
       releaseWindow: r.release_window || '', wmsStatus: r.status, wmsShippedAt: iso(r.shipped_at),
       shippedDate: localDay(r.shipped_at), carrierSplit: Object.entries(r.carriers || {}).map(([c, n]) => c + ': ' + n).join('; '),   // the pages' own format: "UPS: 1; FedEx: 1"
       combinedInto: '', combinedOrders: '', combineStatus: '',
+      // The test WMS still names LTL orders by their DN: its SPK goes along here, so scanning the paper finds the order
+      dn: [r.pick_list].concat(r.dns || []).filter((n, i, l) => n && n !== r.order_no && l.indexOf(n) === i).join(', '),
+      arn: '', shipKind: r.kind === 'parcel' ? 'Small parcel' : 'Regular',
       _wms: { dns: r.dns, kind: r.kind, pickList: r.pick_list, status: r.status }
     };
   }
@@ -240,12 +243,13 @@
       }
       case 'setOrderStatus': return notHere('Cancel / re-release');
       case 'deleteOrders': return notHere('Deleting orders');
+      case 'fillCarriersByArn': return notHere('Filling carriers by ARN');
       case 'savePickerNames': return notHere('Picker names come from the WMS roster;');
       case 'setPicklistBack': return notHere('Sending a pick list back');
       case 'setShippedDates': return notHere('Shipped dates are set by the WMS when an order ships;');
       case 'clearPickStatus': return notHere('Pick status comes from the PDA;');
       case 'wmsPullGetConfig': return { ok: true, config: {}, preview: true };
-      case 'wmsLogin': case 'wmsSignOut': case 'wmsPullSaveConfig': case 'wmsExplain': case 'wmsSyncShipped': case 'wmsPullFetch': case 'wmsFillPickers':
+      case 'wmsLogin': case 'wmsSignOut': case 'wmsPullSaveConfig': case 'wmsExplain': case 'wmsSyncShipped': case 'wmsPullFetch': case 'wmsFillPickers': case 'wmsSwitchToSpk':
         return { ok: false, error: 'The preview reads the WMS directly — no pull or WMS sign-in needed.' };
       default:
         return { ok: false, error: 'Not available in the preview yet: ' + fn };

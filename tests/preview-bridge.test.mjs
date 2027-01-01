@@ -38,6 +38,8 @@ test('a WMS row becomes an Order Intake order', () => {
     assert.equal(o.shipDate, '2026-12-20', 'pickup default when no date is set');
     assert.equal(o.stageLanes, 'S60');
     assert.equal(o.carrierSplit, 'UPS: 1; FedEx: 1');
+    const ltl = b.toOrder({ ...row, kind: 'truck', order_no: 'DN9', pick_list: 'SPK9', dns: ['DN9'] });
+    assert.deepEqual([ltl.orderNumber, ltl.dn, ltl.shipKind], ['DN9', 'SPK9', 'Regular'], 'scanning the SPK on the paper finds an LTL order');
     assert.equal(o.releaseWindow, '10:00am-12:00pm');
     assert.equal(b.toOrder({ ...row, status: 'CANCELED' }).status, 'Cancelled');
 });
