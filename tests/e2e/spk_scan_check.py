@@ -44,7 +44,8 @@ class Wms(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
-        out = json.dumps(WMS_ROWS[b.get('startRow', 0):b.get('endRow', 100)]).encode()
+        rows = [r for r in WMS_ROWS if all(r.get(k) in f['values'] for k, f in (b.get('filterModel') or {}).items())]
+        out = json.dumps(rows[b.get('startRow', 0):b.get('endRow', 100)]).encode()
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(out)
 
 
@@ -135,7 +136,7 @@ async def main():
             # ---- Order Intake: list, report, carriers
             await it.click('#wms-pull-btn'); await it.wait_for_timeout(3000)
             os_ = orders()
-            record('a pull fills DN and ARN of the small parcel list already here', os_['SPK800001']['dn'] == 'DN-P-1, DN-P-2' and os_['SPK800001']['arn'] == '77003, 77004', os_['SPK800001'])
+            record('DN and ARN of the small parcel list already here are filled', os_['SPK800001']['dn'] == 'DN-P-1, DN-P-2' and os_['SPK800001']['arn'] == '77003, 77004', os_['SPK800001'])
             await it.click('button[data-view="orders"]'); await it.select_option('#status-filter', 'all'); await it.click('#refresh-btn'); await it.wait_for_timeout(1500)
             heads = await it.evaluate("[...document.querySelectorAll('#orders-table thead th')].map(t => t.title || t.textContent)")
             cell = await it.text_content('tr[data-order="SPK800001"] td:nth-child(4)') or ''

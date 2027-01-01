@@ -1052,7 +1052,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.87';
+    const APP_VERSION = '1.88';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -3956,19 +3956,19 @@
         if (!r.ok) { out.innerHTML = `<div class="note warn"><b>Could not read the WMS:</b> ${esc(r.error || 'No answer')}</div>`; return; }
         const n = r.changes.length;
         const checks = r.check.length ? `<div class="note warn" style="margin-top:10px"><b>${r.check.length} order(s) stay under their DN, please check:</b><ul style="margin:6px 0 0 18px">${r.check.slice(0, 50).map(x => `<li><b class="mono">${esc(x.dn)}</b>: ${esc(x.why)}</li>`).join('')}</ul></div>` : '';
-        const left = r.openNotFound ? ` ${r.openNotFound} open DN order(s) have no SPK in the ${r.read} WMS orders read${r.morePages ? ' (the WMS has more: raise Max pages)' : ''}.` : '';
+        const left = `${r.fills ? ` ${r.fills} order(s) under an SPK get their DN / ARN.` : ''}${r.notFound ? ` ${r.notFound} DN order(s) have no SPK in the WMS${r.lookedUp ? '' : ` (only the newest ${r.read} orders were read)`}, ${r.openNotFound} of them still open. They stay as they are.` : ''}`;
         out.innerHTML = `<div class="note ${n ? '' : 'ok'}"><b>${n ? `${n} order(s) will go by their SPK` : 'No order left to change'}.</b>${left}</div>${checks}
             ${n ? `<div class="table-wrap" style="max-height:260px;overflow:auto;margin-top:8px"><table class="fit"><thead><tr><th>DN now</th><th>Becomes</th><th>Customer</th></tr></thead>
             <tbody>${r.changes.slice(0, 500).map(c => `<tr><td class="mono">${esc(c.dn)}</td><td class="ono">${esc(c.spk)}</td><td>${esc(c.customer)}</td></tr>`).join('')}</tbody></table></div>` : ''}
             <div class="actions-row" style="margin-top:8px"><span class="sub2">Changes Order Intake, the staging board and the pick lists together. Copies of the three tabs are kept in the Google Sheet. Best when nobody is scanning.</span>
-            <button type="button" class="btn primary" id="wms-spk-go">${n ? `Change ${n} order(s)` : 'Check the board and pick lists again'}</button></div>`;
+            <button type="button" class="btn primary" id="wms-spk-go">${n ? `Change ${n} order(s)` : r.fills ? `Fill DN / ARN on ${r.fills} order(s)` : 'Check the board and pick lists again'}</button></div>`;
         const go = $('wms-spk-go');
         go.addEventListener('click', async () => {
             if (!(await ensureName())) return;
             go.disabled = true;
             const a = await wmsCall('wmsSwitchToSpk', [{ apply: true, by: userName }], 'Changing DN to SPK');
             if (!a.ok) { out.innerHTML = `<div class="note warn"><b>Not changed:</b> ${esc(a.error || 'No answer')}</div>`; toast(a.error || 'Not changed', true); return; }
-            out.innerHTML = `<div class="note ${a.warning ? 'warn' : 'ok'}"><b>${a.changes.length} order(s) now go by their SPK</b> · ${a.pallets} pallet(s) on the staging board · ${a.lists} pick list(s).${a.warning ? ` <b>${esc(a.warning)}</b>` : ''} Refresh the staging, planner and TV pages.</div>${checks}`;
+            out.innerHTML = `<div class="note ${a.warning ? 'warn' : 'ok'}"><b>${a.changes.length} order(s) now go by their SPK</b> · ${a.pallets} pallet(s) on the staging board · ${a.lists} pick list(s)${a.fills ? ` · DN / ARN filled on ${a.fills}` : ''}.${a.warning ? ` <b>${esc(a.warning)}</b>` : ''} Refresh the staging, planner and TV pages.</div>${checks}`;
             toast(`${a.changes.length} order(s) changed to their SPK`);
             await loadOrders();
         });

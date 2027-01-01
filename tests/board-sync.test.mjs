@@ -2454,3 +2454,30 @@ test('Change DN to SPK for the orders of one import only', () => {
     assert.ok(get('SPK2') && get('DN1') && get('DN4'));
     assert.ok([...sheets.keys()].some(n => n.startsWith('Orders before SPK (import) ')));
 });
+
+test('Change DN to SPK asks the WMS for exactly these DNs: old orders are found, far beyond the newest ones a pull reads', () => {
+    const old = Array.from({ length: 450 }, (_, i) => ({ outbound_no: 'DN9' + String(i).padStart(4, '0'), pickinglist_no_byproduct: 'SPK9' + String(i).padStart(4, '0'), carrier_name: 'Saia', outbound_status: 'SHIPPED', reference_no2: 'R' + i }));
+    const wms = [...Array.from({ length: 3000 }, (_, i) => ({ outbound_no: 'NEW' + i, pickinglist_no_byproduct: 'SPKN' + i, outbound_status: 'ALLOCATED' })), ...old,
+        { outbound_no: 'DN80001', pickinglist_no_byproduct: 'SPK80', carrier_name: 'UPS', outbound_status: 'SHIPPED' }, { outbound_no: 'DN80002', pickinglist_no_byproduct: 'SPK80', carrier_name: 'UPS', outbound_status: 'SHIPPED' },
+        { outbound_no: 'DN70001', pickinglist_no_byproduct: 'SPK70', carrier_name: 'UPS', outbound_status: 'SHIPPED', reference_no2: 'R70' }];
+    let biggest = 0, requests = 0;
+    const gs = wmsGs((url, o) => {
+        const b = JSON.parse(o.payload); requests++;
+        const rows = wms.filter(r => Object.entries(b.filterModel || {}).every(([k, f]) => f.values.includes(r[k])));
+        Object.values(b.filterModel || {}).forEach(f => { biggest = Math.max(biggest, f.values.length); });
+        return { code: 200, body: rows.slice(b.startRow, b.endRow) };
+    });
+    gs.call('wmsPullSaveConfig', [{ url: 'https://x.example.com/q', method: 'POST', auth: 'bearer', paging: 'rows', pageSize: '100', maxPages: '5', body: '{"filterModel":{}}' }, 't']);
+    gs.call('upsertOrders', [[...old.map(r => ({ orderNumber: r.outbound_no, customer: 'A', shippedDate: '2026-12-01' })), { orderNumber: 'DN80001', customer: 'A' }, { orderNumber: 'SPK70', customer: 'A' },
+        { orderNumber: 'DN2612015459 + DN2612073539', customer: 'A' }, { orderNumber: 'DN5', customer: 'A' }], { enteredBy: 'Amy' }]);
+    const see = gs.call('wmsSwitchToSpk', [{ apply: false }]);
+    assert.equal(see.ok, true, see.error);
+    assert.deepEqual([see.changes.length, see.check.map(c => c.why), see.fills, see.notFound, see.openNotFound, see.lookedUp], [450, ['SPK80 also has DN80002'], 1, 2, 2, true]);
+    assert.ok(biggest <= 200 && requests <= 8, `${requests} requests, up to ${biggest} numbers`);
+    const done = gs.call('wmsSwitchToSpk', [{ apply: true, by: 'Amy' }]);
+    assert.equal(done.changes.length, 450);
+    const get = n => gs.call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === n);
+    assert.deepEqual([get('SPK90449').dn, get('SPK90449').arn, get('SPK70').dn, get('SPK70').arn], ['DN90449', 'R449', 'DN70001', 'R70']);
+    assert.ok(get('DN2612015459 + DN2612073539'));
+    assert.equal(gs.call('wmsSwitchToSpk', [{ apply: false }]).fills, 0);
+});
