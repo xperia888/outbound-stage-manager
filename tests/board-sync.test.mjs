@@ -217,7 +217,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
     const code = readFileSync(new URL('../Code.gs', import.meta.url), 'utf8');
     const sheets = new Map();
     const fetchBatches = [];
-    const makeSheet = () => {
+    const makeSheet = (sheetName = '') => {
         const rows = [];
         const range = (r, c, nr = 1, nc = 1) => ({
             setValues(vals) {
@@ -246,7 +246,10 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
             },
             getLastRow() { return rows.length; },
             deleteRows(start, n) { rows.splice(start - 1, n); },
-            setFrozenRows() {}
+            setFrozenRows() {},
+            getName: () => sheetName,
+            copyTo() { const c = makeSheet('Copy of ' + sheetName); rows.forEach(r => c.rows.push((r || []).slice())); return c; },
+            setName(n) { sheets.delete(sheetName); sheetName = n; sheets.set(n, this); return this; }
         };
     };
     const cacheStore = new Map();
@@ -254,7 +257,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
         SpreadsheetApp: {
             getActiveSpreadsheet: () => ({
                 getSheetByName: n => sheets.get(n) || null,
-                insertSheet: n => { const s = makeSheet(); sheets.set(n, s); return s; }
+                insertSheet: n => { const s = makeSheet(n); sheets.set(n, s); return s; }
             }),
             flush() {}
         },
@@ -977,7 +980,7 @@ test('orders: stage lanes from the board are written into the Orders tab by Orde
     call('upsertOrders', [[{ orderNumber: 'DN9', customer: 'Late entry' }]]);
     o = Object.fromEntries(call('listOrders', [{ days: 0 }]).orders.map(x => [x.orderNumber, x]));
     assert.equal(o.DN9.stageLanes, 'S51');
-    assert.deepEqual(sheets.get('Orders').rows[0].slice(-24), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'FRD Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status', 'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note', 'Order Ready At', 'Pallets Packed', 'Pallets Final', 'Pick List #']);
+    assert.deepEqual(sheets.get('Orders').rows[0].slice(-26), ['Stage Lanes', 'Dock', 'Pallets On Floor', 'Pallets Shipped', 'Floor Updated', 'Created By', 'FRD Date', 'Release Window', 'WMS Status', 'WMS Shipped', 'Shipped Date', 'Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status', 'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note', 'Order Ready At', 'Pallets Packed', 'Pallets Final', 'DN #', 'ARN', 'Ship Kind']);
 });
 
 test('reports: floor history from the Scan Log per order, activity in range, floor orders missing from intake', () => {
@@ -1191,40 +1194,151 @@ test('WMS pull: ONUS style — POST body startRow/endRow, plain-array answer, SH
     assert.equal(n, 5, 'one batch of 5 asked for, no more');
 });
 
-test('LTL: the SPK on the printed pick list is kept on its DN, filled on orders already here, and found by a scan', () => {
-    const wms = [
-        { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
-        { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK2', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
-        { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK3', carrier_name: 'UPS Ground', outbound_status: 'ALLOCATED', owner_name: 'A' },
-        { outbound_no: 'DN4', pickinglist_no_byproduct: '-', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
-        { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK5', carrier_name: 'Saia', outbound_status: 'SHIPPED', owner_name: 'A' }];
-    const { call, sheets } = wmsGs((url, o) => { const b = JSON.parse(o.payload); return { code: 200, body: wms.slice(b.startRow, b.endRow) }; });
-    call('upsertOrders', [[
-        { orderNumber: 'DN1', customer: 'Mine', pallets: 4, notes: 'keep' },
-        { orderNumber: 'DN2', customer: 'Mine', pickList: 'spk-old ' },
-        { orderNumber: 'DN5', customer: 'Mine' },
-        { orderNumber: 'SPK3', customer: 'Mine', pickList: 'SPK3' }], { enteredBy: 'Amy' }]);
-    const get = n => call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === n);
-    assert.equal(get('DN2').pickList, 'SPK-OLD', 'stored the way it is scanned');
-    assert.equal(get('SPK3').pickList, '', 'not kept twice on an order named by its pick list');
-    call('wmsPullSaveConfig', [{ url: 'https://x.example.com/q', method: 'POST', auth: 'bearer', paging: 'rows', pageSize: '50', body: '{}', skipField: 'outbound_status', skipValues: 'SHIPPED' }, 't']);
-    const row = JSON.stringify(sheets.get('Orders').rows[1].slice(0, -1));
-    assert.equal(call('wmsPullFetch', [{ test: true }]).pickListsFilled, undefined);
-    assert.equal(get('DN1').pickList, '', 'Test connection writes nothing');
+const SPK_WMS = [
+    { outbound_no: 'DN1', pickinglist_no_byproduct: 'SPK1', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A', reference_no2: 'arn-1' },
+    { outbound_no: 'DN2', pickinglist_no_byproduct: 'SPK2', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A', reference_no2: 'ARN2' },
+    { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK3', carrier_name: 'UPS Ground', outbound_status: 'ALLOCATED', owner_name: 'A', reference_no2: 'ARN3', ttl_box: 2 },
+    { outbound_no: 'DN3B', pickinglist_no_byproduct: 'SPK3', carrier_name: 'UPS Ground', outbound_status: 'ALLOCATED', owner_name: 'A', reference_no2: 'ARN3B', ttl_box: 3 },
+    { outbound_no: 'DN4', pickinglist_no_byproduct: '-', carrier_name: 'Saia', outbound_status: 'ALLOCATED', owner_name: 'A' },
+    { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK5', carrier_name: 'Saia', outbound_status: 'SHIPPED', owner_name: 'A' },
+    { outbound_no: 'DN6', pickinglist_no_byproduct: 'SPK6', carrier_name: '', outbound_status: 'ALLOCATED', owner_name: 'A', reference_no2: '0012345' },
+    { outbound_no: 'DN6X', pickinglist_no_byproduct: 'SPK6', carrier_name: '', outbound_status: 'CANCELLED', owner_name: 'A' }];
+function spkGs() {
+    const gs = wmsGs((url, o) => { const b = JSON.parse(o.payload); return { code: 200, body: SPK_WMS.slice(b.startRow, b.endRow) }; });
+    gs.setup = () => gs.call('wmsPullSaveConfig', [{ url: 'https://x.example.com/q', method: 'POST', auth: 'bearer', paging: 'rows', pageSize: '50', body: '{}', skipField: 'outbound_status', skipValues: 'SHIPPED, CANCELLED' }, 't']);
+    gs.get = n => gs.call('listOrders', [{ days: 0 }]).orders.find(o => o.orderNumber === n);
+    return gs;
+}
+
+test('WMS pull: every pick list comes in under its SPK, with its DNs, ARNs and kind', () => {
+    const { call, setup, get } = spkGs();
+    setup();
     const r = call('wmsPullFetch', [{}]);
-    assert.equal(r.pickListsFilled, 2);
-    assert.deepEqual(r.records.map(x => [x.order_number, x.pick_list_no]), [['DN1', 'SPK1'], ['DN2', 'SPK2'], ['SPK3', '']]);
-    assert.equal(get('DN1').pickList, 'SPK1');
-    assert.equal(get('DN2').pickList, 'SPK2', 'the WMS number wins: it is the one on the paper');
-    assert.equal(JSON.stringify(sheets.get('Orders').rows[1].slice(0, -1)), row, 'nothing else on the order changed');
-    assert.equal(call('wmsPullFetch', [{}]).pickListsFilled, 0);
-    assert.equal(call('wmsSyncShipped', []).pickListsFilled, 1, 'Check WMS shipped reads shipped ones too');
-    assert.equal(get('DN5').pickList, 'SPK5');
-    // The printed list comes back to the office: its barcode is the SPK
-    assert.equal(call('setPickStatus', ['DN1', 'picking', 'Amy', null, 'Jo']).ok, true);
-    const back = call('setPicklistBack', ['SPK1', 'Amy']);
-    assert.equal(back.id, 'DN1', back.error);
-    assert.equal(call('setPicklistBack', ['SPK-NONE', 'Amy']).notAssigned, true);
+    assert.deepEqual(r.records.map(x => [x.order_number, x.dn_no, x.arn_no, x.ship_kind]), [
+        ['SPK1', 'DN1', 'ARN-1', 'Regular'], ['SPK2', 'DN2', 'ARN2', 'Regular'], ['SPK3', 'DN3, DN3B', 'ARN3, ARN3B', 'Small parcel'], ['SPK6', 'DN6', '0012345', 'Regular']]);
+    assert.equal(r.records[2].ttl_box, 5);
+    call('upsertOrders', [r.records.map(x => ({ orderNumber: x.order_number, customer: 'A', carrier: x.carrier_name, dn: x.dn_no, arn: x.arn_no, shipKind: x.ship_kind })), { enteredBy: 'Amy', wmsPull: true }]);
+    assert.equal(get('SPK1').shipDate, '', 'LTL under an SPK gets no small parcel pickup date');
+    assert.notEqual(get('SPK3').shipDate, '', 'small parcel still does');
+    // A file that still goes by the DN never makes a second order
+    let u = call('upsertOrders', [[{ orderNumber: 'dn1', customer: 'A', notes: 'from file' }], { enteredBy: 'Amy' }]);
+    assert.deepEqual([u.inserted, u.updated, get('SPK1').notes], [0, 1, 'from file']);
+    u = call('upsertOrders', [[{ orderNumber: 'DN3B', customer: 'A', cartons: 1 }], { enteredBy: 'Amy' }]);
+    assert.equal(u.errors.length, 1, 'one of several DNs must not overwrite the whole pick list');
+    assert.match(call('wmsExplain', ['DN1']).rows[0].reasons.join(), /already in Order Intake/);
+});
+
+test('An SPK typed with a freight carrier is not small parcel; an old SPK without a kind still is', () => {
+    const { call, get } = spkGs();
+    call('upsertOrders', [[{ orderNumber: 'SPK70', customer: 'A', carrier: 'Saia' }, { orderNumber: 'SPK71', customer: 'A', carrier: 'UPS' }, { orderNumber: 'SPK72', customer: 'A' }], { enteredBy: 'Amy' }]);
+    assert.deepEqual(['SPK70', 'SPK71', 'SPK72'].map(n => [get(n).shipKind, !!get(n).shipDate]), [['Regular', false], ['Small parcel', true], ['', true]]);
+});
+
+test('Change DN to SPK: orders, board, pick plan, statuses and combined parcels change together; old pages cannot bring the DN back', () => {
+    const { call: cs, setup, get, sheets } = spkGs();
+    const FLOOR = ['saveBoardState', 'loadBoardState', 'logScanEvents', 'setFinalPallets'];   // not open to the CS code
+    const call = (fn, args) => cs(fn, args, FLOOR.includes(fn) ? 'secret-1' : 'cs-1');
+    setup();
+    call('upsertOrders', [[
+        { orderNumber: 'DN1', customer: 'Mine', pallets: 4, notes: 'keep', carrier: 'Saia' },
+        { orderNumber: 'DN2', customer: 'Mine', carrier: 'Saia' }, { orderNumber: 'SPK2', customer: 'Already' },
+        { orderNumber: 'DN3', customer: 'Part of a parcel list' }, { orderNumber: 'DN4', customer: 'No list yet' },
+        { orderNumber: 'DN5', customer: 'Shipped', carrier: 'Saia' }, { orderNumber: 'DN6', customer: 'Parcel', carrier: 'UPS', cartons: 7 }, { orderNumber: 'PO-OTHER', customer: 'Other WMS' }], { enteredBy: 'Amy' }]);
+    const pcl = call('combineParcel', [{ orderNumber: 'DN6', carrier: 'UPS', cartons: 7, by: 'Lee' }]).pallet.orderNumber;
+    const pal = (id, ord, extra = {}) => Object.assign({ id, slp: ord + '-01', orderNumber: ord, columnId: 'c1', carrier: 'Saia', createdAt: Date.now(), history: [] }, extra);
+    const board = { columns: [{ id: 'c1', name: 'S01', capacity: 9 }], docks: [], carriers: [], pallets: [pal('p1', 'DN1'), pal('p2', 'PO-OTHER')], shippedPallets: [pal('p5', 'DN5', { shippedAt: Date.now() })] };
+    const t0 = call('saveBoardState', [JSON.stringify(board), '']).updatedAt;
+    call('logScanEvents', [[{ id: 'e1', time: Date.now(), action: 'SCAN', slp: 'DN1-01', orderNumber: 'DN1', toLane: 'S01' }]]);
+    call('setPickStatus', ['DN1#2', 'picking', 'Amy', null, 'Jo']);
+    const day = new Date().toISOString().slice(0, 10);
+    const list = (id, ord) => ({ id, pl: ord + '-2', order: ord, part: 2, parts: 2, cartons: 5, group: 'etek', lane: 'ltl' });
+    call('savePickPlan', [{ day, version: '1.39', lists: [list('DN1#2', 'DN1')], arranged: ['DN1', 'PO-OTHER'], adjust: { DN1: { picker: 'Jo' } } }, 'Lee']);
+
+    const see = call('wmsSwitchToSpk', [{ apply: false }]);
+    assert.deepEqual(see.changes.map(c => c.dn + '>' + c.spk), ['DN1>SPK1', 'DN5>SPK5', 'DN6>SPK6']);
+    assert.deepEqual(see.check.map(c => c.dn), ['DN2', 'DN3'], 'an SPK already here, and one that has other DNs, are left to a person');
+    assert.equal(see.openNotFound, 1, 'DN4 has no pick list yet');
+    assert.ok(get('DN1') && !get('SPK1'), 'looking changes nothing');
+    assert.equal(call('wmsSwitchToSpk', [{ apply: true }]).needName, true);
+
+    const done = call('wmsSwitchToSpk', [{ apply: true, by: 'Amy' }]);
+    assert.equal(done.ok, true, done.error);
+    assert.deepEqual([done.changes.length, done.pallets, done.lists, done.warning], [3, 2, 1, '']);
+    assert.equal(done.backups.length, 3);
+    const copy = sheets.get(done.backups.find(n => n.startsWith('Orders')));
+    assert.equal(copy.rows[1][0], 'DN1', 'the copy has the old number');
+    const o = get('SPK1');
+    assert.deepEqual([o.dn, o.arn, o.shipKind, o.notes, o.pallets, o.customer], ['DN1', 'ARN-1', 'Regular', 'keep', 4, 'Mine']);
+    assert.equal(get('DN1'), undefined);
+    assert.equal(get(pcl).combinedOrders, 'SPK6: 7');
+    assert.equal(get('PO-OTHER').dn, '', 'orders of another WMS are untouched');
+    const now = () => JSON.parse(call('loadBoardState', []).stateJson);
+    assert.deepEqual(now().pallets.map(p => [p.orderNumber, p.slp]), [['SPK1', 'DN1-01'], ['PO-OTHER', 'PO-OTHER-01']], 'the printed label stays');
+    assert.equal(now().shippedPallets[0].orderNumber, 'SPK5');
+    assert.equal(get('SPK1').palletsOnFloor, 1);
+    let plan = call('loadPickPlan', []);
+    assert.deepEqual(Object.keys(plan.status), ['SPK1#2']);
+    assert.deepEqual([plan.plan.lists[0].id, plan.plan.lists[0].pl, plan.plan.lists[0].order, plan.plan.arranged[0], plan.plan.adjust.SPK1.picker], ['SPK1#2', 'SPK1-2', 'SPK1', 'SPK1', 'Jo']);
+
+    // Pages that were open during the change still send the DN
+    const cur = call('loadBoardState', []).updatedAt;
+    assert.notEqual(cur, t0);
+    board.pallets[0].dockNumber = 'DOCK-01';
+    assert.equal(call('saveBoardState', [JSON.stringify(board), cur]).ok, true);
+    assert.deepEqual(now().pallets.map(p => [p.orderNumber, p.dockNumber || '']), [['SPK1', 'DOCK-01'], ['PO-OTHER', '']]);
+    assert.deepEqual(Object.keys(call('setPickStatus', ['DN1#2', 'picked', 'Amy']).status), ['SPK1#2']);
+    call('savePickPlan', [{ day, version: '1.39', lists: [list('DN1#2', 'DN1')], arranged: ['DN1'] }, 'Lee']);
+    plan = call('loadPickPlan', []);
+    assert.equal(plan.plan.lists[0].id, 'SPK1#2');
+    assert.equal(call('setFinalPallets', ['DN1', 3]).ok, true);
+    assert.equal(get('SPK1').palletsFinal, 3);
+
+    // The report joins what was scanned under the DN
+    const rep = call('reportData', [{ from: new Date(Date.now() - 864e5).toISOString(), to: new Date(Date.now() + 1000).toISOString() }]);
+    assert.ok(rep.floor.SPK1 && rep.floor.SPK1.scanned === 1 && !rep.floorOnly.some(x => x.orderNumber === 'DN1'));
+    // Running it again changes nothing, and a pull doesn't bring them in twice
+    const again = call('wmsSwitchToSpk', [{ apply: true, by: 'Amy' }]);
+    assert.deepEqual([again.changes.length, again.pallets, again.lists, again.backups.length], [0, 0, 0, 0]);
+    const have = new Set(call('listOrders', [{ days: 0 }]).orders.map(x => x.orderNumber));
+    assert.deepEqual(call('wmsPullFetch', [{}]).records.map(x => x.order_number).filter(n => !have.has(n)), []);
+    assert.equal(call('wmsSyncShipped', []).ok, true);
+    assert.equal(get('SPK5').wmsStatus, 'SHIPPED');
+    // The printed list comes back: SPK, or the DN typed
+    assert.equal(call('setPicklistBack', ['SPK1#2', 'Amy']).id, 'SPK1#2');
+});
+
+test('DN and ARN are filled on orders already here, nothing else; Test connection writes nothing', () => {
+    const { call, setup, get, sheets } = spkGs();
+    call('upsertOrders', [[{ orderNumber: 'SPK3', customer: 'Old', carrier: 'UPS', shipDate: '2027-01-05' }, { orderNumber: 'DN1', customer: 'Old' }], { enteredBy: 'Amy' }]);
+    setup();
+    call('wmsPullFetch', [{ test: true }]);
+    assert.equal(get('SPK3').dn, '');
+    const row = JSON.stringify(sheets.get('Orders').rows[1].slice(0, -3));
+    assert.equal(call('wmsPullFetch', [{}]).numbersFilled, 2);
+    assert.deepEqual([get('SPK3').dn, get('SPK3').arn, get('DN1').arn, get('DN1').dn], ['DN3, DN3B', 'ARN3, ARN3B', 'ARN-1', '']);
+    assert.equal(JSON.stringify(sheets.get('Orders').rows[1].slice(0, -3)), row);
+    assert.equal(call('wmsPullFetch', [{}]).numbersFilled, 0);
+    assert.equal(call('wmsSyncShipped', []).stillDn, 1);
+});
+
+test('Carriers from the label report: matched by ARN only, blank ones filled, the rest left to a person', () => {
+    const { call, get } = spkGs();
+    call('upsertOrders', [[
+        { orderNumber: 'SPK1', customer: 'A', arn: '0012345' }, { orderNumber: 'SPK2', customer: 'A', arn: 'ARN 2', carrier: 'Saia', scac: 'SAIA' },
+        { orderNumber: 'SPK3', customer: 'A', arn: 'A3, B3' }, { orderNumber: 'SPK4', customer: 'A', arn: 'A4', carrier: 'ups' },
+        { orderNumber: 'SPK5', customer: 'A', refType: 'ARN#', reference: 'A5' }, { orderNumber: 'SPK6', customer: 'A', refType: 'PO#', reference: 'A6' },
+        { orderNumber: 'SPK7', customer: 'A', arn: 'A7', status: 'Cancelled' }, { orderNumber: 'SPK8', customer: 'A', arn: '12345' }], { enteredBy: 'Amy' }]);
+    const items = [{ arn: 12345, carrier: 'FedEx' }, { arn: 'arn2', carrier: 'UPS' }, { arn: 'A3', carrier: 'UPS' }, { arn: 'B3', carrier: 'FedEx' }, { arn: 'A4', carrier: 'UPS' },
+        { arn: 'A5', carrier: 'USPS' }, { arn: 'A6', carrier: 'UPS' }, { arn: 'A7', carrier: 'UPS' }, { arn: '', carrier: 'UPS' }];
+    const see = call('fillCarriersByArn', [items, { apply: false }]);
+    assert.deepEqual(see.fills.map(f => f.orderNumber + '=' + f.carrier), ['SPK1=FedEx', 'SPK5=USPS', 'SPK8=FedEx'], 'one ARN can be on several orders');
+    assert.deepEqual([see.replaces.map(f => f.orderNumber), see.check.map(f => f.orderNumber), see.same, see.cancelled, see.notFound], [['SPK2'], ['SPK3'], 1, 1, ['A6']]);
+    assert.equal(get('SPK1').carrier, '');
+    assert.equal(call('fillCarriersByArn', [items, { apply: true }]).needName, true);
+    assert.equal(call('fillCarriersByArn', [items, { apply: true, by: 'Amy' }]).updated, 3);
+    assert.deepEqual(['SPK1', 'SPK2', 'SPK3', 'SPK5', 'SPK6', 'SPK7'].map(n => get(n).carrier), ['FedEx', 'Saia', '', 'USPS', '', '']);
+    assert.equal(call('fillCarriersByArn', [items, { apply: true, replace: true, by: 'Amy' }]).updated, 1);
+    assert.deepEqual([get('SPK2').carrier, get('SPK2').scac], ['UPS', '']);
 });
 
 function onusFake(outbound, tasks, calls = []) {
@@ -1265,7 +1379,8 @@ test('WMS pickers: outbound pick list = task group_no; only PICKING tasks; no ta
     const by = Object.fromEntries(r.records.map(x => [x.outbound_no, x]));
     assert.equal(by.DN1['picker_name'], 'Maria L');
     assert.equal(by.DN1['picker_id'], '77');
-    assert.equal(by.DN2['picker_name'], 'Maria L', 'one task → many outbound records');
+    assert.equal(by.DN2, undefined, 'same pick list: one order');
+    assert.deepEqual([by.DN1.order_number, by.DN1.dn_no], ['SPK1', 'DN1, DN2']);
     assert.equal(by.DN3['picker_name'], '', 'unassigned: no other user is used instead');
     assert.equal(by.DN4, undefined, 'not committed (no picking task): left out until it is');
     assert.equal(by.DN1.committed_at, '2026-11-24T17:05:00+00:00', 'committed time kept as the WMS gives it');
@@ -1369,12 +1484,12 @@ test('WMS login: no token → lists field names only; failed sign-ins are limite
     assert.match(call('wmsLogin', ['u', 'p']).error, /Too many failed WMS sign-ins/);
 });
 
-test('WMS pull: small parcel orders use the pick list number (SPK…) as Order #, regular orders the DN', () => {
+test('WMS pull: small parcel and regular orders use the pick list number (SPK…) as Order #, DNs kept', () => {
     const outbound = [
         { outbound_no: 'DN100', pickinglist_no_byproduct: 'SPK7', carrier_name: 'UPS Ground', ttl_box: 3, ttl_pallet: 1, po_no: 'PO-1', ship_no_later: '2026-11-30', outbound_status: 'ALLOCATED' },
         { outbound_no: 'DN101', pickinglist_no_byproduct: 'SPK7', carrier_name: 'UPS Ground', ttl_box: '2', ttl_pallet: 0, po_no: 'PO-2', ship_no_later: '2026-11-28', outbound_status: 'ALLOCATED' },
-        { outbound_no: 'DN102', pickinglist_no_byproduct: 'SPK8', carrier_name: 'Saia', ttl_box: 40, ttl_pallet: 4, outbound_status: 'ALLOCATED' },      // LTL: DN
-        { outbound_no: 'DN103', pickinglist_no_byproduct: 'SPK9', carrier_name: 'FedEx Freight', ttl_pallet: 2, outbound_status: 'ALLOCATED' },  // freight: DN
+        { outbound_no: 'DN102', pickinglist_no_byproduct: 'SPK8', carrier_name: 'Saia', ttl_box: 40, ttl_pallet: 4, outbound_status: 'ALLOCATED' },      // LTL
+        { outbound_no: 'DN103', pickinglist_no_byproduct: 'SPK9', carrier_name: 'FedEx Freight', ttl_pallet: 2, outbound_status: 'ALLOCATED' },  // freight
         { outbound_no: 'DN104', pickinglist_no_byproduct: null, ship_method: 'USPS Priority', outbound_status: 'ALLOCATED' },   // no pick list yet: later
         { outbound_no: 'DN105', pickinglist_no_byproduct: 'SPK10', carrier_name: 'DHL', outbound_status: 'ALLOCATED' },          // DN already in Order Intake
         { outbound_no: 'DN106', pickinglist_no_byproduct: 'SPK11', carrier_name: 'FedEx', outbound_status: 'ALLOCATED' }
@@ -1385,16 +1500,17 @@ test('WMS pull: small parcel orders use the pick list number (SPK…) as Order #
     call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
     const r = call('wmsPullFetch', [{}]);
     assert.equal(r.ok, true, r.error);
-    assert.deepEqual(r.records.map(x => x.order_number), ['SPK7', 'DN102', 'DN103', 'SPK11']);
+    assert.deepEqual(r.records.map(x => x.order_number), ['SPK7', 'SPK8', 'SPK9', 'SPK11']);
+    assert.deepEqual(r.records.map(x => x.ship_kind), ['Small parcel', 'Regular', 'Regular', 'Small parcel']);
     const spk7 = r.records[0];
-    assert.equal(spk7.parcel_dns, 'DNs: DN100, DN101');
+    assert.equal(spk7.dn_no, 'DN100, DN101');
     assert.equal(spk7.ttl_box, 5);
     assert.equal(spk7.ttl_pallet, 1);
     assert.equal(spk7.po_no, 'PO-1, PO-2');
     assert.equal(spk7.ship_no_later, '2026-11-28', 'earliest ship-by date');
     assert.equal(spk7.picker_name, 'Maria L');
     assert.equal(spk7.outbound_no, 'DN100', 'original fields kept');
-    assert.deepEqual(r.parcel, { parcelOrders: 2, parcelDns: 3, waitingForPickList: 0, alreadyAsDn: 1 });
+    assert.deepEqual(r.parcel, { pickLists: 4, dns: 5, parcelOrders: 2, waitingForPickList: 0, alreadyAsDn: 1, regularSeveralDns: [] });
     assert.equal(r.pickers.notCommitted, 1, 'DN104 has no pick list = not committed yet');
     assert.equal(spk7.committed_at, '2026-11-20 09:00:00', 'release date = the pick list task created_at, unchanged');
     assert.ok(r.keys.includes('order_number'));
@@ -1402,9 +1518,10 @@ test('WMS pull: small parcel orders use the pick list number (SPK…) as Order #
     assert.ok(fetchBatches[0].some(u => u.includes('/task/')) && fetchBatches[0].some(u => u.includes('/outbound/')), JSON.stringify(fetchBatches[0]));
     assert.equal(typeof r.seconds.total, 'number');
     // Fill missing pickers matches small parcel orders by their SPK number
+    call('upsertOrders', [[{ orderNumber: 'DN101', customer: 'Acme' }], { enteredBy: 'Amy' }]);   // still under its DN: gets the picker too
     const before = JSON.stringify(sheets.get('Orders').rows[1]);
     const fill = call('wmsFillPickers', [{ apply: false }]);
-    assert.deepEqual(fill.fills, [{ orderNumber: 'SPK11', picker: 'Kim' }]);
+    assert.deepEqual(fill.fills, [{ orderNumber: 'SPK11', picker: 'Kim' }, { orderNumber: 'DN101', picker: 'Maria L' }]);
     assert.equal(JSON.stringify(sheets.get('Orders').rows[1]), before);
 });
 
@@ -1447,7 +1564,7 @@ test('WMS pull: an order with no pick list (not committed) never comes in; parce
         { outbound_no: 'DN2', pickinglist_no_byproduct: '', carrier_name: 'Saia', outbound_status: 'ALLOCATED' },                   // regular, not committed
         { outbound_no: 'DN3', pickinglist_no_byproduct: 'SPK3', scac: 'FDEG', outbound_status: 'ALLOCATED' },                       // FedEx by SCAC
         { outbound_no: 'DN4', pickinglist_no_byproduct: 'SPK4', carrier_name: 'UPS_GROUND', outbound_status: 'ALLOCATED' },
-        { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK5', carrier_name: 'UPS-Freight', scac: 'UPGF', outbound_status: 'ALLOCATED' },  // freight: DN
+        { outbound_no: 'DN5', pickinglist_no_byproduct: 'SPK5', carrier_name: 'UPS-Freight', scac: 'UPGF', outbound_status: 'ALLOCATED' },  // freight
         { outbound_no: 'DN6', pickinglist_no_byproduct: 'SPK6', carrier_name: 'Saia', outbound_status: 'ALLOCATED' }
     ];
     // Without the task API too: the blank pick list alone leaves them out
@@ -1456,7 +1573,8 @@ test('WMS pull: an order with no pick list (not committed) never comes in; parce
     call('wmsPullSaveConfig', [cfg, 'tok']);
     const r = call('wmsPullFetch', [{}]);
     assert.equal(r.ok, true, r.error);
-    assert.deepEqual(r.records.map(x => x.order_number), ['SPK3', 'SPK4', 'DN5', 'DN6']);
+    assert.deepEqual(r.records.map(x => x.order_number), ['SPK3', 'SPK4', 'SPK5', 'SPK6']);
+    assert.deepEqual(r.records.map(x => x.ship_kind), ['Small parcel', 'Small parcel', 'Regular', 'Regular']);
     assert.equal(r.notCommitted, 2);
 });
 
@@ -1474,7 +1592,7 @@ test('WMS pull: a drop ship order with the pick list missing or a placeholder ("
         call('wmsPullSaveConfig', [Object.assign({}, ONUS_CFG, { taskUrl }), 'tok']);
         const r = call('wmsPullFetch', [{}]);
         assert.equal(r.ok, true, r.error);
-        assert.deepEqual(r.records.map(x => x.order_number), ['DN10'], 'task API ' + (taskUrl ? 'set' : 'blank'));
+        assert.deepEqual(r.records.map(x => x.order_number), ['SPK10'], 'task API ' + (taskUrl ? 'set' : 'blank'));
         assert.equal(r.notCommitted, 4);
     }
 });
@@ -1491,8 +1609,9 @@ test('WMS pull: drop ship orders are small parcel — Order # is the SPK pick li
     call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
     const r = call('wmsPullFetch', [{}]);
     assert.equal(r.ok, true, r.error);
-    assert.deepEqual(r.records.map(x => x.order_number), ['SPK202611270050', 'DN2611273652']);
-    assert.equal(r.records[0].parcel_dns, 'DNs: DN2611273651, DN2611273148');
+    assert.deepEqual(r.records.map(x => x.order_number), ['SPK202611270050', 'SPK202611270060']);
+    assert.deepEqual(r.records.map(x => x.ship_kind), ['Small parcel', 'Regular']);
+    assert.equal(r.records[0].dn_no, 'DN2611273651, DN2611273148');
     assert.equal(r.records[0].ttl_pallet, 3);
 });
 
@@ -1633,10 +1752,10 @@ test('wmsExplain: says why a DN / pick list is not pulled, or which Order # it w
     assert.equal(nt.wouldImport, true);
     assert.equal(nt.task, null);
     assert.equal(nt.orderNumber, 'SPK8');
-    // Fine: would come in under its DN
+    // Fine: would come in under its SPK
     const ok = call('wmsExplain', ['SPK9']).rows[0];
     assert.equal(ok.wouldImport, true);
-    assert.equal(ok.orderNumber, 'DN9');
+    assert.equal(ok.orderNumber, 'SPK9');
     // Shipped: left out by the rule
     assert.match(call('wmsExplain', ['DN10']).rows[0].reasons.join(' '), /SHIPPED/);
     // Not sent by the WMS at all; OB number also works
@@ -1658,7 +1777,7 @@ test('WMS pull: a pick list without a picking task or picker still comes in; the
     call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
     const r = call('wmsPullFetch', [{}]);
     assert.equal(r.ok, true, r.error);
-    assert.deepEqual(r.records.map(x => x.order_number), ['SPK202611300121', 'DN2']);
+    assert.deepEqual(r.records.map(x => x.order_number), ['SPK202611300121', 'SPK5']);
     assert.equal(r.records[0].picker_name, '');
     assert.equal(r.records[0].committed_at, '', 'no task: release date is set at import');
     assert.equal(r.records[1].committed_at, '2026-11-30 10:00:00');
@@ -1677,11 +1796,11 @@ test('WMS pull: created date range (warehouse day); a pick list stays whole; no 
     call('wmsPullSaveConfig', [ONUS_CFG, 'tok']);
     const r = call('wmsPullFetch', [{ createdFrom: '2026-11-29', createdTo: '2026-11-30' }]);
     assert.equal(r.ok, true, r.error);
-    assert.deepEqual(r.records.map(x => x.order_number), ['DN1', 'DN2', 'SPK9']);
-    assert.equal(r.records[2].parcel_dns, 'DNs: DN4, DN5', 'the pick list stays whole');
+    assert.deepEqual(r.records.map(x => x.order_number), ['SPK1', 'SPK2', 'SPK9']);
+    assert.equal(r.records[2].dn_no, 'DN4, DN5', 'the pick list stays whole');
     assert.equal(r.created.outOfRange, 1);
     // Only today: the 9pm-yesterday (Pacific) order is out
-    assert.deepEqual(call('wmsPullFetch', [{ createdFrom: '2026-11-30', createdTo: '2026-11-30' }]).records.map(x => x.order_number), ['DN1', 'SPK9']);
+    assert.deepEqual(call('wmsPullFetch', [{ createdFrom: '2026-11-30', createdTo: '2026-11-30' }]).records.map(x => x.order_number), ['SPK1', 'SPK9']);
     // No range: everything
     assert.equal(call('wmsPullFetch', [{}]).records.length, 4);
     // A WMS without created_at: the range isn't applied

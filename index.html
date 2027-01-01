@@ -1762,7 +1762,7 @@
             <div class="p-4 space-y-3 max-h-[80vh] overflow-y-auto">
                 <label class="flex items-start gap-2 text-xs font-bold text-slate-700 bg-violet-50 border border-violet-200 rounded-xl px-3 py-2 cursor-pointer select-none">
                     <input type="checkbox" id="ship-today-parcel" class="mt-0.5 w-4 h-4 accent-violet-600 cursor-pointer" onchange="setShipTodayParcel(this.checked)">
-                    <span>Small parcel orders — also remind me of <b>late</b> small parcel orders (SPK… / P numbers, drop ship, UPS · FedEx · USPS · DHL) that haven't shipped<span class="block font-normal text-slate-500">Shared: every staging device and the TV dashboard follow this. Today's small parcel orders are not listed.</span></span>
+                    <span>Small parcel orders — also remind me of <b>late</b> small parcel orders (small parcel pick lists, drop ship, UPS · FedEx · USPS · DHL) that haven't shipped<span class="block font-normal text-slate-500">Shared: every staging device and the TV dashboard follow this. Today's small parcel orders are not listed.</span></span>
                 </label>
                 <div id="ship-today-summary" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
                 <div id="ship-today-list" class="space-y-1.5"></div>
@@ -3724,8 +3724,8 @@
             syncDatalistsAndCarrierDropdown(orderSlpMap);
             syncFilterBanners();
 
-            const q = searchQuery.trim() && orderOfPickList(searchQuery) !== normalizeOrderNumber(searchQuery)
-                ? orderOfPickList(searchQuery).toLowerCase() : searchQuery.trim().toLowerCase();   // an SPK finds its DN's pallets
+            const q = searchQuery.trim() && orderOfDn(searchQuery) !== normalizeOrderNumber(searchQuery)
+                ? orderOfDn(searchQuery).toLowerCase() : searchQuery.trim().toLowerCase();   // a DN finds its order's pallets
             const carrierFilter = selectedCarrierFilter.trim().toLowerCase();
 
             const searchActive = Boolean(q || carrierFilter || filterDoubleStackedOnly);
@@ -4242,16 +4242,18 @@
         const extraSpotsOf = col => (!isParcelLaneCol(col) || isLoadingLane(col) ? 0 : Number.isInteger(col.extraSpots) ? Math.max(0, Math.min(10, col.extraSpots)) : PARCEL_EXTRA_SPOTS);
         /** The same, for this carrier's pallets: 0 when the lane holds another carrier. */
         const laneExtraFor = (col, carrier) => (carrier && !parcelLaneHasOtherCarrier(col, carrier) ? extraSpotsOf(col) : 0);
-        /** Small parcel shipment: a parcel carrier, a pick list number (SPK… / P + digits) or a drop ship order in Order Intake. */
+        /** Pick list numbers that are small parcel: P + digits, and SPK… unless the WMS says Regular (LTL). Not in Order Intake: a freight carrier says so. */
+        const isParcelNumber = (ord, o, carrier = '') => /^P\d/i.test(ord || '') || (/^SPK/i.test(ord || '') && (o ? o.shipKind !== 'Regular' : !String(carrier || '').trim()));
+        /** Small parcel shipment: a parcel carrier, a small parcel pick list number or a drop ship order in Order Intake. */
         function isParcelShipment(ord, carrier = '') {
             if (isSmallParcelCarrier(carrierForOrder(ord, carrier))) return true;
-            if (/^SPK|^P\d/i.test(ord || '')) return true;
             const intake = ord && ord !== 'UNASSIGNED' && typeof findIntakeOrder === 'function' ? findIntakeOrder(ord) : null;
+            if (isParcelNumber(ord, intake, carrier)) return true;
             return Boolean(intake && isSmallParcelOrder(intake, ord));
         }
         /** Parcel carrier of a pallet on the floor ('' = not parcel or carrier unknown). */
         const palletParcelCarrier = p => parcelCarrierKey(carrierForOrder(normalizeOrderNumber(p.orderNumber), p.carrier));
-        const isParcelPallet = (p, col) => Boolean(palletParcelCarrier(p) || /^SPK|^P\d/i.test(normalizeOrderNumber(p.orderNumber)) || (isParcelLaneCol(col) && !String(p.carrier || '').trim()));
+        const isParcelPallet = (p, col) => Boolean(palletParcelCarrier(p) || isParcelNumber(normalizeOrderNumber(p.orderNumber), findIntakeOrder(normalizeOrderNumber(p.orderNumber)), p.carrier) || (isParcelLaneCol(col) && !String(p.carrier || '').trim()));
         /** Parcel carriers staged in a lane. */
         function laneParcelCarriers(col) {
             return [...new Set(appState.pallets.filter(p => p.columnId === col.id && isParcelPallet(p, col)).map(p => palletParcelCarrier(p) || 'Parcel'))];
@@ -4635,29 +4637,30 @@
             return true;
         }
 
-        // ---- LTL: the printed pick list only has the WMS number (SPK…), the order here is its DN ----
-        /** The Order # (DN) of a scanned SPK; the number itself when it is an order already, isn't known, or isn't clear. */
-        function orderOfPickList(raw) {
+        // ---- Orders go by the pick list number (SPK…) printed as the barcode; a DN still finds its order ----
+        const dnsOf = o => String((o && o.dn) || '').split(/[;,]\s*/).map(normalizeOrderNumber).filter(Boolean);
+        /** The Order # (SPK) of a scanned or typed DN; the number itself when it is an order already, isn't known, or isn't clear. */
+        function orderOfDn(raw) {
             const key = normalizeOrderNumber(raw || '');
             if (!String(raw || '').trim() || intakeOrders.some(o => normalizeOrderNumber(o.orderNumber) === key)) return key;
-            const hits = intakeOrders.filter(o => o.pickList && normalizeOrderNumber(o.pickList) === key);
+            const hits = intakeOrders.filter(o => o.dn && dnsOf(o).includes(key));
             const open = hits.filter(o => o.status !== 'Cancelled'), pick = open.length ? open : hits;
             return pick.length === 1 ? normalizeOrderNumber(pick[0].orderNumber) : key;
         }
-        /** An SPK in an order box becomes its DN. True when it was changed. */
-        function swapPickList(inp, changed) {
-            const spk = normalizeOrderNumber(inp ? inp.value : ''), dn = inp && inp.value.trim() ? orderOfPickList(inp.value) : spk;
+        /** A DN in an order box becomes its SPK. True when it was changed. */
+        function swapDn(inp, changed) {
+            const dn = normalizeOrderNumber(inp ? inp.value : ''), spk = inp && inp.value.trim() ? orderOfDn(inp.value) : dn;
             if (dn === spk) return false;
-            inp.value = dn;
+            inp.value = spk;
             changed();
-            showToast(`${spk} = ${dn}`, 'info');
+            showToast(`${dn} = ${spk}`, 'info');
             return true;
         }
 
         /** Order scanned: a combined parcel fills in its pallets; anything else goes to the pallet count as before. */
         function orderScanned(orderId, countId, changed) {
             const inp = document.getElementById(orderId);
-            swapPickList(inp, changed);
+            swapDn(inp, changed);
             const asked = takeCarrierWindow(orderId, countId, changed);
             if (!asked) {
                 if (takeParcelGroup(orderId, countId, changed)) return;
@@ -4668,9 +4671,9 @@
             if (!raw.trim() || !(isParcelPalletNo(ord) || isParcelShipment(ord) || !findIntakeOrder(ord)) || Date.now() - intakeOrdersLoadedAt < 3000) return;
             loadIntakeOrders({ force: true, onDone: () => {
                 if (inp.value !== raw) return;
-                if (swapPickList(inp, changed)) return;
+                if (swapDn(inp, changed)) return;
                 if (/^SPK/.test(ord) && !findIntakeOrder(ord) && !isCancelledOrder(ord)) {
-                    showToast(`${ord} isn't in Order Intake. LTL: scan or type the DN instead.`, 'warning');
+                    showToast(`${ord} isn't in Order Intake yet. CS: press Pull orders in Order Intake.`, 'warning');
                     return;
                 }
                 if (!parcelGroupOf(raw)) return;
@@ -4740,7 +4743,7 @@
             const say = (text, bad) => { msg.textContent = text; msg.className = 'text-xs font-bold ' + (bad ? 'text-red-700' : 'text-emerald-700'); };
             const close = () => { m.remove(); pclCountScan = null; document.removeEventListener('keydown', onKey, true); };
             pclCountScan = raw => {
-                const x = orderOfPickList(raw), chip = [...m.querySelectorAll('[data-pcl-list]')].find(c => c.dataset.pclList === x);
+                const x = orderOfDn(raw), chip = [...m.querySelectorAll('[data-pcl-list]')].find(c => c.dataset.pclList === x);
                 playScanBeep(Boolean(chip));
                 if (!chip) { say(`${x} is NOT in this group. Take it out.`, true); return; }
                 seen.add(x);
@@ -5124,7 +5127,7 @@
          * over the next lanes. No room anywhere → the usual over-capacity warning for the chosen lane.
          */
         function requestAddShipment({ orderNumber, count, columnId, carrier = '', destination = '', notes = '', doubleStacked = false, pclChecked = false, pclCounted = false }, onDone = null, onCancel = null) {
-            orderNumber = String(orderNumber || '').trim() ? orderOfPickList(orderNumber) : orderNumber;   // typed without Enter: still the DN
+            orderNumber = String(orderNumber || '').trim() ? orderOfDn(orderNumber) : orderNumber;   // a DN typed without Enter: still its order
             const ord = normalizeOrderNumber(orderNumber);
             if (!String(orderNumber || '').trim() || ord === 'UNASSIGNED') {
                 showToast('Scan or type the order number first.', 'warning');
@@ -5361,9 +5364,9 @@
             return isNaN(d) ? '' : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
         }
 
-        /** Small parcel: pick list order # (SPK… / P + digits), drop ship, or a UPS / FedEx / USPS / DHL carrier. */
+        /** Small parcel: a small parcel pick list number, drop ship, or a UPS / FedEx / USPS / DHL carrier. */
         function isSmallParcelOrder(o, ono) {
-            if (/^SPK|^P\d/i.test(ono)) return true;
+            if (isParcelNumber(ono, o)) return true;
             if (/^drop[\s_-]*ship/i.test(String(o.orderType || '').trim())) return true;
             return isSmallParcelCarrier(o.carrier);
         }
@@ -5751,7 +5754,7 @@
 
         function orderPickerMatches() {
             const q = String(document.getElementById('order-picker-search')?.value || '').trim().toLowerCase();
-            return availableIntakeOrders().filter(o => !q || [o.orderNumber, o.customer, o.carrier, o.reference, o.orderType, o.destination, o.picker, o.vrid, o.pickList]
+            return availableIntakeOrders().filter(o => !q || [o.orderNumber, o.customer, o.carrier, o.reference, o.orderType, o.destination, o.picker, o.vrid, o.dn, o.arn]
                 .some(v => String(v || '').toLowerCase().includes(q)));
         }
 
@@ -5785,7 +5788,7 @@
                         <div class="min-w-0">
                             <div class="flex items-center gap-2 flex-wrap">
                                 <span class="font-mono-code text-sm font-extrabold text-slate-900">${escapeHtml(o.orderNumber)}</span>
-                                ${o.pickList ? `<span class="font-mono-code text-[10px] font-bold text-slate-500">${escapeHtml(o.pickList)}</span>` : ''}
+                                ${o.dn ? `<span class="font-mono-code text-[10px] font-bold text-slate-500" title="${escapeHtml(o.dn)}">DN ${escapeHtml(dnsOf(o)[0])}${dnsOf(o).length > 1 ? ` +${dnsOf(o).length - 1}` : ''}</span>` : ''}
                                 ${o.orderType ? `<span class="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded">${escapeHtml(o.orderType)}</span>` : ''}
                                 ${o.reference ? `<span class="text-[10px] font-mono-code font-bold text-slate-500">${escapeHtml([o.refType, o.reference].filter(Boolean).join(' '))}</span>` : ''}
                             </div>
@@ -6081,7 +6084,7 @@
                             if (ordInp) ordInp.value = normalizeOrderNumber(decodedText);
                             refreshScannerModalBatchSummary();
                             playScanBeep(true);
-                            if (!parcelGroupOf(decodedText) && orderOfPickList(decodedText) === normalizeOrderNumber(decodedText)) showToast(`Order ${normalizeOrderNumber(decodedText)} scanned — enter the number of pallets`, 'info');
+                            if (!parcelGroupOf(decodedText) && orderOfDn(decodedText) === normalizeOrderNumber(decodedText)) showToast(`Order ${normalizeOrderNumber(decodedText)} scanned — enter the number of pallets`, 'info');
                             orderScanned('scanner-order-input', 'scanner-pallet-count', refreshScannerModalBatchSummary);
                         },
                         () => {}

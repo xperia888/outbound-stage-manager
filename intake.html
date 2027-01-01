@@ -503,7 +503,7 @@
         <div class="card">
             <div class="card-head">
                 <div class="toolbar">
-                    <input type="search" id="search" placeholder="Search order #, customer, lane, carrier…">
+                    <input type="search" id="search" placeholder="Search SPK, DN, ARN, customer, lane, carrier…">
                     <select id="status-filter" aria-label="Status">
                         <option value="open">Open (not shipped)</option>
                         <option value="waiting">Waiting for floor</option>
@@ -531,11 +531,15 @@
                     <span class="sub2" id="list-updated"></span>
                     <button type="button" class="btn" id="refresh-btn">↻ Refresh</button>
                     <button type="button" class="btn" id="wms-shipped-btn" title="Read each order's status from the WMS; orders the WMS shows shipped move to Shipped (nothing is deleted)">Check WMS shipped</button>
+                    <button type="button" class="btn" id="carrier-fill-btn" title="Read the shipping label report (ARN + carrier) and fill the Carrier of the orders with those ARNs">Fill carriers (ARN)…</button>
+                    <input type="file" id="carrier-file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>
+                    <button type="button" class="btn" id="export-xlsx-btn" title="Excel file with everything about the orders listed below: SPK, DN, ARN, carrier, dates, floor…">Export report</button>
                     <button type="button" class="btn" id="export-btn">Export CSV</button>
                     <button type="button" class="btn" id="select-btn" title="Select orders to delete (e.g. a batch imported by mistake)">☐ Select</button>
                     <button type="button" class="btn primary" id="new-btn">+ New Order</button>
                 </div>
             </div>
+            <div class="card-body hidden" id="carrier-fill"></div>
             <div class="bulk-bar hidden" id="bulk-bar">
                 <b id="bulk-count">0 selected</b>
                 <select id="bulk-batch" aria-label="Select an import batch"><option value="">Select an import batch…</option></select>
@@ -549,7 +553,7 @@
                 <table class="fit" id="orders-table">
                     <thead>
                         <tr>
-                            <th class="sel-col"><input type="checkbox" id="sel-all" aria-label="Select all shown" title="Select all shown"></th><th>Released</th><th>Order # / Type</th><th>Customer</th><th>Reference</th>
+                            <th class="sel-col"><input type="checkbox" id="sel-all" aria-label="Select all shown" title="Select all shown"></th><th>Released</th><th>Order # (SPK) / Type</th><th>DN #</th><th>Customer</th><th>Reference</th>
                             <th class="num">Plt / Ctn</th><th>Floor</th><th>Stage Lane</th><th>Picker</th><th>Carrier / VRID</th><th>Ready / Ship</th><th>Source</th>
                         </tr>
                     </thead>
@@ -643,9 +647,14 @@
                         </div>
                     </div>
                     <div class="field">
-                        <label for="f-pickList">Pick list # (SPK)</label>
-                        <input type="text" id="f-pickList" class="mono" placeholder="e.g. SPK202612310001" autocomplete="off">
-                        <div class="hint">On the printed pick list when Order # is the DN. Scanning it finds this order. Filled by a WMS pull</div>
+                        <label for="f-dn">DN #</label>
+                        <input type="text" id="f-dn" class="mono" placeholder="e.g. DN2612310001" autocomplete="off">
+                        <div class="hint">Delivery number(s) on this pick list, separated by commas. Filled by a WMS pull</div>
+                    </div>
+                    <div class="field">
+                        <label for="f-arn">ARN</label>
+                        <input type="text" id="f-arn" class="mono" autocomplete="off">
+                        <div class="hint">The shipping label report fills the carrier by this number. Filled by a WMS pull</div>
                     </div>
                     <div class="field">
                         <label for="f-scac">SCAC</label>
@@ -946,6 +955,7 @@
                         <button type="button" class="btn" id="wms-save-btn">Save settings</button>
                         <button type="button" class="btn" id="wms-test-btn">Test connection</button>
                         <button type="button" class="btn" id="wms-fill-btn" title="Fill the Picker on orders already here — only where it is blank">Fill missing pickers…</button>
+                        <button type="button" class="btn" id="wms-spk-btn" title="Orders entered under their DN get their SPK as Order #; the DN moves to DN #. Shows the list first">Change DN to SPK…</button>
                         <button type="button" class="btn primary" id="wms-pull-btn">Pull orders →</button>
                     </div>
                 </form>
@@ -1067,7 +1077,7 @@
      * punctuation or case). `type` drives checks: text, int, datetime, date, status.
      */
     const FIELDS = [
-        { key: 'orderNumber', label: 'Order #', type: 'text', required: true, synonyms: ['order', 'ordernumber', 'orderno', 'ordernum', 'order#', 'dn', 'dnnumber', 'deliverynumber', 'delivery', 'so', 'sonumber', 'salesorder', 'shipmentnumber', 'shipment', 'outboundorder', 'pickticket', 'pickticketnumber'] },
+        { key: 'orderNumber', label: 'Order #', type: 'text', required: true, first: ['spk', 'spknumber', 'spkno', 'pickinglistno', 'pickinglistnumber', 'pickinglistnobyproduct'], synonyms: ['order', 'ordernumber', 'orderno', 'ordernum', 'order#', 'dn', 'dnnumber', 'deliverynumber', 'delivery', 'so', 'sonumber', 'salesorder', 'shipmentnumber', 'shipment', 'outboundorder', 'pickticket', 'pickticketnumber'] },
         { key: 'customer', label: 'Customer', type: 'text', required: true, synonyms: ['customer', 'customername', 'client', 'clientname', 'account', 'accountname', 'shipto', 'shiptoname', 'consignee', 'soldto'] },
         // Release to warehouse = a date and a time; a file may have them in one column (put it on the date) or two
         { key: 'releaseDate', label: 'Release date', type: 'reldate', synonyms: ['releasedate', 'released', 'releasedat', 'releasedon', 'releasedatetime', 'releasedtowarehouse', 'createddate', 'orderdate', 'handoffdate', 'handoutdate', 'handoff', 'handout'] },
@@ -1088,8 +1098,10 @@
         { key: 'destination', label: 'Destination', type: 'text', synonyms: ['destination', 'dest', 'shiptocity', 'city', 'shiptoaddress', 'address', 'deliverto'] },
         { key: 'notes', label: 'Notes', type: 'text', synonyms: ['notes', 'note', 'comments', 'comment', 'remarks', 'instructions', 'specialinstructions'] },
         { key: 'status', label: 'Status (Released / Cancelled)', type: 'status', synonyms: ['status', 'orderstatus'] },
-        // The WMS pick list on the printed paper of an LTL order (Order # = DN). Last, so it never takes another field's column
-        { key: 'pickList', label: 'Pick list # (SPK)', type: 'text', synonyms: ['picklist', 'picklistnumber', 'picklistno', 'pickinglist', 'pickinglistnumber', 'pickinglistno', 'spk', 'spknumber', 'spkno'] }
+        // Last, so they never take another field's column. A file with only a DN column still uses it as the Order #
+        { key: 'dn', label: 'DN #', type: 'text', synonyms: ['dn', 'dnnumber', 'dnno', 'outboundno', 'deliverynumber'] },
+        { key: 'arn', label: 'ARN', type: 'text', synonyms: ['referenceno2'] },
+        { key: 'shipKind', label: 'Ship kind', type: 'text', hidden: true, synonyms: [] }
     ];
 
     // ===================================================================================
@@ -1603,7 +1615,7 @@
         const pclView = $('status-filter').value === 'pclpallets';
         const list = inReleaseWindow(orders).filter(o => pclView === isParcelPallet(o));
         if (!q) return list;
-        return list.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, o.pickList, stageLanesOf(o).lanes.join(' ')]
+        return list.filter(o => [o.orderNumber, o.customer, o.reference, o.carrier, o.proBol, o.destination, o.orderType, o.picker, pickerShown(o.picker), o.vrid, o.dn, o.arn, stageLanesOf(o).lanes.join(' ')]
             .some(v => String(v || '').toLowerCase().includes(q)));
     }
 
@@ -1653,7 +1665,7 @@
         const list = filteredOrders();
         const body = $('orders-body');
         if (!list.length) {
-            body.innerHTML = `<tr><td colspan="12" class="empty">${orders.length ? 'No orders match these filters.' : 'No orders yet. Use “+ New Order” or “Import from WMS”.'}</td></tr>`;
+            body.innerHTML = `<tr><td colspan="13" class="empty">${orders.length ? 'No orders match these filters.' : 'No orders yet. Use “+ New Order” or “Import from WMS”.'}</td></tr>`;
         } else {
             body.innerHTML = list.map(o => {
                 const st = floorState(o);
@@ -1685,7 +1697,8 @@
                 return `<tr data-order="${esc(o.orderNumber)}" class="${o.status === 'Cancelled' ? 'cancelled' : ''}${sel ? ' selected' : ''}">
                     <td class="sel-col"><input type="checkbox" class="sel-row" data-ono="${esc(norm(o.orderNumber))}"${sel ? ' checked' : ''} aria-label="Select ${esc(o.orderNumber)}"></td>
                     <td class="nw">${releasedCell(o)}<div class="sub2">${esc(o.enteredBy || '')}</div></td>
-                    <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>${o.pickList ? `<div class="sub2 mono" title="WMS pick list: scan it to find this order">${esc(o.pickList)}</div>` : ''}<div class="sub2 nw">${shipTypeCell(o)}</div></td>
+                    <td class="nw"><span class="ono">${esc(o.orderNumber)}</span><button type="button" class="copy-btn" data-copy="${esc(o.orderNumber)}" title="Copy order #" aria-label="Copy ${esc(o.orderNumber)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><div class="sub2 nw">${shipTypeCell(o)}</div></td>
+                    <td class="w-mid">${numbersCell(o.dn)}${o.arn ? `<div class="sub2 nw">ARN ${numbersCell(o.arn)}</div>` : ''}</td>
                     <td class="w-cust"><div class="cust" title="${esc(o.customer)}">${esc(o.customer)}</div>${o.destination ? `<div class="sub2">${esc(o.destination)}</div>` : ''}</td>
                     <td class="w-mid">${o.reference ? `<span class="sub2">${esc(o.refType || '')}</span> <span class="mono">${esc(o.reference)}</span>` : (o.refType ? esc(o.refType) : '')}</td>
                     <td class="num nw">${o.pallets == null ? '' : `<b>${o.pallets}</b>`}${o.cartons == null ? '' : `<div class="sub2">${o.cartons} ctn</div>`}${o.palletsFinal ? `<div class="sub2" title="Total set by the floor on the staging page">${o.palletsFinal} by floor</div>` : ''}${o.palletsPacked && Number(o.palletsPacked) !== Number(o.pallets) ? `<div class="sub2" title="Pallets entered at packing">${o.palletsPacked} packed</div>` : ''}</td>
@@ -1723,6 +1736,13 @@
     }
 
     /** Copies text to the clipboard (with a fallback for older browsers / plain http). */
+    const numbersOf = v => String(v || '').split(/[;,]\s*/).map(x => x.trim()).filter(Boolean);
+    /** DNs or ARNs in a list cell: the first one, "+2" for the rest; all of them in the tooltip, click copies them. */
+    function numbersCell(v) {
+        const list = numbersOf(v);
+        if (!list.length) return '';
+        return `<button type="button" class="copy-btn vrid-btn mono" data-copy="${esc(list.join(', '))}" title="${esc(list.join(', '))} — click to copy">${esc(list[0])}${list.length > 1 ? ` <b>+${list.length - 1}</b>` : ''}</button>`;
+    }
     /** VRID for a list cell: short when long, whole ID in the tooltip, click copies it. */
     function vridHtml(v, prefix = 'VRID ') {
         const id = String(v || '').trim();
@@ -1885,7 +1905,7 @@
         btn.disabled = false;
         btn.textContent = was;
         if (!r || !r.ok) { toast((r && r.error) || 'Could not check the WMS', true); return; }
-        toast(`WMS checked: ${r.newlyShipped} order(s) newly shipped (moved to Shipped) · ${r.pickListsFilled ? `pick list # (SPK) filled on ${r.pickListsFilled} · ` : ''}${r.shipped} shipped in all · ${r.notFound} not in the ${r.read} WMS orders read`);
+        toast(`WMS checked: ${r.newlyShipped} order(s) newly shipped (moved to Shipped) · ${r.numbersFilled ? `DN / ARN filled on ${r.numbersFilled} · ` : ''}${r.stillDn ? `${r.stillDn} still under their DN: API Connector → Change DN to SPK… · ` : ''}${r.shipped} shipped in all · ${r.notFound} not in the ${r.read} WMS orders read`);
         await loadOrders();
     });
     $('refresh-btn').addEventListener('click', loadOrders);
@@ -1899,19 +1919,107 @@
         $('picker-list').innerHTML = uniq('picker').map(v => `<option value="${esc(v)}">`).join('');
     }
 
-    $('export-btn').addEventListener('click', () => {
-        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'carrierSplit', 'destination', 'notes', 'status', 'source', 'enteredBy', 'pickList'];
-        const labels = cols.map(k => (FIELDS.find(f => f.key === k) || { label: k === 'source' ? 'Source' : 'Entered by' }).label);
-        const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-        const list = filteredOrders();
-        const lines = [[...labels, 'Floor status', 'Stage lanes', 'Pallets on floor', 'Pallets shipped', 'Staged on floor at', 'Shipped at', 'Order ready at', 'Pallets packed'].map(cell).join(',')].concat(list.map(o => {
+    /** Every order listed (search, status and released filters), all its information: [headers, …rows]. */
+    function exportRows(full) {
+        const cols = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'orderType', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'carrierSplit', 'destination', 'notes', 'status', 'source', 'enteredBy', 'dn', 'arn'];
+        if (full) { cols.splice(23, 2); cols.splice(1, 0, 'dn', 'arn'); }   // the report: SPK, DN and ARN side by side
+        const names = { source: 'Source', enteredBy: 'Entered by', carrierSplit: 'Carrier split' };
+        const labels = cols.map(k => (full && k === 'orderNumber' ? 'SPK / Order #' : names[k] || FIELDS.find(f => f.key === k).label));
+        const when = v => (v ? new Date(v).toLocaleString() : '');
+        const more = full ? [['Ship type', shipType], ['Pallets final (floor)', o => o.palletsFinal], ['On combined pallet', o => o.combinedInto], ['Pick lists on it', o => o.combinedOrders], ['Dock', o => o.dock],
+            ['WMS status', o => o.wmsStatus], ['WMS shipped at', o => when(o.wmsShippedAt)], ['Created at', o => when(o.createdAt)], ['Created by', o => o.createdBy], ['Updated at', o => when(o.updatedAt)],
+            ['Cancelled at', o => when(o.cancelledAt)], ['Cancelled by', o => o.cancelledBy], ['Put back at', o => when(o.putBackAt)], ['Put back by', o => o.putBackBy], ['Put back note', o => o.putBackNote]] : [];
+        return [[...labels, 'Floor status', 'Stage lanes', 'Pallets on floor', 'Pallets shipped', 'Staged on floor at', 'Shipped at', 'Order ready at', 'Pallets packed', ...more.map(m => m[0])]].concat(filteredOrders().map(o => {
             const p = progress[norm(o.orderNumber)] || {};
             const rel = o.releasedAt ? toLocalInput(o.releasedAt).split('T') : ['', ''];
             const val = k => (k === 'releaseDate' ? rel[0] : k === 'releaseTime' ? (o.releaseWindow || rel[1]) : o[k]);
-            return [...cols.map(val), floorState(o).label, stageLanesOf(o).lanes.join(', '), p.staged || 0, p.shipped || 0, p.firstStagedAt ? new Date(p.firstStagedAt).toLocaleString() : '', p.shipped && p.lastShippedAt ? new Date(p.lastShippedAt).toLocaleString() : '', o.readyAt ? new Date(o.readyAt).toLocaleString() : '', o.palletsPacked].map(cell).join(',');
+            return [...cols.map(val), floorState(o).label, stageLanesOf(o).lanes.join(', '), p.staged || 0, p.shipped || 0, when(p.firstStagedAt), p.shipped ? when(p.lastShippedAt) : '', when(o.readyAt), o.palletsPacked, ...more.map(m => m[1](o))].map(v => (v == null ? '' : v));
         }));
-        downloadText(`orders-${WAREHOUSES[WH].name}-${new Date().toISOString().slice(0, 10)}.csv`, lines.join('\r\n'));
+    }
+    const exportName = kind => `${kind}-${WAREHOUSES[WH].name}-${isoDay(new Date())}`;
+    const toCsv = rows => rows.map(r => r.map(v => { const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\r\n');
+    $('export-btn').addEventListener('click', () => downloadText(`${exportName('orders')}.csv`, toCsv(exportRows(false))));
+    $('export-xlsx-btn').addEventListener('click', async () => {
+        const rows = exportRows(true);
+        if (rows.length < 2) { toast('No orders in the list to export', true); return; }
+        let XLSX;
+        try { XLSX = await loadXlsxLib(); } catch (e) {
+            downloadText(`${exportName('order-report')}.csv`, toCsv(rows));
+            toast('Excel could not be loaded, so the report was saved as CSV', true);
+            return;
+        }
+        const ws = XLSX.utils.aoa_to_sheet(rows);   // text stays text: long numbers keep every digit
+        ws['!cols'] = rows[0].map((h, c) => ({ wch: Math.min(40, Math.max(...rows.slice(0, 200).map(r => String(r[c]).length)) + 2) }));
+        ws['!autofilter'] = { ref: ws['!ref'] };
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Orders');
+        XLSX.writeFile(wb, `${exportName('order-report')}.xlsx`);
+        toast(`${rows.length - 1} order(s) exported: the ones listed with these filters`);
     });
+
+    // ---- Fill carriers (ARN): the shipping label report says which carrier each ARN ships with ----
+    let arnFile = null;   // { name, sheet rows, head: header row index, arn, carrier }
+    $('carrier-fill-btn').addEventListener('click', () => $('carrier-file').click());
+    $('carrier-file').addEventListener('change', async e => {
+        const f = e.target.files && e.target.files[0]; e.target.value = '';
+        if (!f) return;
+        let book;
+        try { book = await readBook(f); } catch (err) { toast(String(err.message || err), true); return; }
+        // The sheet and row whose column names have an ARN (title rows above it are skipped)
+        let hit = null;
+        for (const n of book.names) {
+            const head = book.sheets[n].slice(0, 20).findIndex(r => (r || []).some(c => /^arn|arn$|arn(no|number)/.test(headerKey(c))));
+            if (head !== -1) { hit = { rows: book.sheets[n], head }; break; }
+        }
+        if (!hit) { const n = book.names[0]; hit = n ? { rows: book.sheets[n], head: Math.max(0, book.sheets[n].findIndex(r => (r || []).filter(c => cellText(c) !== '').length > 1)) } : null; }
+        if (!hit) { toast('The file is empty.', true); return; }
+        const keys = (hit.rows[hit.head] || []).map(headerKey);
+        const find = (...res) => { for (const re of res) { const i = keys.findIndex(k => re.test(k)); if (i !== -1) return i; } return -1; };
+        arnFile = Object.assign(hit, { name: f.name, arn: find(/^arn(no|number)?$/, /arn/), carrier: find(/^(carrier|carriername|shipvia)$/, /newcarrier|finalcarrier/, /carrier/) });
+        showCarrierFill();
+    });
+    function arnItems() {
+        return arnFile.rows.slice(arnFile.head + 1).map(r => ({ arn: cellText((r || [])[arnFile.arn]), carrier: cellText((r || [])[arnFile.carrier]) })).filter(x => x.arn && x.carrier);
+    }
+    async function showCarrierFill() {
+        const box = $('carrier-fill'), a = arnFile;
+        box.classList.remove('hidden');
+        const head = a.rows[a.head] || [];
+        const pick = (id, sel) => `<select id="${id}"><option value="-1">— Choose column —</option>${head.map((h, i) => (cellText(h) ? `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(cellText(h))}</option>` : '')).join('')}</select>`;
+        box.innerHTML = `<div class="actions-row" style="justify-content:flex-start"><b>${esc(a.name)}</b><label>ARN column ${pick('cf-arn', a.arn)}</label><label>Carrier column ${pick('cf-carrier', a.carrier)}</label>
+            <span class="spacer" style="flex:1"></span><button type="button" class="btn" id="cf-close">Close</button></div><div id="cf-out" style="margin-top:10px"></div>`;
+        $('cf-close').addEventListener('click', () => { box.classList.add('hidden'); box.innerHTML = ''; arnFile = null; });
+        ['arn', 'carrier'].forEach(k => $('cf-' + k).addEventListener('change', () => { a[k] = Number($('cf-' + k).value); showCarrierFill(); }));
+        const out = $('cf-out');
+        if (a.arn < 0 || a.carrier < 0) { out.innerHTML = '<div class="note warn">Choose the column with the ARN and the one with the carrier.</div>'; return; }
+        const items = arnItems();
+        if (!items.length) { out.innerHTML = '<div class="note warn">No row has both an ARN and a carrier in these columns.</div>'; return; }
+        out.innerHTML = '<div class="sub2">Matching the ARNs with the orders…</div>';
+        const r = await cloud('fillCarriersByArn', [items, { apply: false }]);
+        if (arnFile !== a || !$('cf-out')) return;   // closed, or another file chosen meanwhile
+        if (!r.ok) { out.innerHTML = `<div class="note warn"><b>Could not match:</b> ${esc(r.error || 'No answer')}</div>`; return; }
+        const table = (list, last) => `<div class="table-wrap" style="max-height:260px;overflow:auto;margin-top:8px"><table class="fit"><thead><tr><th>Order #</th><th>DN #</th><th>ARN</th><th>Carrier in the file</th><th>${last}</th></tr></thead>
+            <tbody>${list.slice(0, 300).map(x => `<tr><td class="ono">${esc(x.orderNumber)}</td><td>${numbersCell(x.dn)}</td><td class="mono">${esc(x.arn)}</td><td><b>${esc(x.carrier)}</b></td><td>${esc(x.why || x.was || '')}</td></tr>`).join('')}</tbody></table></div>`;
+        out.innerHTML = `<div class="note ${r.fills.length ? 'ok' : ''}"><b>${r.fills.length} order(s) get their carrier.</b> ${r.arns} ARN(s) in the file · ${r.same} order(s) already have that carrier${r.cancelled ? ` · ${r.cancelled} cancelled, left out` : ''} · ${r.notFound.length} ARN(s) not in Order Intake.</div>
+            ${r.fills.length ? table(r.fills, 'Now') : ''}
+            ${r.replaces.length ? `<div class="note warn" style="margin-top:10px"><b>${r.replaces.length} order(s) have another carrier now.</b> They stay as they are unless you tick this: <label><input type="checkbox" id="cf-replace"> Replace them too</label></div>${table(r.replaces, 'Carrier now')}` : ''}
+            ${r.check.length ? `<div class="note warn" style="margin-top:10px"><b>${r.check.length} order(s) to check by hand</b> (not changed)</div>${table(r.check, 'Why')}` : ''}
+            ${r.notFound.length ? `<details style="margin-top:10px"><summary>${r.notFound.length} ARN(s) not in Order Intake</summary><div class="mono sub2">${esc(r.notFound.slice(0, 300).join(', '))}</div><div class="sub2">Orders get their ARN from Pull orders or Check WMS shipped.</div></details>` : ''}
+            <div class="actions-row" style="margin-top:10px"><span class="sub2">Only Carrier is filled (a small parcel order without a schedule date also gets one).</span><button type="button" class="btn primary" id="cf-go"></button></div>`;
+        const go = $('cf-go'), tick = $('cf-replace');
+        const label = () => { const n = r.fills.length + (tick && tick.checked ? r.replaces.length : 0); go.textContent = `Fill ${n} carrier(s)`; go.disabled = !n; };
+        label();
+        if (tick) tick.addEventListener('change', label);
+        go.addEventListener('click', async () => {
+            if (!(await ensureName())) return;
+            go.disabled = true;
+            const d = await cloud('fillCarriersByArn', [items, { apply: true, replace: Boolean(tick && tick.checked), by: userName }]);
+            if (!d.ok) { toast(d.error || 'Could not fill the carriers', true); label(); return; }
+            out.innerHTML = `<div class="note ok"><b>${d.updated} carrier(s) filled.</b></div>`;
+            toast(`${d.updated} carrier(s) filled`);
+            await loadOrders();
+        });
+    }
 
     function downloadText(name, text) {
         const blob = new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' });
@@ -1928,7 +2036,7 @@
     // ===================================================================================
     let formReleaseTime = '';   // the release time ("HH:MM") of the order being edited
     const fmtClock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; };
-    const FORM_KEYS = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'orderType', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes', 'pickList'];
+    const FORM_KEYS = ['orderNumber', 'customer', 'releaseDate', 'releaseTime', 'orderType', 'cartons', 'pallets', 'picker', 'refType', 'reference', 'carrier', 'scac', 'proBol', 'vrid', 'readyDate', 'shipDate', 'shippedDate', 'destination', 'notes', 'dn', 'arn'];
     let editing = null; // the order being edited, or null for a new one
 
     function openForm(order) {
@@ -1990,7 +2098,7 @@
         const o = {};
         FORM_KEYS.forEach(k => {
             const v = $('f-' + k).value.trim();
-            if (k === 'orderNumber' || k === 'pickList') o[k] = norm(v);
+            if (k === 'orderNumber' || k === 'dn' || k === 'arn') o[k] = norm(v);
             else if (k === 'scac' || k === 'vrid') o[k] = v.toUpperCase();
             else o[k] = v;
         });
@@ -2072,12 +2180,17 @@
         return bad.map(b => b[1]);
     }
 
+    /** The order that has this DN (orders go by their SPK), or null. */
+    const orderByDn = dn => (orders.some(x => x.orderNumber === dn) ? null : orders.find(x => numbersOf(x.dn).includes(dn)) || null);
+
     async function saveForm(addAnother) {
         const o = readForm();
         const problems = validateForm(o);
         $('form-error').textContent = problems.join(' · ');
         if (problems.length) return;
         const isNew = !editing;
+        const here = isNew ? orderByDn(o.orderNumber) : null;
+        if (here) { $('form-error').textContent = `DN ${o.orderNumber} is already here as ${here.orderNumber}. Open that order to change it.`; return; }
         if (isNew && orders.some(x => x.orderNumber === o.orderNumber)) {
             const ok = await confirmBox(`Order ${o.orderNumber} is already in the portal`, 'Saving will update the existing order with these details.', 'Update it');
             if (!ok) return;
@@ -2102,6 +2215,8 @@
     $('f-orderNumber').addEventListener('blur', () => {
         const v = norm($('f-orderNumber').value);
         $('f-orderNumber').value = v;
+        const at = !editing && v ? orderByDn(v) : null;
+        if (at) $('form-error').textContent = `DN ${v} is already here as ${at.orderNumber}. Open that order to change it.`;
         if (!editing && v && orders.some(x => x.orderNumber === v)) {
             $('form-error').textContent = `Order ${v} is already in the portal — saving will update it.`;
         }
@@ -2146,9 +2261,9 @@
     let templatesError = '';
     const JOIN = { destination: ', ' };
     const SLOT_GROUPS = [
-        ['Order', ['orderNumber', 'pickList', 'customer', 'releaseDate', 'releaseTime', 'readyDate', 'orderType', 'status']],
+        ['Order', ['orderNumber', 'dn', 'customer', 'releaseDate', 'releaseTime', 'readyDate', 'orderType', 'status']],
         ['Quantities & picker', ['cartons', 'pallets', 'picker']],
-        ['Reference', ['refType', 'reference']],
+        ['Reference', ['refType', 'reference', 'arn']],
         ['Carrier', ['carrier', 'scac', 'proBol', 'vrid', 'shipDate', 'shippedDate']],
         ['Delivery & notes', ['destination', 'notes']]
     ];
@@ -2204,33 +2319,38 @@
         });
     }
 
-    async function readImportFile(file) {
-        if (currentKey()) await loadImportTemplates(); // latest shared templates, to pick one for this file
+    const filledCells = r => (r || []).filter(c => cellText(c) !== '').length;
+    /** A CSV / TSV / Excel file → its sheets that have something in them. */
+    async function readBook(file) {
         const sheets = {}, offsets = {};
         let names = [];
-        try {
-            if (/\.(xlsx|xls|xlsm)$/i.test(file.name)) {
-                const XLSX = await loadXlsxLib();
-                const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-                wb.SheetNames.forEach(n => {
-                    const ws = wb.Sheets[n];
-                    if (!ws || !ws['!ref']) return;
-                    const range = XLSX.utils.decode_range(ws['!ref']);
-                    sheets[n] = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: true });
-                    offsets[n] = { row: range.s.r, col: range.s.c };
-                    names.push(n);
-                });
-            } else {
-                sheets.CSV = parseDelimited(await file.text());
-                offsets.CSV = { row: 0, col: 0 };
-                names = ['CSV'];
-            }
-        } catch (e) {
+        if (/\.(xlsx|xls|xlsm)$/i.test(file.name)) {
+            const XLSX = await loadXlsxLib();
+            const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+            wb.SheetNames.forEach(n => {
+                const ws = wb.Sheets[n];
+                if (!ws || !ws['!ref']) return;
+                const range = XLSX.utils.decode_range(ws['!ref']);
+                sheets[n] = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: true });
+                offsets[n] = { row: range.s.r, col: range.s.c };
+                names.push(n);
+            });
+        } else {
+            sheets.CSV = parseDelimited(await file.text());
+            offsets.CSV = { row: 0, col: 0 };
+            names = ['CSV'];
+        }
+        return { sheets, offsets, names: names.filter(n => sheets[n].some(r => filledCells(r) > 0)) };
+    }
+
+    async function readImportFile(file) {
+        if (currentKey()) await loadImportTemplates(); // latest shared templates, to pick one for this file
+        let sheets, offsets, names;
+        try { ({ sheets, offsets, names } = await readBook(file)); } catch (e) {
             toast(String(e.message || e), true);
             return;
         }
-        const filled = r => (r || []).filter(c => cellText(c) !== '').length;
-        names = names.filter(n => sheets[n].some(r => filled(r) > 0));
+        const filled = filledCells;
         if (!names.length) { toast('The file is empty.', true); return; }
         Object.assign(imp, { fileName: file.name, sheets, sheetNames: names, sheetOffsets: offsets, template: '', selectedCol: null, mapping: {}, defaults: {} });
         setWmsImportLock(false);
@@ -2306,7 +2426,9 @@
         order.forEach(f => {
             const fromSaved = [].concat(savedMap[f.key] || []).map(h => imp.headers.findIndex(x => sameHeader(x, h))).filter(i => i !== -1);
             if (fromSaved.length) { imp.mapping[f.key] = fromSaved; fromSaved.forEach(i => used.add(i)); return; }
-            let idx = hk.findIndex((h, i) => !used.has(i) && (h === headerKey(f.label) || f.synonyms.map(headerKey).includes(h)));
+            // first: names that win over the field's other names (an SPK column over a DN column)
+            let idx = f.first ? hk.findIndex((h, i) => !used.has(i) && f.first.includes(h)) : -1;
+            if (idx === -1) idx = hk.findIndex((h, i) => !used.has(i) && (h === headerKey(f.label) || f.synonyms.map(headerKey).includes(h)));
             if (idx === -1) idx = hk.findIndex((h, i) => !used.has(i) && f.synonyms.some(x => x.length >= 4 && h.includes(headerKey(x))));
             if (idx !== -1) { imp.mapping[f.key] = [idx]; used.add(idx); }
         });
@@ -2709,7 +2831,8 @@
         if (o.orderNumber != null) o.orderNumber = norm(o.orderNumber);
         if (o.scac) o.scac = o.scac.toUpperCase();
         if (o.vrid) o.vrid = o.vrid.toUpperCase();
-        if (o.pickList) o.pickList = norm(o.pickList);
+        if (o.dn) o.dn = norm(o.dn);
+        if (o.arn) o.arn = norm(o.arn);
         return { o, problems };
     }
 
@@ -2737,6 +2860,13 @@
         const existing = imp.fromWms && imp.allOrderNumbers ? imp.allOrderNumbers : new Set(orders.map(o => o.orderNumber));
         const byNum = new Map(orders.map(x => [x.orderNumber, x]));
         const rows = imp.rows.map(r => Object.assign({ line: r.line }, rowToOrder(r.cells)));
+        // A row that goes by a DN whose order is here under its SPK: it is that order
+        if (!imp.fromWms) rows.forEach(r => {
+            const at = r.o.orderNumber && orderByDn(r.o.orderNumber);
+            if (!at) return;
+            if (numbersOf(at.dn).length > 1) r.problems.push(`This DN is on ${at.orderNumber} with other DNs: use ${at.orderNumber} as the Order #`);
+            else { r.o.dn = r.o.orderNumber; r.o.orderNumber = at.orderNumber; }
+        });
         // A pick list that ships with more than one carrier comes as one row per carrier (same Order #, each row
         // its own carrier and cartons): those rows become one order with a Carrier Split.
         const groups = new Map();
@@ -2802,7 +2932,7 @@
         $('imp-preview-body').innerHTML = show.map(p => `<tr>
             <td>${p.line}</td>
             <td style="white-space:normal">${p.result === 'error' ? `<span class="chip error">Problem</span> <span class="err-text">${esc(p.problems.join('; '))}</span>` : label[p.result]}</td>
-            <td><span class="ono">${esc(p.o.orderNumber || '')}</span></td>
+            <td><span class="ono">${esc(p.o.orderNumber || '')}</span>${p.o.dn ? `<div class="sub2 mono">${numbersCell(p.o.dn)}</div>` : ''}</td>
             <td class="w-cust">${esc(p.o.customer == null ? '' : p.o.customer)}</td>
             <td class="num nw">${p.o.pallets == null ? '' : `<b>${esc(p.o.pallets)}</b>`}${p.o.cartons == null ? '' : `<div class="sub2">${esc(p.o.cartons)} ctn</div>`}</td>
             <td class="w-mid">${esc([p.o.refType, p.o.reference].filter(Boolean).join(' '))}</td>
@@ -2857,11 +2987,11 @@
     $('imp-back-btn').addEventListener('click', () => setImportStep(2));
     $('imp-go-btn').addEventListener('click', runImport);
     $('template-btn').addEventListener('click', () => {
-        const head = FIELDS.map(f => f.label === 'Status (Released / Cancelled)' ? 'Status' : f.label);
-        const sample = { orderNumber: 'DN2611190307', customer: 'Acme Corp', releaseDate: '11/24/2026', releaseTime: '14:00pm-16:00pm', cartons: '1200', pallets: '16', picker: 'Jose M.',
+        const head = FIELDS.filter(f => !f.hidden).map(f => f.label === 'Status (Released / Cancelled)' ? 'Status' : f.label);
+        const sample = { orderNumber: 'SPK202611190307', dn: 'DN2611190307', customer: 'Acme Corp', releaseDate: '11/24/2026', releaseTime: '14:00pm-16:00pm', cartons: '1200', pallets: '16', picker: 'Jose M.',
             refType: 'ARN#', reference: 'ARN-88921', orderType: 'LTL', carrier: 'Saia', scac: 'SAIA', proBol: '', vrid: '', readyDate: '11/25/2026', shipDate: '11/26/2026',
             destination: 'Phoenix, AZ', notes: '', status: 'Released' };
-        const ex = FIELDS.map(f => sample[f.key] || '');
+        const ex = FIELDS.filter(f => !f.hidden).map(f => sample[f.key] || '');
         const cell = v => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
         downloadText('order-import-template.csv', [head.map(cell).join(','), ex.map(cell).join(',')].join('\r\n'));
     });
@@ -3284,10 +3414,10 @@
         if (!reportRows.length) { toast('Run a report first.', true); return; }
         const iso = ms => (ms ? new Date(ms).toLocaleString() : '');
         const hours = ms => (ms == null ? '' : (ms / HOUR).toFixed(1));
-        const head = ['Order #', 'Customer', 'Created by', 'Last edited by', 'Order type', 'Reference type', 'Reference', 'Picker', 'Carrier', 'VRID', 'Released', 'First staged', 'At dock', 'Last shipped',
+        const head = ['Order #', 'DN #', 'ARN', 'Customer', 'Created by', 'Last edited by', 'Order type', 'Reference type', 'Reference', 'Picker', 'Carrier', 'VRID', 'Released', 'First staged', 'At dock', 'Last shipped',
             'Release to staged (h)', 'Staged to shipped (h)', 'Release to shipped (h)', 'Pallets expected', 'Pallets staged', 'Pallets on floor', 'Pallets shipped', 'Over/short', 'Cartons', 'Cartons shipped', 'Stage lanes', 'Dock', 'Status', 'Order ready at', 'FRD date', 'Schedule date', 'Shipped date', 'Release window'];
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-        const lines = [head.map(cell).join(',')].concat(reportRows.map(v => [v.o.orderNumber, v.o.customer, v.creator, v.o.enteredBy, v.o.orderType, v.o.refType, v.o.reference, pickerShown(v.o.picker), v.o.carrier, v.o.vrid,
+        const lines = [head.map(cell).join(',')].concat(reportRows.map(v => [v.o.orderNumber, v.o.dn, v.o.arn, v.o.customer, v.creator, v.o.enteredBy, v.o.orderType, v.o.refType, v.o.reference, pickerShown(v.o.picker), v.o.carrier, v.o.vrid,
             iso(v.released), iso(v.firstStaged), iso(v.firstDock), iso(v.lastShip), hours(v.releaseToStage), hours(v.stageToShip), hours(v.total),
             v.expected, v.staged, v.onFloor, v.shipped, v.variance, v.cartons, v.cartonsShipped, v.lanes.join(', '), v.docks.join(', '), v.status, iso(v.o.readyAt ? Date.parse(v.o.readyAt) : null), v.o.readyDate, v.o.shipDate, v.o.shippedDate || '', v.o.releaseWindow].map(cell).join(',')));
         const name = reportKind === 'eod' ? `eod-${$('rep-day').value}` : `order-lifecycle-${$('rep-from').value}-to-${$('rep-to').value}`;
@@ -3380,13 +3510,13 @@
         groupField: 'pickinglist_no_byproduct', taskGroupField: 'group_no', pickerField: 'assigned_to', pickerIdField: 'assigned_to_id', orderKeyField: 'outbound_no'
     };
     // Release date = committed_at (when the order was committed in the WMS = its picking task was created).
-    // Matching for its fields: order_number = the DN number (outbound_no), or for small parcel the pick list number (SPK…)
+    // Matching for its fields: order_number = the pick list number (SPK…); its DNs are in dn_no
     const ONUS_WMS_TEMPLATE = {
         name: 'ONUS WMS outbound (built-in)',
         template: { mode: 'insertOnly', defaults: { refType: 'PO#' }, mapping: {
             orderNumber: ['order_number'], releaseDate: ['committed_at'], customer: ['owner_name'], cartons: ['ttl_box'], pallets: ['ttl_pallet'], carrier: ['carrier_name'],
             scac: ['scac'], proBol: ['bol_no'], reference: ['po_no'], orderType: ['outbound_type'], shipDate: ['ship_no_later'],
-            destination: ['consignee_city', 'consignee_state'], notes: ['parcel_dns', 'outbound_note'], picker: ['picker_name'], pickList: ['pick_list_no'] } }
+            destination: ['consignee_city', 'consignee_state'], notes: ['outbound_note'], picker: ['picker_name'], dn: ['dn_no'], arn: ['arn_no'], shipKind: ['ship_kind'] } }
     };
     $('wms-preset-btn').addEventListener('click', () => {
         Object.entries(WMS_FIELDS).forEach(([k, id]) => {
@@ -3576,7 +3706,7 @@
                 : `<b>not pulled</b> (Order # would be <span class="mono">${esc(x.orderNumber)}</span>)`}</div>
             <div class="facts">${[x.orderNo && 'OB ' + esc(x.orderNo), x.status && 'status ' + esc(x.status), x.whNo && esc(x.whNo),
                 x.orderType && 'type ' + esc(x.orderType), (x.carrier || x.scac || x.shipMethod) && 'carrier ' + esc([x.carrier, x.scac, x.shipMethod].filter(Boolean).join(' / ')),
-                x.smallParcel ? '<b>small parcel</b> (Order # = pick list)' : 'regular (Order # = DN)',
+                x.smallParcel ? '<b>small parcel</b>' : 'regular',
                 x.dnsOnPickList && x.dnsOnPickList.length > 1 ? 'DNs on the pick list: ' + esc(x.dnsOnPickList.join(', ')) : '',
                 x.task === undefined ? '' : x.task ? `picking task: ${esc(x.task.picker || 'no picker yet — Fill missing pickers adds it later')}${x.task.committedAt ? ' · committed ' + esc(x.task.committedAt) : ''}` : 'no picking task yet — comes in without a picker (Fill missing pickers adds it later)'
             ].filter(Boolean).join(' · ')}</div>
@@ -3613,7 +3743,7 @@
         $('wms-pull-btn').disabled = false;
         if (r.needWarehouse) { showNeedWarehouse(r); return; }
         if (!r.ok) { $('wms-test-out').innerHTML = `<div class="note warn"><b>Could not read orders:</b> ${esc(r.error || 'No answer')}</div>`; return; }
-        if (!r.records.length) { $('wms-test-out').innerHTML = `<div class="note">The WMS returned no ${esc($('wms-wh-no').value)} orders to add.${warehouseLine(r)}</div>`; return; }
+        if (!r.records.length) { $('wms-test-out').innerHTML = `<div class="note">The WMS returned no ${esc($('wms-wh-no').value)} orders to add.${warehouseLine(r)}${parcelLine(r.parcel)}</div>`; return; }
         $('wms-test-out').innerHTML = '';
         if (r.lastPullAt) wmsState.lastPullAt = r.lastPullAt;
         startWmsImport(r);
@@ -3622,7 +3752,7 @@
     /** Puts the pulled records into the import screens (matching → check → import, add-new-only). */
     /**
      * The template for a WMS pull: the one last saved / chosen on a WMS pull here, else one saved from a WMS pull.
-     * A pull may lack fields that only some pulls have (e.g. parcel_dns), so only its Order # column must be there.
+     * A pull may lack fields that only some pulls have (e.g. po_no), so only its Order # column must be there.
      */
     function pickWmsTemplate() {
         const has = h => imp.headers.some(x => sameHeader(x, h));
@@ -3694,20 +3824,25 @@
             if (imp.headers.includes('order_number') && imp.headers.includes('ttl_pallet')) applyTemplate(ONUS_WMS_TEMPLATE);
             else { applyAutoMatch(true); $('tpl-msg').textContent = ''; }
         }
-        // Templates saved before this field: the pick list number (SPK) always comes along
-        const plCol = imp.headers.findIndex(h => sameHeader(h, 'pick_list_no'));
-        if (plCol !== -1) imp.mapping.pickList = [plCol];
+        // Whatever the template says: the Order # is the SPK, and its DN, ARN and kind always come along
+        Object.entries({ orderNumber: 'order_number', dn: 'dn_no', arn: 'arn_no', shipKind: 'ship_kind' }).forEach(([k, h]) => {
+            const c = imp.headers.findIndex(x => sameHeader(x, h));
+            if (c === -1) return;
+            Object.keys(imp.mapping).forEach(m => { if (m !== k) { imp.mapping[m] = [].concat(imp.mapping[m]).filter(i => i !== c); if (!imp.mapping[m].length) delete imp.mapping[m]; } });
+            imp.mapping[k] = [c];
+        });
         setWmsImportLock(true);
         renderImportMatching();
         setImportStep(2);
         showView('import');
-        toast(`${r.records.length} order(s) read from the WMS${r.pickListsFilled ? `, pick list # (SPK) filled on ${r.pickListsFilled} order(s) already here` : ''}${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.created && r.created.outOfRange ? `, ${r.created.outOfRange} created outside ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })} left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
+        toast(`${r.records.length} order(s) read from the WMS${r.numbersFilled ? `, DN / ARN filled on ${r.numbersFilled} order(s) already here` : ''}${r.skippedByRule ? `, ${r.skippedByRule} left out (shipped / cancelled)` : ''}${r.otherWarehouse ? `, ${r.otherWarehouse} of other warehouses left out` : ''}${r.created && r.created.outOfRange ? `, ${r.created.outOfRange} created outside ${rangeText({ createdFrom: r.created.from, createdTo: r.created.to })} left out` : ''}${r.notCommitted ? `, ${r.notCommitted} not committed yet (no pick list)` : ''}${r.pickers ? `, ${r.pickers.matched} with a picker` : ''}${r.parcel && r.parcel.parcelOrders ? `, ${r.parcel.parcelOrders} small parcel by pick list (SPK)` : ''} — check the matching, then import`);
     }
 
-    /** Small parcel orders use the pick list number (SPK…) as the Order # */
+    /** What the pull made of the DNs: one order per pick list (SPK…) */
     function parcelLine(pc) {
-        if (!pc || !(pc.parcelOrders || pc.waitingForPickList || pc.alreadyAsDn)) return '';
-        return ` Small parcel: ${pc.parcelOrders} pick list order(s) (SPK…) from ${pc.parcelDns} DN(s)${pc.waitingForPickList ? `, ${pc.waitingForPickList} DN(s) waiting for a pick list (come in on a later pull)` : ''}${pc.alreadyAsDn ? `, ${pc.alreadyAsDn} pick list(s) left out — a DN on it is already in Order Intake` : ''}.`;
+        if (!pc || !(pc.pickLists || pc.waitingForPickList || pc.alreadyAsDn)) return '';
+        const two = pc.regularSeveralDns || [];
+        return ` ${pc.pickLists} pick list(s) (SPK…) from ${pc.dns} DN(s), ${pc.parcelOrders} small parcel${pc.waitingForPickList ? `, ${pc.waitingForPickList} DN(s) waiting for a pick list (come in on a later pull)` : ''}${pc.alreadyAsDn ? `, ${pc.alreadyAsDn} left out: already in Order Intake under the DN (press Change DN to SPK…)` : ''}.${two.length ? ` Not small parcel but with several DNs, please check: ${esc(two.slice(0, 5).join(', '))}${two.length > 5 ? '…' : ''}.` : ''}`;
     }
 
     /** " · Pick tasks: 40 with a picker, 3 without a task, 1 to check" */
@@ -3740,6 +3875,36 @@
             $('wms-test-out').innerHTML = `<div class="note ok"><b>Filled ${a.fills.length} picker(s).</b> ${a.alreadySet} already had one and were left as they were.</div>`;
             toast(`Filled ${a.fills.length} picker(s)`);
             loadOrders();
+        });
+    });
+
+    // Change DN to SPK: list first, then change orders, staging board and pick lists together
+    $('wms-spk-btn').addEventListener('click', async () => {
+        if (!(await wmsWarehouseReady())) return;
+        if (!(await wmsSave(true))) return;
+        const btn = $('wms-spk-btn'), out = $('wms-test-out');
+        btn.disabled = true;
+        const r = await wmsCall('wmsSwitchToSpk', [{ apply: false }], 'Looking up the SPK of every DN in the WMS');
+        btn.disabled = false;
+        if (r.needWarehouse) { showNeedWarehouse(r); return; }
+        if (!r.ok) { out.innerHTML = `<div class="note warn"><b>Could not read the WMS:</b> ${esc(r.error || 'No answer')}</div>`; return; }
+        const n = r.changes.length;
+        const checks = r.check.length ? `<div class="note warn" style="margin-top:10px"><b>${r.check.length} order(s) stay under their DN, please check:</b><ul style="margin:6px 0 0 18px">${r.check.slice(0, 50).map(x => `<li><b class="mono">${esc(x.dn)}</b>: ${esc(x.why)}</li>`).join('')}</ul></div>` : '';
+        const left = r.openNotFound ? ` ${r.openNotFound} open DN order(s) have no SPK in the ${r.read} WMS orders read${r.morePages ? ' (the WMS has more: raise Max pages)' : ''}.` : '';
+        out.innerHTML = `<div class="note ${n ? '' : 'ok'}"><b>${n ? `${n} order(s) will go by their SPK` : 'No order left to change'}.</b>${left}</div>${checks}
+            ${n ? `<div class="table-wrap" style="max-height:260px;overflow:auto;margin-top:8px"><table class="fit"><thead><tr><th>DN now</th><th>Becomes</th><th>Customer</th></tr></thead>
+            <tbody>${r.changes.slice(0, 500).map(c => `<tr><td class="mono">${esc(c.dn)}</td><td class="ono">${esc(c.spk)}</td><td>${esc(c.customer)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+            <div class="actions-row" style="margin-top:8px"><span class="sub2">Changes Order Intake, the staging board and the pick lists together. Copies of the three tabs are kept in the Google Sheet. Best when nobody is scanning.</span>
+            <button type="button" class="btn primary" id="wms-spk-go">${n ? `Change ${n} order(s)` : 'Check the board and pick lists again'}</button></div>`;
+        const go = $('wms-spk-go');
+        go.addEventListener('click', async () => {
+            if (!(await ensureName())) return;
+            go.disabled = true;
+            const a = await wmsCall('wmsSwitchToSpk', [{ apply: true, by: userName }], 'Changing DN to SPK');
+            if (!a.ok) { out.innerHTML = `<div class="note warn"><b>Not changed:</b> ${esc(a.error || 'No answer')}</div>`; toast(a.error || 'Not changed', true); return; }
+            out.innerHTML = `<div class="note ${a.warning ? 'warn' : 'ok'}"><b>${a.changes.length} order(s) now go by their SPK</b> · ${a.pallets} pallet(s) on the staging board · ${a.lists} pick list(s).${a.warning ? ` <b>${esc(a.warning)}</b>` : ''} Refresh the staging, planner and TV pages.</div>${checks}`;
+            toast(`${a.changes.length} order(s) changed to their SPK`);
+            await loadOrders();
         });
     });
 

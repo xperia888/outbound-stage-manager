@@ -54,7 +54,7 @@ test('Shipped Date is its own column and Ship / Appt Date is renamed Schedule Pi
     // new columns go at the end so old rows stay lined up: only columns added after Shipped Date may follow it
     const ADDED_LATER = ['Carrier Split', 'Combined Into', 'Combined Orders', 'Combine Status',
         'Cancelled At', 'Cancelled By', 'Put Back At', 'Put Back By', 'Put Back Note',
-        'Order Ready At', 'Pallets Packed', 'Pallets Final', 'Pick List #'];
+        'Order Ready At', 'Pallets Packed', 'Pallets Final', 'DN #', 'ARN', 'Ship Kind'];
     assert.deepEqual([...headers.slice(headers.indexOf('Shipped Date') + 1)], ADDED_LATER, 'columns are only ever added at the end');
 });
 
