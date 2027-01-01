@@ -257,6 +257,7 @@ function loadCodeGs({ accessCode = 'secret-1', chinoCode = null, testMode = null
         SpreadsheetApp: {
             getActiveSpreadsheet: () => ({
                 getSheetByName: n => sheets.get(n) || null,
+                getSheets: () => [...sheets.values()], deleteSheet: x => sheets.delete(x.getName()),
                 insertSheet: n => { const s = makeSheet(n); sheets.set(n, s); return s; }
             }),
             flush() {}
@@ -1326,10 +1327,10 @@ test('Carriers from the label report: matched by ARN only, blank ones filled, th
     call('upsertOrders', [[
         { orderNumber: 'SPK1', customer: 'A', arn: '0012345' }, { orderNumber: 'SPK2', customer: 'A', arn: 'ARN 2', carrier: 'Saia', scac: 'SAIA' },
         { orderNumber: 'SPK3', customer: 'A', arn: 'A3, B3' }, { orderNumber: 'SPK4', customer: 'A', arn: 'A4', carrier: 'ups' },
-        { orderNumber: 'SPK5', customer: 'A', refType: 'ARN#', reference: 'A5' }, { orderNumber: 'SPK6', customer: 'A', refType: 'PO#', reference: 'A6' },
+        { orderNumber: 'SPK5', customer: 'A', reference: 'ARN 0055' }, { orderNumber: 'SPK6', customer: 'A', refType: 'PO#', reference: 'A6' },
         { orderNumber: 'SPK7', customer: 'A', arn: 'A7', status: 'Cancelled' }, { orderNumber: 'SPK8', customer: 'A', arn: '12345' }], { enteredBy: 'Amy' }]);
     const items = [{ arn: 12345, carrier: 'FedEx' }, { arn: 'arn2', carrier: 'UPS' }, { arn: 'A3', carrier: 'UPS' }, { arn: 'B3', carrier: 'FedEx' }, { arn: 'A4', carrier: 'UPS' },
-        { arn: 'A5', carrier: 'USPS' }, { arn: 'A6', carrier: 'UPS' }, { arn: 'A7', carrier: 'UPS' }, { arn: '', carrier: 'UPS' }];
+        { arn: 55, carrier: 'USPS' }, { arn: 'A6', carrier: 'UPS' }, { arn: 'A7', carrier: 'UPS' }, { arn: '', carrier: 'UPS' }];
     const see = call('fillCarriersByArn', [items, { apply: false }]);
     assert.deepEqual(see.fills.map(f => f.orderNumber + '=' + f.carrier), ['SPK1=FedEx', 'SPK5=USPS', 'SPK8=FedEx'], 'one ARN can be on several orders');
     assert.deepEqual([see.replaces.map(f => f.orderNumber), see.check.map(f => f.orderNumber), see.same, see.cancelled, see.notFound], [['SPK2'], ['SPK3'], 1, 1, ['A6']]);
@@ -2426,4 +2427,30 @@ test('put back: a cancelled order with pallets staged or pick lists in progress 
     const again = cs('listOrders', { days: 0 }).orders.find(x => x.orderNumber === 'DN1');
     assert.deepEqual([again.status, again.putBackAt, again.cancelledAt], ['Released', '', '']);
     assert.match(again.putBackNote, /^Released again after put back\. 2 plt/);
+});
+
+test('A dropped connection: the answer of a long request is kept and can be fetched with its job id', () => {
+    const { call, setup, ctx } = spkGs();
+    setup();
+    call('upsertOrders', [[{ orderNumber: 'DN1', customer: 'A' }, { orderNumber: 'DN2', customer: 'A' }], { enteredBy: 'Amy' }]);
+    const ask = (fn, args, job, key = 'cs-1') => JSON.parse(JSON.stringify(ctx.api({ fn, key, args, job })));
+    const direct = ask('wmsSwitchToSpk', [{ apply: false }], 'job-1');
+    assert.deepEqual(ask('jobResult', ['job-1']).answer, direct);
+    assert.equal(ask('jobResult', ['never']).unknown, true);
+    assert.equal(ask('jobResult', ['job-1'], undefined, 'wrong').unauthorized, true);
+    // long answers come back whole
+    const many = Array.from({ length: 1500 }, (_, i) => ({ orderNumber: 'X' + i, customer: '客户'.repeat(20) }));
+    const big = ask('upsertOrders', [many.map(o => ({ ...o, pallets: 'x' })), { enteredBy: 'Amy' }], 'job-2');
+    assert.equal(big.errors.length, 1500);
+    assert.deepEqual(ask('jobResult', ['job-2']).answer, big);
+});
+
+test('Change DN to SPK for the orders of one import only', () => {
+    const { call, setup, get, sheets } = spkGs();
+    setup();
+    call('upsertOrders', [[{ orderNumber: 'DN1', customer: 'A' }, { orderNumber: 'DN2', customer: 'A' }, { orderNumber: 'DN4', customer: 'A' }], { enteredBy: 'Amy' }]);
+    const r = call('wmsSwitchToSpk', [{ apply: true, by: 'Amy', only: ['dn2', 'DN4'] }]);
+    assert.deepEqual([r.changes.map(c => c.dn), r.openNotFound], [['DN2'], 1]);
+    assert.ok(get('SPK2') && get('DN1') && get('DN4'));
+    assert.ok([...sheets.keys()].some(n => n.startsWith('Orders before SPK (import) ')));
 });
