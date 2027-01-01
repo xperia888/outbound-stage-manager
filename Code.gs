@@ -2591,6 +2591,47 @@ function pullNumbers_(cfg, records) {
   }
 }
 
+const WMS_LOOKUP_BATCH_ = 200;
+/**
+ * The WMS records of just these DNs, with every other DN on the same pick lists, and of these pick lists: however old, and
+ * much faster than reading the newest orders. null when this WMS can't be asked that way (no startRow / endRow body, or it
+ * ignores the filter): the caller then reads the newest orders like a pull.
+ */
+function wmsLookup_(cfg, secret, dns, lists) {
+  if ((cfg.paging || '') !== 'rows') return null;
+  const dnField = cfg.orderKeyField || 'outbound_no', plField = cfg.groupField || 'pickinglist_no_byproduct';
+  const url = wmsPullFill_(cfg.url, cfg);
+  const body = JSON.parse(wmsPullFill_(cfg.body || '{}', cfg));
+  const PAGE = 2000;
+  const ask = (field, values) => {
+    const out = [], want = {};
+    values.forEach(v => { want[v] = true; });
+    let jobs = [];
+    for (let i = 0; i < values.length; i += WMS_LOOKUP_BATCH_) jobs.push({ values: values.slice(i, i + WMS_LOOKUP_BATCH_), start: 0 });
+    while (jobs.length) {
+      const now = jobs.splice(0, WMS_PULL_BATCH_);
+      const answers = wmsPullRequestAll_(now.map(j => wmsPullBuild_(url, cfg, secret, JSON.stringify(Object.assign({}, body, { startRow: j.start, endRow: j.start + PAGE,
+        filterModel: Object.assign({}, body.filterModel, { [field]: { filterType: 'set', values: j.values } }) })))), cfg);
+      for (let n = 0; n < now.length; n++) {
+        const list = wmsPullList_(answers[n], cfg.listPath).map(wmsPullFlatten_);
+        if (list.some(r => !want[normalizeOrderNumber_(r[field])])) return null;   // the filter was ignored
+        list.forEach(r => out.push(r));
+        if (list.length === PAGE) jobs.push({ values: now[n].values, start: now[n].start + PAGE });
+      }
+    }
+    return out;
+  };
+  const first = dns.length ? ask(dnField, dns) : [];
+  if (!first) return null;
+  const spks = {};
+  lists.forEach(x => { spks[x] = true; });
+  first.forEach(r => { const pl = normalizeOrderNumber_(wmsPickList_(r, plField)); if (pl) spks[pl] = true; });
+  const whole = Object.keys(spks).length ? ask(plField, Object.keys(spks)) : [];
+  if (!whole) return null;
+  const seen = {};
+  return first.concat(whole).filter(r => { const k = String(r[dnField]) + '|' + String(r[plField]); if (seen[k]) return false; seen[k] = true; return true; });
+}
+
 /** How many orders are still here under their DN although the WMS has an SPK for them. */
 function dnOrdersLeft_(cfg, records, rows) {
   const w = wmsNumbers_(cfg, records);
@@ -2603,6 +2644,7 @@ function dnOrdersLeft_(cfg, records, rows) {
  * pallets on the staging board, the pick plan and the pick statuses. The Scan Log keeps what was scanned; reports match it
  * by DN #. Copies of the three tabs are made first; without them nothing changes. Nothing is written to the WMS.
  * options.only: just these DNs (after a file import that goes by DN); of those copies only the newest 3 are kept.
+ * Asks the WMS for exactly these DNs (wmsLookup_), so old orders are found too. Orders under an SPK without DN or ARN get them.
  * Left alone and listed in `check`: an SPK that is an order here already, or that also has other DNs.
  */
 function wmsSwitchToSpk_(options) {
@@ -2614,28 +2656,39 @@ function wmsSwitchToSpk_(options) {
   const p = wmsPullProps_();
   const secret = p.props.getProperty(p.secret) || '';
   if (!['none', 'login'].includes(cfg.auth || 'none') && !secret) return { ok: false, error: 'Enter and save the API key / password first' };
-  let got, wh;
+  const col = {};
+  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+  const only = Array.isArray(opts.only) ? opts.only.reduce((o, n) => { o[normalizeOrderNumber_(n)] = true; return o; }, {}) : null;
+  let got, wh, looked = true;
   try {
-    got = wmsPullRecords_(cfg, secret, { noSkip: true });
+    const nums = readOrderRows_(getOrdersSheet_());
+    const dns = nums.map(r => normalizeOrderNumber_(r[0])).filter(n => /^DN\S*$/.test(n) && (!only || only[n]));
+    // orders that go by their SPK already but have no DN or no ARN yet
+    const bare = only ? [] : nums.filter(r => /^SPK\S*$/.test(normalizeOrderNumber_(r[0])) && (!r[col.dn] || !r[col.arn])).map(r => normalizeOrderNumber_(r[0]));
+    const found = wmsLookup_(cfg, secret, dns, bare);
+    if (found && (found.length || !(dns.length + bare.length))) got = { records: found, morePages: false };
+    else { looked = false; got = wmsPullRecords_(cfg, secret, { noSkip: true }); }
     wh = wmsByWarehouse_(cfg, got.records);
   } catch (e) {
     return { ok: false, error: String(e && e.message || e) };
   }
   if (wh.hasField && !cfg.whNo) return { ok: false, needWarehouse: true, warehouses: wh.warehouses, error: 'Choose the WMS warehouse (wh_no) first' };
   const w = wmsNumbers_(cfg, wh.records);
-  const col = {};
-  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
 
-  const only = Array.isArray(opts.only) ? opts.only.reduce((o, n) => { o[normalizeOrderNumber_(n)] = true; return o; }, {}) : null;
   const planFor = rows => {
     const have = {}, want = {}, change = [], check = [];
-    let openNotFound = 0;
+    let openNotFound = 0, notFound = 0, fills = 0;
     rows.forEach(r => { const k = normalizeOrderNumber_(r[0]); if (k) { have[k] = true; const x = w.byDn[k]; if (x && x.pl) want[x.pl] = (want[x.pl] || 0) + 1; } });
     rows.forEach((r, i) => {
       const dn = normalizeOrderNumber_(r[0]);
       if (only && !only[dn]) return;
+      if (!only && w.byList[dn]) {
+        if (joinNumbers_([r[col.dn]].concat(w.byList[dn].map(y => y.dn))) !== String(r[col.dn] || '') || joinNumbers_([r[col.arn]].concat(w.byList[dn].map(y => y.arn))) !== String(r[col.arn] || '')) fills++;
+        return;
+      }
       const x = w.byDn[dn];
       if (!x || !x.pl) {
+        if (/^DN/.test(dn)) notFound++;
         if (/^DN/.test(dn) && r[col.status] !== 'Cancelled' && !r[col.shippedDate] && !r[col.wmsShippedAt] && !(Number(r[col.palletsShipped]) > 0)) openNotFound++;
         return;
       }
@@ -2645,10 +2698,10 @@ function wmsSwitchToSpk_(options) {
       if (why) check.push({ dn: dn, spk: x.pl, why: why });
       else change.push({ row: i, dn: dn, spk: x.pl, arn: x.arn, customer: String(r[col.customer] || ''), kind: x.parcel ? 'Small parcel' : 'Regular' });
     });
-    return { change: change, check: check, openNotFound: openNotFound };
+    return { change: change, check: check, openNotFound: openNotFound, notFound: notFound, fills: fills };
   };
   const answer = (pl, extra) => Object.assign({ ok: true, applied: Boolean(opts.apply), read: wh.records.length, morePages: Boolean(got.morePages),
-    changes: pl.change.map(c => ({ dn: c.dn, spk: c.spk, customer: c.customer })), check: pl.check, openNotFound: pl.openNotFound }, extra || {});
+    changes: pl.change.map(c => ({ dn: c.dn, spk: c.spk, customer: c.customer })), check: pl.check, openNotFound: pl.openNotFound, notFound: pl.notFound, fills: pl.fills, lookedUp: looked }, extra || {});
 
   if (!opts.apply) return answer(planFor(readOrderRows_(getOrdersSheet_())));
 
@@ -2703,6 +2756,7 @@ function wmsSwitchToSpk_(options) {
       SpreadsheetApp.flush();
       console.log('wmsSwitchToSpk: ' + by + ' changed ' + done.change.length + ' order(s) in ' + ACTIVE_WH_.ordersSheet);
     }
+    if (!only) fillNumbers_(cfg, wh.records, sheet, rows);
   } catch (err) {
     return { ok: false, error: 'Stopped: ' + err + '. Press Change DN to SPK… again; copies are in ' + backups.join(', ') };
   } finally {

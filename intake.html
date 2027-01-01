@@ -1052,7 +1052,7 @@
     // ===================================================================================
     /** Same Apps Script web app as the staging board. */
     // Version of this page — raised with every change
-    const APP_VERSION = '1.86';
+    const APP_VERSION = '1.88';
     document.getElementById('app-ver').innerHTML = `<b>v${APP_VERSION}</b>`;
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const XLSX_LIB_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
@@ -1077,7 +1077,7 @@
      * punctuation or case). `type` drives checks: text, int, datetime, date, status.
      */
     const FIELDS = [
-        { key: 'orderNumber', label: 'Order #', type: 'text', required: true, first: ['spk', 'spknumber', 'spkno', 'pickinglistno', 'pickinglistnumber', 'pickinglistnobyproduct'], synonyms: ['order', 'ordernumber', 'orderno', 'ordernum', 'order#', 'dn', 'dnnumber', 'deliverynumber', 'delivery', 'so', 'sonumber', 'salesorder', 'shipmentnumber', 'shipment', 'outboundorder', 'pickticket', 'pickticketnumber'] },
+        { key: 'orderNumber', label: 'Order #', type: 'text', required: true, first: ['spk', 'spknumber', 'spkno', 'pickinglistno', 'pickinglistnumber', 'pickinglistnobyproduct', 'ordernumber', 'orderno'], synonyms: ['order', 'ordernumber', 'orderno', 'ordernum', 'order#', 'dn', 'dnnumber', 'deliverynumber', 'delivery', 'so', 'sonumber', 'salesorder', 'shipmentnumber', 'shipment', 'outboundorder', 'pickticket', 'pickticketnumber'] },
         { key: 'customer', label: 'Customer', type: 'text', required: true, synonyms: ['customer', 'customername', 'client', 'clientname', 'account', 'accountname', 'shipto', 'shiptoname', 'consignee', 'soldto'] },
         // Release to warehouse = a date and a time; a file may have them in one column (put it on the date) or two
         { key: 'releaseDate', label: 'Release date', type: 'reldate', synonyms: ['releasedate', 'released', 'releasedat', 'releasedon', 'releasedatetime', 'releasedtowarehouse', 'createddate', 'orderdate', 'handoffdate', 'handoutdate', 'handoff', 'handout'] },
@@ -2378,6 +2378,7 @@
             applyAutoMatch(true);
             $('tpl-msg').textContent = '';
         }
+        ownNumberColumns();
         renderImportMatching();
         setImportStep(2);
         loadImportTemplates(); // refresh the shared list in the background
@@ -2425,6 +2426,25 @@
     }
 
     /** Auto-match by column names (and the last matching used on this device). */
+    const spkColumn = () => { const hk = imp.headers.map(headerKey); return hk.findIndex(h => /^(spk|spknumber|spkno|pickinglistno|pickinglistnumber|pickinglistnobyproduct)$/.test(h)); };
+    /** A file with its own SPK column: that is the Order #, whatever the template says. DN and ARN columns go to their own fields. */
+    function ownNumberColumns() {
+        const hk = imp.headers.map(headerKey), map = imp.mapping;
+        const used = i => Object.values(map).some(v => [].concat(v).includes(i));
+        const spk = spkColumn(), was = [].concat(map.orderNumber || [])[0];
+        if (spk !== -1 && was !== spk) {
+            Object.keys(map).forEach(k => { map[k] = [].concat(map[k]).filter(i => i !== spk); if (!map[k].length) delete map[k]; });
+            map.orderNumber = [spk];
+            // what was the Order # until now: the DN, when it says so or holds DNs
+            const cells = was == null ? [] : imp.rows.slice(0, 200).map(r => cellText(r.cells[was])).filter(Boolean);
+            if (was != null && !map.dn && (/^dn/.test(hk[was]) || (cells.length && cells.filter(c => /^DN/i.test(c)).length * 2 > cells.length))) map.dn = [was];
+        }
+        [['dn', /^(dn|dnnumber|dnno|outboundno|deliverynumber)$/], ['arn', /^(arn|arnnumber|arnno|referenceno2)$/]].forEach(([k, re]) => {
+            const c = hk.findIndex((h, i) => re.test(h) && !used(i));
+            if (!map[k] && c !== -1) map[k] = [c];
+        });
+    }
+
     function applyAutoMatch(useSaved) {
         let saved = {};
         if (useSaved) { try { saved = JSON.parse(store.get(mappingKey(WH)) || '{}'); } catch (e) { saved = {}; } }
@@ -2443,7 +2463,8 @@
             const fromSaved = [].concat(savedMap[f.key] || []).map(h => imp.headers.findIndex(x => sameHeader(x, h))).filter(i => i !== -1);
             if (fromSaved.length) { imp.mapping[f.key] = fromSaved; fromSaved.forEach(i => used.add(i)); return; }
             // first: names that win over the field's other names (an SPK column over a DN column)
-            let idx = f.first ? hk.findIndex((h, i) => !used.has(i) && f.first.includes(h)) : -1;
+            let idx = -1;
+            (f.first || []).some(x => (idx = hk.findIndex((h, i) => !used.has(i) && h === x)) !== -1);
             if (idx === -1) idx = hk.findIndex((h, i) => !used.has(i) && (h === headerKey(f.label) || f.synonyms.map(headerKey).includes(h)));
             if (idx === -1) idx = hk.findIndex((h, i) => !used.has(i) && f.synonyms.some(x => x.length >= 4 && h.includes(headerKey(x))));
             if (idx !== -1) { imp.mapping[f.key] = [idx]; used.add(idx); }
@@ -2516,14 +2537,16 @@
             const sheet = tpl.sheetName && imp.sheets[tpl.sheetName] ? tpl.sheetName : imp.sheet;
             const keepSheet = imp.sheet, keepIdx = imp.headerIdx;
             loadSheet(sheet, tpl.headerRow || null);
-            const names = [].concat(...Object.values(tpl.mapping || {}).map(v => [].concat(v)));
+            // its Order # column may have been renamed to SPK
+            const names = [].concat(...Object.entries(tpl.mapping || {}).filter(([k]) => k !== 'orderNumber' || spkColumn() === -1).map(([, v]) => [].concat(v)));
             const all = names.length > 0 && names.every(h => imp.headers.some(x => sameHeader(x, h)))
                 && [].concat((tpl.mapping || {}).orderNumber || []).length > 0;
             if (all && names.length > bestCount) { best = t; bestCount = names.length; }
             loadSheet(keepSheet, keepIdx + 1 + ((imp.sheetOffsets[keepSheet] || {}).row || 0));
         });
         if (!best) return false;
-        applyTemplate(best);
+        const missing = applyTemplate(best);
+        if (missing.length) $('tpl-msg').textContent = `Template “${best.name}” applied. The SPK column is the Order #.`;
         toast(`Template “${best.name}” matches this file and was applied`);
         return true;
     }
@@ -2876,6 +2899,13 @@
         const existing = imp.fromWms && imp.allOrderNumbers ? imp.allOrderNumbers : new Set(orders.map(o => o.orderNumber));
         const byNum = new Map(orders.map(x => [x.orderNumber, x]));
         const rows = imp.rows.map(r => Object.assign({ line: r.line }, rowToOrder(r.cells)));
+        // No SPK on the row: it goes by its DN, and gets its SPK from the WMS after the import
+        if (!imp.fromWms) rows.forEach(r => { if (!r.o.orderNumber && numbersOf(r.o.dn).length === 1) { r.o.orderNumber = r.o.dn; delete r.o.dn; } });
+        // An SPK whose order is still here under its DN would come in twice
+        if (!imp.fromWms) rows.forEach(r => {
+            const old = r.o.orderNumber && !existing.has(r.o.orderNumber) && numbersOf(r.o.dn).find(n => n !== r.o.orderNumber && existing.has(n));
+            if (old) r.problems.push(`${old} is already here under its DN. Press Change DN to SPK… (API Connector) first, then import again`);
+        });
         // A row that goes by a DN whose order is here under its SPK: it is that order
         if (!imp.fromWms) rows.forEach(r => {
             const at = r.o.orderNumber && orderByDn(r.o.orderNumber);
@@ -3926,19 +3956,19 @@
         if (!r.ok) { out.innerHTML = `<div class="note warn"><b>Could not read the WMS:</b> ${esc(r.error || 'No answer')}</div>`; return; }
         const n = r.changes.length;
         const checks = r.check.length ? `<div class="note warn" style="margin-top:10px"><b>${r.check.length} order(s) stay under their DN, please check:</b><ul style="margin:6px 0 0 18px">${r.check.slice(0, 50).map(x => `<li><b class="mono">${esc(x.dn)}</b>: ${esc(x.why)}</li>`).join('')}</ul></div>` : '';
-        const left = r.openNotFound ? ` ${r.openNotFound} open DN order(s) have no SPK in the ${r.read} WMS orders read${r.morePages ? ' (the WMS has more: raise Max pages)' : ''}.` : '';
+        const left = `${r.fills ? ` ${r.fills} order(s) under an SPK get their DN / ARN.` : ''}${r.notFound ? ` ${r.notFound} DN order(s) have no SPK in the WMS${r.lookedUp ? '' : ` (only the newest ${r.read} orders were read)`}, ${r.openNotFound} of them still open. They stay as they are.` : ''}`;
         out.innerHTML = `<div class="note ${n ? '' : 'ok'}"><b>${n ? `${n} order(s) will go by their SPK` : 'No order left to change'}.</b>${left}</div>${checks}
             ${n ? `<div class="table-wrap" style="max-height:260px;overflow:auto;margin-top:8px"><table class="fit"><thead><tr><th>DN now</th><th>Becomes</th><th>Customer</th></tr></thead>
             <tbody>${r.changes.slice(0, 500).map(c => `<tr><td class="mono">${esc(c.dn)}</td><td class="ono">${esc(c.spk)}</td><td>${esc(c.customer)}</td></tr>`).join('')}</tbody></table></div>` : ''}
             <div class="actions-row" style="margin-top:8px"><span class="sub2">Changes Order Intake, the staging board and the pick lists together. Copies of the three tabs are kept in the Google Sheet. Best when nobody is scanning.</span>
-            <button type="button" class="btn primary" id="wms-spk-go">${n ? `Change ${n} order(s)` : 'Check the board and pick lists again'}</button></div>`;
+            <button type="button" class="btn primary" id="wms-spk-go">${n ? `Change ${n} order(s)` : r.fills ? `Fill DN / ARN on ${r.fills} order(s)` : 'Check the board and pick lists again'}</button></div>`;
         const go = $('wms-spk-go');
         go.addEventListener('click', async () => {
             if (!(await ensureName())) return;
             go.disabled = true;
             const a = await wmsCall('wmsSwitchToSpk', [{ apply: true, by: userName }], 'Changing DN to SPK');
             if (!a.ok) { out.innerHTML = `<div class="note warn"><b>Not changed:</b> ${esc(a.error || 'No answer')}</div>`; toast(a.error || 'Not changed', true); return; }
-            out.innerHTML = `<div class="note ${a.warning ? 'warn' : 'ok'}"><b>${a.changes.length} order(s) now go by their SPK</b> · ${a.pallets} pallet(s) on the staging board · ${a.lists} pick list(s).${a.warning ? ` <b>${esc(a.warning)}</b>` : ''} Refresh the staging, planner and TV pages.</div>${checks}`;
+            out.innerHTML = `<div class="note ${a.warning ? 'warn' : 'ok'}"><b>${a.changes.length} order(s) now go by their SPK</b> · ${a.pallets} pallet(s) on the staging board · ${a.lists} pick list(s)${a.fills ? ` · DN / ARN filled on ${a.fills}` : ''}.${a.warning ? ` <b>${esc(a.warning)}</b>` : ''} Refresh the staging, planner and TV pages.</div>${checks}`;
             toast(`${a.changes.length} order(s) changed to their SPK`);
             await loadOrders();
         });
@@ -3963,6 +3993,6 @@
     if (!currentKey() || !userName) showSignIn();
     setInterval(() => { if (currentView === 'orders' && currentKey() && !document.hidden) loadOrders(); }, REFRESH_MS);
 </script>
-<script src="help.js" data-page="intake" defer></script>
+<script src="help.js" data-page="intake" data-after="#signout-btn" defer></script>
 </body>
 </html>

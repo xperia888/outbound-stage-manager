@@ -1,19 +1,125 @@
 /*
- * "How to use this page": short instructions with screenshots, at the top of every page.
- * Include with <script src="help.js" data-page="staging|intake|dashboard|planner|board" defer></script>
- *   - most pages: a slim bar at the very top, collapsed until clicked (the choice is remembered per page)
- *   - data-float: a "?" button instead of the bar (the TV dashboard keeps its full-screen layout); with
- *     data-after="#some-button" it sits right after that button and takes its look, else a corner button
- * Screenshots live in help/ (made by tests/e2e/help_shots.py on test data). Plain DOM, no libraries.
+ * "Tutorial": step by step guides, one picture per step, in Chinese and English.
+ * Include with <script src="help.js" data-page="staging|intake|dashboard|planner|board" data-after="#some-button" defer></script>
+ *   - the Tutorial button sits right after data-after, at the top right of the page
+ *   - it opens a list of things to do; a guide shows one step at a time with Back / Next (arrow keys work too)
+ * Pictures live in help/: t-<guide>-<step>.jpg, made by tests/e2e/tutorial_shots.py on test data, the place to press
+ * circled. "More details" keeps the longer notes (pictures by tests/e2e/help_shots.py). Plain DOM, no libraries.
  */
 (function () {
     const me = document.currentScript;
     const page = (me && me.dataset.page) || '';
-    const float = Boolean(me && me.hasAttribute('data-float'));
-    const after = (me && me.dataset.after) || '';   // float mode: put the button after this element (styled like it)
+    const after = (me && me.dataset.after) || '';
     const base = (me && me.src ? me.src.replace(/[^/]*$/, '') : '') + 'help/';
 
-    const HELP = {
+    // Each guide: id (also the picture name), the title and its steps, [Chinese, English]
+    const GUIDES = {
+        staging: [
+            { id: 'stage', t: ['放板（LTL 和一般单）', 'Stage pallets (LTL and regular)'], s: [
+                ['扫拣货单上的 SPK，按 Enter。', 'Scan the SPK on the pick list and press Enter.'],
+                ['看一下建议的 lane。要放别的地方就在这里改。', 'Check the suggested lane. Change it here if you want another.'],
+                ['填这次放几版。', 'Type how many pallets you are putting away.'],
+                ['按 Add Shipment。板就出现在那条 lane 里。', 'Press Add Shipment. The pallets show in that lane.']] },
+            { id: 'parcel', t: ['小包放板：选承运商', 'Small parcel: choose the carrier'], s: [
+                ['扫小包拣货单的 SPK，按 Enter。', 'Scan the SPK of the small parcel list and press Enter.'],
+                ['在 lane 里选承运商，例如 UPS。系统自动给 lane 号。', 'In the lane box choose the carrier, e.g. UPS. The system picks the lane.'],
+                ['填版数，按 Add Shipment。一条 lane 只放一个承运商。', 'Type the pallets and press Add Shipment. One carrier per lane.']] },
+            { id: 'two', t: ['一张单有两个承运商', 'One pick list, two carriers'], s: [
+                ['扫 SPK，按 Enter，会跳出这个窗口。', 'Scan the SPK and press Enter. This window opens.'],
+                ['每个承运商分别填版数。还没到的填 0。', 'Type the pallets of each carrier. Leave 0 if one is not here yet.'],
+                ['按 Put away，一次放好。', 'Press Put away once for both.']] },
+            { id: 'pcl', t: ['合并小包（PCL）', 'Combined small parcel (PCL)'], s: [
+                ['扫 PCL 标签，或扫里面任何一张拣货单。PCL 和版数会自动填好，按 Enter。', 'Scan the PCL label or any one of its pick lists. The PCL and pallets are filled in. Press Enter.'],
+                ['数手上的拣货单，张数要跟窗口一样。不一样就在这里一张一张扫。', 'Count the pick lists in your hand: the number must match. If not, scan them here one by one.'],
+                ['张数对了，按绿色按钮，整组放好。', 'It matches: press the green button and the whole group is put away.']] },
+            { id: 'ship', t: ['发货', 'Ship'], s: [
+                ['在搜索框输入单号，找到那张单的板。', 'Type the order in the search box to find its pallets.'],
+                ['按板上的 Ship。', 'Press Ship on a pallet.'],
+                ['确认窗口会写明几版。没错就确认，整张单发走。', 'The window says how many pallets. Confirm, and the whole order ships.']] },
+            { id: 'shipsome', t: ['车装不下，只发几版（小包）', 'Truck is full: ship some pallets (small parcel)'], s: [
+                ['按 Ship 后，选 Ship individual pallets。', 'After Ship, choose Ship individual pallets.'],
+                ['勾这次装车的板。', 'Tick the pallets that leave now.'],
+                ['按 Ship。没勾的留在现场，下次再发。', 'Press Ship. The others stay on the floor for the next truck.']] },
+            { id: 'putback', t: ['订单取消了：放回去', 'Cancelled order: put it back'], s: [
+                ['红色的板就是已取消的单。按 Put back。', 'Red pallets are cancelled orders. Press Put back.'],
+                ['填你的名字。把货放回原位后，按 Put back done。', 'Type your name. When the goods are back in place, press Put back done.']] },
+            { id: 'today', t: ['看今天要发什么', 'See what ships today'], s: [
+                ['按 Ship Today。', 'Press Ship Today.'],
+                ['这里列出今天要发的单、在哪里、哪些迟了。', 'It lists today\'s orders, where they are and which are late.']] }
+        ],
+        intake: [
+            { id: 'pull', t: ['从 WMS 拉单', 'Pull orders from the WMS'], s: [
+                ['打开 API Connector。', 'Open API Connector.'],
+                ['选仓库。第一次或登录过期时，先登录 WMS。', 'Choose the warehouse. Sign in to the WMS first if asked.'],
+                ['选日期范围，平常用 Yesterday + today。', 'Choose the dates. Normally Yesterday + today.'],
+                ['按 Pull orders，等大约 1 分钟。', 'Press Pull orders and wait about a minute.'],
+                ['按 Check rows。', 'Press Check rows.'],
+                ['看一下新单数量，按 Import。', 'Check the number of new orders and press Import.']] },
+            { id: 'file', t: ['导入 Excel 文件', 'Import an Excel file'], s: [
+                ['打开 Import from WMS，把文件拖进来。', 'Open Import from WMS and drop the file here.'],
+                ['检查栏位有没有对上。SPK 对到 Order #，DN 对到 DN #。', 'Check that the columns match: SPK to Order #, DN to DN #.'],
+                ['按 Check rows。', 'Press Check rows.'],
+                ['有红色 Problem 的行不会导入。没问题就按 Import。', 'Rows with a red Problem are not imported. Press Import.'],
+                ['等它显示换好 SPK。没填 SPK、只有 DN 的单会自动去 WMS 补，WMS 要先登录。', 'Wait for the SPK line. Rows with only a DN get their SPK from the WMS by themselves; be signed in to the WMS.']] },
+            { id: 'spk', t: ['把 DN 改成 SPK', 'Change DN to SPK'], s: [
+                ['在 API Connector 按 Change DN to SPK…，等大约 1 分钟。', 'In API Connector press Change DN to SPK… and wait about a minute.'],
+                ['先看清单。再按黄色按钮，这一步才会真的改。最好在没人扫描时做。', 'Check the list, then press the yellow button: only this changes them. Best when nobody is scanning.'],
+                ['看到绿色结果就完成了。刷新其他设备的页面。', 'The green line means done. Refresh the pages on the other devices.']] },
+            { id: 'new', t: ['手动加一张单', 'Add one order by hand'], s: [
+                ['按 + New Order。', 'Press + New Order.'],
+                ['填 Order #（SPK）和 Customer，这两个一定要填。', 'Fill in Order # (SPK) and Customer. Both are required.'],
+                ['按 Release order，现场马上看得到。', 'Press Release order. The floor sees it right away.']] },
+            { id: 'arn', t: ['用打单报表补 carrier', 'Fill carriers from the label report'], s: [
+                ['按 Fill carriers (ARN)…，选打单程序给的报表。', 'Press Fill carriers (ARN)… and choose the label report.'],
+                ['检查 ARN 和 Carrier 两栏有没有选对。', 'Check that the ARN and Carrier columns are right.'],
+                ['看清单，按 Fill。已有别的 carrier 的单，勾了才会换。', 'Check the list and press Fill. Orders with another carrier only change if you tick the box.']] },
+            { id: 'report', t: ['导出报表', 'Export a report'], s: [
+                ['用筛选选出要的单。列表里看到什么，就导出什么。', 'Filter the list. The report has exactly the orders you see.'],
+                ['按 Export report，下载 Excel。', 'Press Export report to download the Excel file.']] },
+            { id: 'cancel', t: ['取消订单', 'Cancel an order'], s: [
+                ['点那张单。', 'Click the order.'],
+                ['按 Cancel order。现场会看到红色，要把货放回去。', 'Press Cancel order. The floor sees it in red and puts the goods back.']] },
+            { id: 'paper', t: ['拣货单回到办公室', 'Pick lists back in the office'], s: [
+                ['打开 Picklists Back，扫拣货单上的 SPK。', 'Open Picklists Back and scan the SPK on the paper.'],
+                ['左边是还没回来的单，右边是今天回来的。', 'On the left the ones still out, on the right the ones back today.']] }
+        ],
+        planner: [
+            { id: 'plan', t: ['排拣货单', 'Make the pick lists'], s: [
+                ['在 Order Intake 这页，看还没排的单。', 'The Order Intake tab shows the orders not planned yet.'],
+                ['按 Run picking arrangement，按优先顺序排好。', 'Press Run picking arrangement to put them in priority order.'],
+                ['到 Picklists 看每张单的进度。', 'Open Picklists to follow every list.']] },
+            { id: 'assign', t: ['第 1 次扫：派给司机', '1st scan: assign the driver'], s: [
+                ['打开 Scan Station，选 Auto。', 'Open Scan Station and choose Auto.'],
+                ['扫拣货单上的 SPK。', 'Scan the SPK on the pick list.'],
+                ['点司机的名字。', 'Tap the driver.']] },
+            { id: 'done', t: ['第 2 次扫：拣完了', '2nd scan: picking is done'], s: [
+                ['拣完后再扫同一张 SPK，就会记成拣完。', 'Scan the same SPK again when picking is done. That is all.']] },
+            { id: 'pack', t: ['第 3 次扫：打包，填版数', '3rd scan: packing, enter the pallets'], s: [
+                ['打包完再扫一次 SPK，填版数。', 'Scan the SPK again after packing and type the pallets.'],
+                ['按保存。Order Intake 会显示 Ready。', 'Save it. Order Intake shows the order as Ready.']] },
+            { id: 'combine', t: ['几张小包单混在一起打包', 'Pack several small parcel lists together'], s: [
+                ['在 Scan Station 选 Combine parcels。', 'In Scan Station choose Combine parcels.'],
+                ['一张一张扫。系统按承运商分 PCL。', 'Scan the lists one by one. Each carrier gets its own PCL.'],
+                ['全部扫完，填总共几版。', 'When all are scanned, type the total pallets.'],
+                ['按 Close & print labels，一版贴一张标签。', 'Press Close & print labels: one label per pallet.']] }
+        ],
+        dashboard: [
+            { id: 'tv', t: ['看懂大屏', 'Read the screen'], s: [
+                ['每个方块是一版。蓝色在 lane，紫色在 dock，黄到红是放太久。', 'Each square is a pallet. Blue is in a lane, purple at a dock, amber to red is waiting too long.'],
+                ['上面的卡片是总数和今天要发的单。', 'The cards on top are the totals and what ships today.']] },
+            { id: 'dock', t: ['整个 dock 发车', 'Ship a whole dock'], s: [
+                ['点有货的 dock。', 'Click the dock that is loaded.'],
+                ['核对单号和版数。车走了再按 Ship。', 'Check the orders and pallets. Press Ship when the truck leaves.']] }
+        ],
+        board: [
+            { id: 'board', t: ['看懂拣货大屏', 'Read the picking board'], s: [
+                ['上面是各承运商的截止倒数和进度。', 'On top: the countdown to each carrier pickup and the progress.'],
+                ['每组下面标 NEXT 的，就是下一张要拣的单。', 'NEXT marks the list each group picks next.']] }
+        ]
+    };
+    const MORE = ['更多说明（英文）', 'More details'];
+
+    const DETAILS = {
         staging: {
             title: 'Outbound Pallet Staging',
             intro: 'Track every outbound pallet from its staging lane to the dock to shipped. Every change syncs to all devices and the TV dashboard within seconds.',
@@ -79,107 +185,106 @@
             ]
         }
     };
-    const h = HELP[page];
-    if (!h) return;
+    const d = DETAILS[page], guides = GUIDES[page];
+    if (!d || !guides) return;
 
     const css = `
-#ohelp-bar{font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#eef6ff;border-bottom:1px solid #bfdbfe;color:#0f172a;position:relative;z-index:40}
-#ohelp-bar>.ohelp-row{display:flex;align-items:center;gap:10px;padding:5px 14px;flex-wrap:wrap}
-#ohelp-toggle{display:inline-flex;align-items:center;gap:6px;background:#1d4ed8;color:#fff;border:0;border-radius:999px;padding:4px 12px;font:600 13px/1.4 inherit;cursor:pointer}
-#ohelp-toggle:hover{background:#1e40af}#ohelp-toggle:focus-visible,.ohelp-shot:focus-visible,.ohelp-x:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
-#ohelp-bar .ohelp-intro{color:#334155;font-size:13px;flex:1;min-width:200px}
-.ohelp-panel{padding:4px 14px 14px;max-height:72vh;overflow:auto}
-.ohelp-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;counter-reset:ohs}
-.ohelp-steps li{background:#fff;border:1px solid #dbeafe;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;counter-increment:ohs}
-.ohelp-steps h3{margin:0;font-size:14px;font-weight:700;color:#0f172a;display:flex;gap:8px;align-items:center}
-.ohelp-steps h3::before{content:counter(ohs);display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#1d4ed8;color:#fff;font-size:12px;flex:none}
-.ohelp-steps p{margin:0;font-size:13px;color:#334155}
-.ohelp-shot{display:block;padding:0;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#f8fafc;cursor:zoom-in;margin-top:auto}
-.ohelp-shot img{display:block;width:100%;height:150px;object-fit:cover;object-position:top left}
-.ohelp-note{margin:10px 0 0;font-size:12px;color:#64748b}
-#ohelp-float{position:fixed;left:12px;bottom:12px;z-index:9000;width:38px;height:38px;border-radius:50%;border:0;background:#1d4ed8;color:#fff;font:700 18px/1 system-ui,sans-serif;cursor:pointer;opacity:.55;box-shadow:0 4px 14px rgba(0,0,0,.3)}
-#ohelp-float:hover,#ohelp-float:focus-visible{opacity:1;outline:3px solid #f59e0b}
-.ohelp-modal{position:fixed;inset:0;z-index:9500;background:rgba(15,23,42,.72);display:grid;place-items:center;padding:16px}
-.ohelp-modal>.ohelp-card{background:#eef6ff;border-radius:14px;max-width:1200px;width:100%;max-height:92vh;overflow:auto;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#0f172a}
-.ohelp-card-h{display:flex;align-items:center;gap:10px;padding:12px 14px 6px}.ohelp-card-h h2{margin:0;font-size:18px;flex:1}
-.ohelp-x{border:0;background:#fff;border-radius:8px;width:36px;height:36px;font-size:20px;cursor:pointer;color:#0f172a}
-.ohelp-big{max-width:96vw;max-height:88vh;border-radius:10px;box-shadow:0 20px 50px rgba(0,0,0,.5);background:#fff}
-.ohelp-cap{color:#fff;font:600 14px/1.4 system-ui,sans-serif;margin-top:8px;text-align:center}
-@media print{#ohelp-bar,#ohelp-float{display:none!important}}`;
+#tut-btn{display:inline-flex;align-items:center;gap:6px;background:#facc15;color:#111827;border:0;border-radius:8px;padding:7px 12px;font:800 13px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer;white-space:nowrap;flex:none}
+#tut-btn:hover{background:#fde047}#tut-btn:focus-visible,.tut button:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+.tut{position:fixed;inset:0;z-index:9500;background:rgba(15,23,42,.75);display:flex;align-items:center;justify-content:center;padding:14px;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;color:#0f172a}
+.tut *{box-sizing:border-box}.tut button{font:inherit;cursor:pointer}
+.tut-card{background:#fff;border-radius:16px;width:min(1120px,100%);max-height:96vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.tut-h{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #e2e8f0}.tut-h h2{margin:0;font-size:19px;font-weight:800;flex:1;min-width:0}
+.tut-h button{border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:8px;padding:6px 12px;font-weight:700;font-size:14px}
+.tut-b{overflow:auto;padding:16px;flex:1;min-height:0}
+.tut-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.tut-list button{display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;border:2px solid #dbeafe;background:#f8fbff;color:#0f172a;border-radius:12px;padding:16px;font-size:17px;font-weight:700}
+.tut-list button:hover{border-color:#1d4ed8;background:#eff6ff}.tut-list small{color:#64748b;font-size:13px;font-weight:600;white-space:nowrap}
+.tut-say{display:flex;gap:12px;align-items:center;margin:0 0 12px;font-size:20px;font-weight:700}
+.tut-say b{flex:none;width:36px;height:36px;border-radius:50%;background:#dc2626;color:#fff;display:grid;place-items:center;font-size:18px}
+.tut-pic{display:block;max-width:100%;max-height:60vh;margin:0 auto;border:1px solid #cbd5e1;border-radius:10px}
+.tut-f{display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid #e2e8f0}
+.tut-dots{flex:1;display:flex;justify-content:center;gap:8px}.tut-dots i{width:10px;height:10px;border-radius:50%;background:#cbd5e1}.tut-dots i.on{background:#1d4ed8}
+.tut-f button{border-radius:10px;padding:11px 22px;font-weight:800;border:1px solid #cbd5e1;background:#fff;color:#0f172a}.tut-f .go{background:#1d4ed8;border-color:#1d4ed8;color:#fff;min-width:130px}
+.tut-f button:disabled{visibility:hidden}
+.tut-more{margin-top:16px;background:none;border:0;color:#1d4ed8;text-decoration:underline;padding:4px 0;font-size:14px}
+.tut-notes{margin:0;padding:0;list-style:none;display:grid;gap:12px}.tut-notes li{border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;font-size:14px}.tut-notes h3{margin:0 0 4px;font-size:15px;font-weight:800}.tut-notes p{margin:0;color:#334155}.tut-notes img{display:block;max-width:100%;max-height:340px;margin-top:8px;border:1px solid #e2e8f0;border-radius:8px}
+.tut-note{margin:12px 0 0;font-size:13px;color:#64748b}
+@media (max-width:640px){.tut{padding:0}.tut-card{max-height:100vh;height:100%;border-radius:0}.tut-say{font-size:18px}}
+@media print{#tut-btn,.tut{display:none!important}}`;
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    const key = 'ohelp.open.' + page;
-    const store = { get: () => { try { return localStorage.getItem(key) === '1'; } catch (e) { return false; } },
-                    set: v => { try { localStorage.setItem(key, v ? '1' : '0'); } catch (e) { /* private mode */ } } };
+    let lang = 1;   // 0 Chinese, 1 English
+    try { const v = localStorage.getItem('tutorial.lang'); lang = v === '0' || v === '1' ? Number(v) : (/^zh/i.test(navigator.language || '') ? 0 : 1); } catch (e) { /* private mode */ }
+    const say = (zh, en) => (lang ? en : zh);
 
-    function stepsHtml() {
-        return `<ol class="ohelp-steps">${h.steps.map((s, i) => `<li><h3>${esc(s.h)}</h3><p>${s.t}</p>${s.img
-            ? `<button type="button" class="ohelp-shot" data-img="${esc(s.img)}" data-cap="${esc((i + 1) + '. ' + s.h)}" aria-label="Enlarge screenshot: ${esc(s.h)}"><img src="${base + s.img}" alt="Screenshot: ${esc(s.h)}" loading="lazy"></button>` : ''}</li>`).join('')}</ol>
-            <p class="ohelp-note">Screenshots are from a test board, so orders and numbers differ from yours.</p>`;
-    }
-
-    /** Full-size screenshot; Esc, a click or the button closes it. */
-    function enlarge(img, cap) {
+    function open() {
         const back = document.activeElement;
+        let guide = null, n = 0, notes = false;
         const m = document.createElement('div');
-        m.className = 'ohelp-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', cap);
-        m.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center"><img class="ohelp-big" src="${base + img}" alt="${esc(cap)}"><div class="ohelp-cap">${esc(cap)} — click or press Esc to close</div></div>`;
+        m.className = 'tut'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'tut-title');
         const close = () => { m.remove(); document.removeEventListener('keydown', onKey, true); if (back && back.focus) back.focus(); };
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-        m.addEventListener('click', close);
+        function draw() {
+            const steps = guide ? guide.s : [], last = n === steps.length - 1;
+            const body = guide
+                ? `<p class="tut-say" aria-live="polite"><b>${n + 1}</b><span>${esc(steps[n][lang])}</span></p><img class="tut-pic" src="${base}t-${guide.id}-${n + 1}.jpg" alt="${esc(steps[n][lang])}">`
+                : notes ? `<ol class="tut-notes">${d.steps.map(x => `<li><h3>${esc(x.h)}</h3><p>${x.t}</p>${x.img ? `<img src="${base + x.img}" alt="${esc(x.h)}" loading="lazy">` : ''}</li>`).join('')}</ol>`
+                    : `<div class="tut-list">${guides.map((g, i) => `<button type="button" data-tut-guide="${i}"><span>${esc(g.t[lang])}</span><small>${g.s.length} ${say('步', g.s.length === 1 ? 'step' : 'steps')}</small></button>`).join('')}</div>
+                       <button type="button" class="tut-more" data-tut-notes="1">${MORE[lang]}</button><p class="tut-note">${say('图片是测试数据，单号和你的不一样。', 'The pictures show test data, so the numbers differ from yours.')}</p>`;
+            m.innerHTML = `<div class="tut-card"><div class="tut-h">${guide || notes ? `<button type="button" data-tut-list="1">← ${say('全部教程', 'All guides')}</button>` : ''}
+                <h2 id="tut-title">${esc(guide ? guide.t[lang] : notes ? MORE[lang] : say('你想做什么？', 'What do you want to do?'))}</h2>
+                <button type="button" data-tut-lang="1">${say('English', '中文')}</button><button type="button" data-tut-close="1" aria-label="${say('关闭', 'Close')}">✕</button></div>
+                <div class="tut-b">${body}</div>
+                ${guide ? `<div class="tut-f"><button type="button" data-tut-go="-1" ${n ? '' : 'disabled'}>${say('上一步', 'Back')}</button><div class="tut-dots" aria-label="${n + 1} / ${steps.length}">${steps.map((_, i) => `<i class="${i === n ? 'on' : ''}"></i>`).join('')}</div>
+                <button type="button" class="go" data-tut-go="1">${last ? say('完成', 'Done') : say('下一步', 'Next')}</button></div>` : ''}</div>`;
+            if (guide && !last) { const next = new Image(); next.src = `${base}t-${guide.id}-${n + 2}.jpg`; }
+            (m.querySelector('.go') || m.querySelector('[data-tut-guide]') || m.querySelector('[data-tut-list]')).focus({ preventScroll: true });
+        }
+        const go = by => {
+            if (!guide) return;
+            if (by > 0 && n === guide.s.length - 1) { guide = null; n = 0; } else n = Math.max(0, n + by);
+            draw();
+        };
+        // The page behind never gets keys (or a scan) while the tutorial is open
+        const onKey = e => {
+            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); go(e.key === 'ArrowRight' ? 1 : -1); return; }
+            if (e.key === 'Tab') {
+                const all = [...m.querySelectorAll('button:not(:disabled)')], i = all.indexOf(document.activeElement);
+                e.preventDefault(); e.stopPropagation();
+                all[(i + (e.shiftKey ? -1 : 1) + all.length) % all.length].focus();
+                return;
+            }
+            if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); if (!m.contains(document.activeElement)) e.preventDefault(); return; }
+            e.stopPropagation(); if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) e.preventDefault();
+        };
+        m.addEventListener('click', e => {
+            const b = e.target.closest('button');
+            if (e.target === m) { close(); return; }
+            if (!b) return;
+            if (b.dataset.tutClose) close();
+            else if (b.dataset.tutLang) { lang = lang ? 0 : 1; try { localStorage.setItem('tutorial.lang', String(lang)); } catch (x) { /* private mode */ } btn.textContent = label(); draw(); }
+            else if (b.dataset.tutList) { guide = null; notes = false; n = 0; draw(); }
+            else if (b.dataset.tutNotes) { notes = true; draw(); }
+            else if (b.dataset.tutGuide) { guide = guides[Number(b.dataset.tutGuide)]; n = 0; draw(); }
+            else if (b.dataset.tutGo) go(Number(b.dataset.tutGo));
+        });
         document.addEventListener('keydown', onKey, true);
         document.body.appendChild(m);
-        m.tabIndex = -1; m.focus();
-    }
-    function wireShots(root) {
-        root.querySelectorAll('.ohelp-shot').forEach(b => b.addEventListener('click', () => enlarge(b.dataset.img, b.dataset.cap)));
+        draw();
     }
 
-    function mountBar() {
-        const bar = document.createElement('section');
-        bar.id = 'ohelp-bar';
-        bar.setAttribute('aria-label', 'How to use this page');
-        bar.innerHTML = `<div class="ohelp-row"><button type="button" id="ohelp-toggle" aria-expanded="false" aria-controls="ohelp-panel">
-            <span aria-hidden="true">?</span> How to use this page <span class="ohelp-caret" aria-hidden="true">▾</span></button>
-            <span class="ohelp-intro">${esc(h.intro)}</span></div>
-            <div class="ohelp-panel" id="ohelp-panel" hidden>${stepsHtml()}</div>`;
-        document.body.insertBefore(bar, document.body.firstChild);
-        const btn = bar.querySelector('#ohelp-toggle'), panel = bar.querySelector('#ohelp-panel'), caret = bar.querySelector('.ohelp-caret');
-        const show = open => { panel.hidden = !open; btn.setAttribute('aria-expanded', String(open)); caret.textContent = open ? '▴' : '▾'; };
-        btn.addEventListener('click', () => { const open = panel.hidden; show(open); store.set(open); });
-        show(store.get());
-        wireShots(bar);
-    }
-
-    function mountFloat() {
-        const btn = document.createElement('button');
-        btn.id = 'ohelp-float'; btn.type = 'button'; btn.textContent = '?';
-        const anchor = after && document.querySelector(after);
-        btn.title = 'How to use this page'; btn.setAttribute('aria-label', 'How to use this page');
-        btn.addEventListener('click', () => {
-            const m = document.createElement('div');
-            m.className = 'ohelp-modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'ohelp-h');
-            m.innerHTML = `<div class="ohelp-card"><div class="ohelp-card-h"><h2 id="ohelp-h">How to use: ${esc(h.title)}</h2><button type="button" class="ohelp-x" aria-label="Close">×</button></div>
-                <p style="margin:0 14px 8px;color:#334155">${esc(h.intro)}</p><div class="ohelp-panel">${stepsHtml()}</div></div>`;
-            const close = () => { m.remove(); document.removeEventListener('keydown', onKey, true); btn.focus(); };
-            const onKey = e => { if (e.key === 'Escape' && !document.querySelector('.ohelp-big')) { e.stopPropagation(); close(); } };
-            m.addEventListener('click', e => { if (e.target === m) close(); });
-            m.querySelector('.ohelp-x').addEventListener('click', close);
-            document.addEventListener('keydown', onKey, true);
-            document.body.appendChild(m);
-            wireShots(m);
-            m.querySelector('.ohelp-x').focus();
-        });
-        if (anchor) {
-            btn.id = 'ohelp-inline'; btn.className = anchor.classList[0] || ''; btn.textContent = '? Help';
-            anchor.insertAdjacentElement('afterend', btn);
-        } else document.body.appendChild(btn);
-    }
-
+    const label = () => say('❓ 教程', '❓ Tutorial');
+    let btn;
     function start() {
         const style = document.createElement('style');
         style.textContent = css;
         document.head.appendChild(style);
-        (float ? mountFloat : mountBar)();
+        btn = document.createElement('button');
+        btn.type = 'button'; btn.id = 'tut-btn'; btn.textContent = label();
+        btn.addEventListener('click', open);
+        const anchor = after && document.querySelector(after);
+        if (anchor) anchor.insertAdjacentElement('afterend', btn);
+        else { btn.style.cssText = 'position:fixed;top:10px;right:10px;z-index:9000'; document.body.appendChild(btn); }
     }
     if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
 })();
