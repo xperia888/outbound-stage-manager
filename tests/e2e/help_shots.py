@@ -138,7 +138,11 @@ async def main():
         await order('SPK-1230-04')
         await mark(pg, ['#quick-order-input', '#quick-pallet-count'])
         await shot(pg, 'staging-pcl', clip={'x': 0, 'y': await top(), 'width': 900, 'height': 190})
-        await clear(); await pg.fill('#quick-order-input', ''); await pg.fill('#quick-pallet-count', '')
+        await clear(); await pg.press('#quick-pallet-count', 'Enter'); await pg.wait_for_timeout(400)
+        await mark(pg, ['#pcl-count-title', '[data-pcl-count-ok]'])
+        await shot(pg, 'staging-pcl-count', clip=await around(pg, '#pcl-count-modal > div'))
+        await clear(); await pg.click('[data-pcl-count-cancel]')
+        await pg.fill('#quick-order-input', ''); await pg.fill('#quick-pallet-count', '')
         # Ship: all, or individual pallets
         await pg.evaluate("requestAddShipment({ orderNumber: 'SPK-1230-09', count: 3, columnId: appState.columns.find(c => c.name === 'S60').id, carrier: 'UPS' })"); await pg.wait_for_timeout(500)
         await pg.evaluate("confirmShipWholeOrder('SPK-1230-09', appState.pallets.filter(p => p.orderNumber === 'SPK-1230-09')[0].id)"); await pg.wait_for_timeout(300)

@@ -66,12 +66,12 @@ WAREHOUSES_.TEST.pickSheet = 'Pick Plan TEST';
 const ROLE_FUNCTIONS_ = {
   floor: ['loadBoardState', 'saveBoardState', 'logScanEvents', 'flashLanes', 'shipDock', 'listOrders', 'upsertOrders', 'setOrderStatus', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'fillCarriersByArn',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
     'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack', 'setFinalPallets'],
   cs: ['listOrders', 'upsertOrders', 'setOrderStatus', 'deleteOrders', 'setShipDates', 'setShippedDates', 'orderProgress', 'intakeStatus',
     'listImportTemplates', 'saveImportTemplate', 'deleteImportTemplate', 'reportData',
-    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped',
+    'wmsPullGetConfig', 'wmsPullSaveConfig', 'wmsPullFetch', 'wmsFillPickers', 'wmsLogin', 'wmsSignOut', 'getPickerNames', 'savePickerNames', 'wmsExplain', 'wmsSyncShipped', 'wmsSwitchToSpk', 'fillCarriersByArn',
     'loadPickPlan', 'savePickPlan', 'savePickSettings', 'setPickStatus', 'clearPickStatus', 'setOrderPicker', 'mergePickerNames', 'setPicklistBack',
     'combineParcel', 'closeParcelPallet', 'removeFromParcelPallet', 'listParcelPallets', 'loadParcelPallet', 'putBackList', 'confirmPutBack'],
   api: ['listOrders', 'upsertOrders']
@@ -195,6 +195,8 @@ function runRequest_(req, role) {
     case 'wmsFillPickers': return wmsFillPickers_(args[0]);
     case 'wmsExplain': return wmsExplain_(args[0]);
     case 'wmsSyncShipped': return wmsSyncShipped_();
+    case 'wmsSwitchToSpk': return wmsSwitchToSpk_(args[0]);
+    case 'fillCarriersByArn': return fillCarriersByArn_(args[0], args[1]);
     case 'wmsLogin': return wmsLogin_(args[0], args[1]);
     case 'wmsSignOut': return wmsSignOut_();
     case 'getPickerNames': return { ok: true, names: readPickerNames_() };
@@ -300,8 +302,8 @@ function saveBoardState_(stateJson, baseUpdatedAt) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
   try {
-    const json = String(stateJson || '');
-    JSON.parse(json); // reject anything that isn't valid JSON
+    let json = String(stateJson || '');
+    const parsed = JSON.parse(json); // reject anything that isn't valid JSON
 
     if (typeof baseUpdatedAt === 'string') {
       const current = loadBoardState_();
@@ -310,6 +312,8 @@ function saveBoardState_(stateJson, baseUpdatedAt) {
         return { ok: false, conflict: true, stateJson: current.stateJson, updatedAt: current.updatedAt };
       }
     }
+    // A page opened before the DN → SPK change still has the old numbers: they never come back
+    if (dnSwitchedLately_() && renameBoardOrders_(parsed, dnToOrder_())) json = JSON.stringify(parsed);
 
     const chunks = [];
     for (let i = 0; i < json.length; i += CHUNK_SIZE) {
@@ -564,7 +568,7 @@ function putBackList_() {
  * opts: { by, device }.
  */
 function confirmPutBack_(orderNumber, options) {
-  const ord = normalizeOrderNumber_(orderNumber);
+  const ord = currentOrderNumber_(orderNumber);
   const opts = options || {};
   const by = String(opts.by || '').trim().slice(0, 80);
   if (!ord) return { ok: false, error: 'Order # is missing' };
@@ -758,11 +762,17 @@ const ORDER_FIELDS_ = [
   { key: 'readyAt', header: 'Order Ready At', type: 'datetime' },
   { key: 'palletsPacked', header: 'Pallets Packed', type: 'int' },
   // The floor's own total from the staging page ("That's all"): wins over Pallets Packed and the count CS entered
-  { key: 'palletsFinal', header: 'Pallets Final', type: 'int' }
+  { key: 'palletsFinal', header: 'Pallets Final', type: 'int' },
+  // Order # is the WMS pick list (SPK…); these are its delivery numbers and ARNs (reference_no2), "A, B" when several.
+  // A DN scanned or typed finds the order; an ARN takes the carrier from the shipping label report.
+  { key: 'dn', header: 'DN #', type: 'text', max: 20000 },
+  { key: 'arn', header: 'ARN', type: 'text', max: 20000 },
+  // 'Regular' (LTL, truckload…) or 'Small parcel', from the WMS. SPK… orders without it count as small parcel
+  { key: 'shipKind', header: 'Ship Kind', type: 'text' }
 ];
 /** Fields a person or the WMS may set (the rest are kept by the server). */
 const ORDER_INPUT_KEYS_ = ['customer', 'releasedAt', 'cartons', 'pallets', 'refType', 'reference', 'orderType',
-  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate', 'carrierSplit'];
+  'carrier', 'scac', 'proBol', 'shipDate', 'destination', 'notes', 'enteredBy', 'picker', 'vrid', 'readyDate', 'releaseWindow', 'shippedDate', 'carrierSplit', 'dn', 'arn', 'shipKind'];
 const ORDER_STATUSES_ = ['Released', 'Cancelled'];
 const ORDERS_MAX_BATCH_ = 2000;
 
@@ -872,7 +882,7 @@ function withOrdersLocked_(fn) {
  */
 function combineParcel_(input) {
   const inp = input || {};
-  const ord = normalizeOrderNumber_(inp.orderNumber);
+  const ord = currentOrderNumber_(inp.orderNumber);
   const carrier = String(inp.carrier || '').trim().slice(0, 60);
   const by = String(inp.by || '').trim().slice(0, 80);
   const cartons = Math.max(0, Math.floor(Number(inp.cartons) || 0));
@@ -1167,7 +1177,7 @@ function cleanOrderValue_(field, value) {
     if (isNaN(d.getTime())) throw new Error(field.header + ' is not a date/time');
     return d;
   }
-  return String(value).trim().slice(0, 500);
+  return String(value).trim().slice(0, field.max || 500);
 }
 
 /**
@@ -1246,9 +1256,10 @@ const SUB_SHIP_AFTER_MS_ = 72 * 3600000;
 /** Small parcel orders without a schedule pickup date get one this long after their release date. */
 const PARCEL_SHIP_AFTER_MS_ = 36 * 3600000;
 
-/** Small parcel order row: pick list Order # (SPK… / P + digits), drop ship, or a UPS / FedEx / USPS / DHL carrier or SCAC. */
+/** Small parcel order row: P + digits, SPK… not marked Regular, drop ship, or a UPS / FedEx / USPS / DHL carrier or SCAC. */
 function orderRowIsSmallParcel_(row, col) {
-  if (/^SPK|^P\d/i.test(normalizeOrderNumber_(row[col.orderNumber]))) return true;
+  const ord = normalizeOrderNumber_(row[col.orderNumber]);
+  if (/^P\d/.test(ord) || (/^SPK/.test(ord) && row[col.shipKind] !== 'Regular')) return true;
   return wmsIsSmallParcel_({ outbound_type: row[col.orderType], carrier_name: row[col.carrier], scac: row[col.scac] });
 }
 
@@ -1331,6 +1342,7 @@ function upsertOrders_(orders, options, role) {
     rows.forEach((r, i) => { const k = normalizeOrderNumber_(r[0]); if (k) index[k] = i; });
     const col = {};
     ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+    const byDn = dnToOrder_(rows);
 
     const now = new Date();
     const added = [];
@@ -1341,9 +1353,16 @@ function upsertOrders_(orders, options, role) {
 
     list.forEach((input, n) => {
       const o = input || {};
-      const orderNumber = normalizeOrderNumber_(o.orderNumber);
+      let orderNumber = normalizeOrderNumber_(o.orderNumber);
       try {
         if (!orderNumber) throw new Error('Order # is missing');
+        // A DN of an order that is here under its SPK: the same order, never a second one
+        const spk = index[orderNumber] == null ? byDn[orderNumber] : '';
+        if (spk) {
+          const dns = listField_(rows[index[spk]][col.dn]);
+          if (dns.length > 1) throw new Error('This DN is on ' + spk + ' with ' + (dns.length - 1) + ' other DN(s). Use ' + spk + ' as the Order #');
+          orderNumber = spk;
+        }
         if (seenInBatch[orderNumber] != null) throw new Error('Order # appears twice in this batch (first at #' + (seenInBatch[orderNumber] + 1) + ')');
         seenInBatch[orderNumber] = n;
 
@@ -1353,6 +1372,8 @@ function upsertOrders_(orders, options, role) {
           values[key] = cleanOrderValue_(ORDER_FIELDS_[col[key]], o[key]);
         });
         if (!values.enteredBy && batchUser) values.enteredBy = batchUser;
+        ['dn', 'arn'].forEach(k => { if (values[k]) values[k] = joinNumbers_([values[k]]); });
+        if (values.dn === orderNumber) values.dn = '';   // the Order # is the DN itself
         if (values.picker) values.picker = canonPickerName_(pickerDisplayName_(values.picker, pickerNames), pickerCanon);   // PDA account → the person's name, spelled as in the planner
         if (o.status !== undefined && o.status !== '') {
           const st = ORDER_STATUSES_.find(x => x.toLowerCase() === String(o.status).trim().toLowerCase());
@@ -1378,10 +1399,14 @@ function upsertOrders_(orders, options, role) {
           Object.keys(values).forEach(key => { row[col[key]] = values[key]; });
           row[col.orderNumber] = orderNumber;
           // LTL orders numbered SUB…: no ship date given → 72 hours after the import (warehouse date)
-          if (!String(row[col.shipDate] || '').trim() && /^SUB/i.test(orderNumber)) {
+          if (!String(row[col.shipDate] || '').trim() && (/^SUB/i.test(orderNumber) || /^SUB/i.test(String(values.dn || '')))) {
             row[col.shipDate] = Utilities.formatDate(new Date(now.getTime() + SUB_SHIP_AFTER_MS_), Session.getScriptTimeZone(), 'yyyy-MM-dd');
           }
           if (!row[col.releasedAt]) row[col.releasedAt] = now;
+          // An SPK typed or imported with a freight carrier is not small parcel
+          if (!row[col.shipKind] && /^SPK/.test(orderNumber) && String(row[col.carrier] || row[col.scac] || '').trim()) {
+            row[col.shipKind] = wmsIsSmallParcel_({ outbound_type: row[col.orderType], carrier_name: row[col.carrier], scac: row[col.scac] }) ? 'Small parcel' : 'Regular';
+          }
           // Small parcel without a schedule pickup date: 36 hours after the release date
           fillParcelPickupDate_(row, col);
           if (!row[col.status]) row[col.status] = 'Released';
@@ -1454,7 +1479,7 @@ function listOrders_(options) {
 
 /** Cancel or re-release an order. Rows are never deleted, so the history stays. */
 function setOrderStatus_(orderNumber, status, enteredBy) {
-  const ord = normalizeOrderNumber_(orderNumber);
+  const ord = currentOrderNumber_(orderNumber);
   const st = ORDER_STATUSES_.find(x => x.toLowerCase() === String(status || '').toLowerCase());
   if (!ord) return { ok: false, error: 'Order # is missing' };
   if (!st) return { ok: false, error: 'Status must be Released or Cancelled' };
@@ -1631,7 +1656,7 @@ function syncFloorToOrders_(progress) {
 
 /** Staging page, "That's all": the order has this many pallets in all, whatever CS or packing entered. */
 function setFinalPallets_(orderNumber, count) {
-  const ord = normalizeOrderNumber_(orderNumber), n = Number(count);
+  const ord = currentOrderNumber_(orderNumber), n = Number(count);
   if (!ord) return { ok: false, error: 'Order # is missing' };
   if (!(Math.floor(n) === n && n >= 1 && n <= 999)) return { ok: false, error: 'Pallets: 1 to 999' };
   if (isParcelPalletNumber_(ord)) return { ok: false, error: 'Change the pallets of a PCL in the Pick Planner' };
@@ -1819,6 +1844,7 @@ function reportData_(options) {
     });
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const logSheet = ss.getSheetByName(ACTIVE_WH_.scanLogSheet);
+    const byDn = ss.getSheetByName(ACTIVE_WH_.ordersSheet) ? dnToOrder_() : {};   // logged under the DN before the order went by its SPK
     if (logSheet && logSheet.getLastRow() > 1) {
       const last = logSheet.getLastRow();
       const start = Math.max(2, last - REPORT_MAX_LOG_ROWS_ + 1);
@@ -1827,7 +1853,7 @@ function reportData_(options) {
         const t = r[0] instanceof Date ? r[0].getTime() : Date.parse(String(r[0] || ''));
         const action = String(r[1] || '').toUpperCase();
         const slp = String(r[2] || '');
-        const ord = normalizeOrderNumber_(r[3]);
+        const logged = normalizeOrderNumber_(r[3]), ord = byDn[logged] || logged;
         if (!t || !ord) return;
         const e = get(ord);
         const inRange = t >= fromMs && t < toMs;
@@ -2290,12 +2316,10 @@ function wmsExplain_(query) {
     if (want && 'wh_no' in r && str(r.wh_no).toUpperCase() !== want) reasons.push('Its warehouse is ' + (str(r.wh_no) || 'blank') + ', not the chosen ' + cfg.whNo + '.');
     if (!pl) reasons.push('It has no pick list yet (' + plField + ' is ' + (str(r[plField]) || 'blank') + ') — not committed in the WMS, so not released yet.');
     // (No picking task / no picker yet is fine: it comes in without a picker — see "task" below)
-    const orderNumber = parcel && pl ? pl : dn;
-    const dnsOnList = parcel && pl ? (pickLists[pl] || []).filter(x => wmsIsSmallParcel_(x)).map(x => str(x[dnField])) : [];
-    if (parcel && pl) {
-      const already = dnsOnList.filter(d => existing[normalizeOrderNumber_(d)]);
-      if (already.length) reasons.push('DN ' + already.join(', ') + ' on this pick list is already in Order Intake, so the pick list is left out (it would be entered twice). Delete that DN in Order Intake (Select → Delete) if the pick list should come in instead.');
-    }
+    const orderNumber = pl || dn;
+    const dnsOnList = pl ? (pickLists[pl] || []).map(x => str(x[dnField])) : [];
+    const already = dnsOnList.filter(d => existing[normalizeOrderNumber_(d)] && d !== pl);
+    if (already.length) reasons.push('DN ' + already.join(', ') + ' on this pick list is already in Order Intake under its DN, so the pick list is left out (it would be entered twice). Press Change DN to SPK… to put it under ' + pl + '.');
     if (existing[normalizeOrderNumber_(orderNumber)]) reasons.push(orderNumber + ' is already in Order Intake — a pull skips it and never changes it.');
     return {
       dn: dn, pickList: pl, orderNo: str(r.order_no), status: status, whNo: str(r.wh_no), carrier: str(r.carrier_name),
@@ -2314,8 +2338,8 @@ const WMS_SHIPPED_STATUSES_ = ['SHIPPED', 'DELIVERED'];
 /**
  * "Check WMS shipped": reads the outbound orders from the WMS (the same pages a pull reads, shipped ones
  * included) and writes each Order Intake order's WMS status. An order the WMS shows shipped gets "WMS Shipped"
- * (the first time) and leaves the open list. Matched by Order # = DN, or a pick list (SPK… / P…: shipped when
- * all its DNs are), or a DN in Reference. Nothing else in the order changes and no row is deleted; orders the
+ * (the first time) and leaves the open list. Matched by Order # = a pick list (SPK… / P…: shipped when
+ * all its DNs are), a DN, or a DN in Reference. Nothing else in the order changes and no row is deleted; orders the
  * WMS doesn't list (older than the pages read) are left as they are.
  */
 function wmsSyncShipped_() {
@@ -2382,8 +2406,370 @@ function wmsSyncShipped_() {
       sheet.getRange(2, col.wmsStatus + 1, rows.length, 1).setNumberFormat('@');
       sheet.getRange(2, col.wmsShippedAt + 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm');
     }
-    return { ok: true, read: wh.records.length, morePages: Boolean(got.morePages), checked: rows.length, found: found,
+    const numbersFilled = rows.length ? fillNumbers_(cfg, wh.records, sheet, rows) : 0;
+    return { ok: true, read: wh.records.length, morePages: Boolean(got.morePages), checked: rows.length, found: found, numbersFilled: numbersFilled, stillDn: dnOrdersLeft_(cfg, wh.records, rows),
       shipped: shipped, newlyShipped: newlyShipped, notFound: rows.filter(r => normalizeOrderNumber_(r[col.orderNumber]) && str(r[col.status]) !== 'Cancelled').length - found };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Order # = the WMS pick list (SPK…); the DNs and ARNs are kept on the order.
+// ---------------------------------------------------------------------------------------------
+/** ["A, B", "b", "C"] → "A, B, C": upper case, each number once. */
+function joinNumbers_(values) {
+  const out = [];
+  values.forEach(v => listField_(v).forEach(x => { const n = normalizeOrderNumber_(x); if (n && out.indexOf(n) === -1) out.push(n); }));
+  return out.join(', ');
+}
+
+/** { DN: Order # } for orders that go by another number than their DN. A DN on two orders, or that is an Order # itself, is left out. */
+function dnToOrder_(orderRows) {
+  const rows = orderRows || readOrderRows_(getOrdersSheet_());
+  const dnCol = ORDER_FIELDS_.findIndex(f => f.key === 'dn');
+  const own = {}, out = {}, twice = {};
+  rows.forEach(r => { own[normalizeOrderNumber_(r[0])] = true; });
+  rows.forEach(r => {
+    const ord = normalizeOrderNumber_(r[0]);
+    if (!ord || !r[dnCol]) return;
+    listField_(r[dnCol]).map(normalizeOrderNumber_).forEach(dn => {
+      if (own[dn]) return;
+      if (out[dn] && out[dn] !== ord) twice[dn] = true;
+      out[dn] = ord;
+    });
+  });
+  Object.keys(twice).forEach(dn => { delete out[dn]; });
+  return out;
+}
+
+/** The change was made in the last 7 days: pages that were open then may still send the old numbers. */
+const dnSwitchProp_ = () => 'DN_SWITCHED_AT_' + ACTIVE_WH_.ordersSheet;
+function dnSwitchedLately_() {
+  const at = Number(PropertiesService.getScriptProperties().getProperty(dnSwitchProp_())) || 0;
+  return at > 0 && Date.now() - at < 7 * 86400000;
+}
+function currentOrderNumber_(raw) {
+  const ord = normalizeOrderNumber_(raw);
+  return ord && dnSwitchedLately_() ? dnToOrder_()[ord] || ord : ord;
+}
+/** "DN123" → "SPK9", "DN123#2" → "SPK9#2". */
+const renameListId_ = (id, byDn) => {
+  const m = /^(.*?)(#\d+)?$/.exec(String(id));
+  const to = byDn[normalizeOrderNumber_(m[1])];
+  return to ? to + (m[2] || '') : String(id);
+};
+function currentListId_(id) { return id && dnSwitchedLately_() ? renameListId_(id, dnToOrder_()) : id; }
+
+/** Pallets on the board and shipped ones: old number → SPK. Pallet labels (SLP) stay: they are printed. Returns how many. */
+function renameBoardOrders_(state, byDn) {
+  let n = 0;
+  [state && state.pallets, state && state.shippedPallets].forEach(list => (Array.isArray(list) ? list : []).forEach(p => {
+    const to = p && byDn[normalizeOrderNumber_(p.orderNumber)];
+    if (to) { p.orderNumber = to; n++; }
+  }));
+  return n;
+}
+/** The saved pick plan: its lists, arranged orders and changes made by hand. */
+function renamePlanOrders_(plan, byDn) {
+  let n = 0;
+  (Array.isArray(plan.lists) ? plan.lists : []).forEach(l => {
+    const old = normalizeOrderNumber_(l.order), to = byDn[old];
+    if (!to) return;
+    l.id = renameListId_(l.id, byDn);
+    if (normalizeOrderNumber_(l.pl).indexOf(old) === 0) l.pl = to + String(l.pl).trim().slice(old.length);
+    l.order = to;
+    n++;
+  });
+  if (Array.isArray(plan.arranged)) plan.arranged = plan.arranged.map(x => byDn[normalizeOrderNumber_(x)] || x);
+  const adj = plan.adjust || {};
+  Object.keys(adj).forEach(k => { const to = byDn[normalizeOrderNumber_(k)]; if (to) { if (!adj[to]) adj[to] = adj[k]; delete adj[k]; n++; } });
+  return n;
+}
+/** Pick statuses (driver, picked, packed) by list. When both numbers have one, the later one is kept. */
+function renameStatusLists_(map, byDn) {
+  let n = 0;
+  Object.keys(map).forEach(id => {
+    const to = renameListId_(id, byDn);
+    if (to === id) return;
+    if (!map[to] || String(map[id] && map[id].at || '') > String(map[to].at || '')) map[to] = map[id];
+    delete map[id];
+    n++;
+  });
+  return n;
+}
+
+/** The WMS records by DN and by pick list, without cancelled and merged ones. */
+function wmsNumbers_(cfg, records) {
+  const dnField = cfg.orderKeyField || 'outbound_no', plField = cfg.groupField || 'pickinglist_no_byproduct';
+  const byDn = {}, byList = {};
+  records.forEach(r => {
+    if (/^(cancel|void|merged)/i.test(String(r.outbound_status || '').trim())) return;
+    const dn = normalizeOrderNumber_(r[dnField]), pl = normalizeOrderNumber_(wmsPickList_(r, plField));
+    if (!dn) return;
+    const x = { dn: dn, pl: pl === dn ? '' : pl, arn: joinNumbers_([r.reference_no2]), parcel: wmsIsSmallParcel_(r) };
+    byDn[dn] = x;
+    if (x.pl) (byList[pl] = byList[pl] || []).push(x);
+  });
+  return { byDn: byDn, byList: byList };
+}
+
+/**
+ * Adds the DNs and ARNs the WMS has to the orders already here. Only the DN # and ARN cells are written, and a number
+ * already there stays. Returns how many orders changed. The caller holds the lock.
+ */
+function fillNumbers_(cfg, records, sheet, rows) {
+  const w = wmsNumbers_(cfg, records);
+  const dnCol = ORDER_FIELDS_.findIndex(f => f.key === 'dn'), arnCol = ORDER_FIELDS_.findIndex(f => f.key === 'arn');
+  let n = 0;
+  const cells = rows.map(r => {
+    const ord = normalizeOrderNumber_(r[0]);
+    const list = w.byList[ord] || (w.byDn[ord] ? [w.byDn[ord]] : []);
+    if (!list.length) return [r[dnCol], r[arnCol]];
+    const next = [w.byList[ord] ? joinNumbers_([r[dnCol]].concat(list.map(x => x.dn))) : r[dnCol], joinNumbers_([r[arnCol]].concat(list.map(x => x.arn)))];
+    if (next[0] === String(r[dnCol] || '') && next[1] === String(r[arnCol] || '')) return [r[dnCol], r[arnCol]];
+    r[dnCol] = next[0]; r[arnCol] = next[1];
+    n++;
+    return next;
+  });
+  if (n) sheet.getRange(2, dnCol + 1, cells.length, 2).setNumberFormat('@').setValues(cells);
+  return n;
+}
+
+/** The same for a pull. Skipped when the sheet is busy. */
+function pullNumbers_(cfg, records) {
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ACTIVE_WH_.ordersSheet)) return 0;   // no orders yet
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return 0;
+  try {
+    const sheet = getOrdersSheet_();
+    return fillNumbers_(cfg, records, sheet, readOrderRows_(sheet));
+  } catch (e) {
+    console.log('DN / ARN not filled: ' + e);
+    return 0;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** How many orders are still here under their DN although the WMS has an SPK for them. */
+function dnOrdersLeft_(cfg, records, rows) {
+  const w = wmsNumbers_(cfg, records);
+  return rows.filter(r => { const x = w.byDn[normalizeOrderNumber_(r[0])]; return x && x.pl; }).length;
+}
+
+/**
+ * "Change DN to SPK…": orders entered under their DN get the WMS pick list (SPK…) as Order #, and the DN moves to DN #.
+ * options.apply false: only says what would change. Changed together: the Orders tab (also inside combined parcels), the
+ * pallets on the staging board, the pick plan and the pick statuses. The Scan Log keeps what was scanned; reports match it
+ * by DN #. Copies of the three tabs are made first; without them nothing changes. Nothing is written to the WMS.
+ * Left alone and listed in `check`: an SPK that is an order here already, or that also has other DNs.
+ */
+function wmsSwitchToSpk_(options) {
+  const opts = options || {};
+  const by = String(opts.by || '').trim().slice(0, 80);
+  if (opts.apply && !by) return { ok: false, needName: true, error: 'Name is required' };
+  const cfg = readWmsPullConfig_();
+  if (!cfg.url) return { ok: false, error: 'Enter and save the WMS API address first' };
+  const p = wmsPullProps_();
+  const secret = p.props.getProperty(p.secret) || '';
+  if (!['none', 'login'].includes(cfg.auth || 'none') && !secret) return { ok: false, error: 'Enter and save the API key / password first' };
+  let got, wh;
+  try {
+    got = wmsPullRecords_(cfg, secret, { noSkip: true });
+    wh = wmsByWarehouse_(cfg, got.records);
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+  if (wh.hasField && !cfg.whNo) return { ok: false, needWarehouse: true, warehouses: wh.warehouses, error: 'Choose the WMS warehouse (wh_no) first' };
+  const w = wmsNumbers_(cfg, wh.records);
+  const col = {};
+  ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+
+  const planFor = rows => {
+    const have = {}, want = {}, change = [], check = [];
+    let openNotFound = 0;
+    rows.forEach(r => { const k = normalizeOrderNumber_(r[0]); if (k) { have[k] = true; const x = w.byDn[k]; if (x && x.pl) want[x.pl] = (want[x.pl] || 0) + 1; } });
+    rows.forEach((r, i) => {
+      const dn = normalizeOrderNumber_(r[0]);
+      const x = w.byDn[dn];
+      if (!x || !x.pl) {
+        if (/^DN/.test(dn) && r[col.status] !== 'Cancelled' && !r[col.shippedDate] && !r[col.wmsShippedAt] && !(Number(r[col.palletsShipped]) > 0)) openNotFound++;
+        return;
+      }
+      const others = w.byList[x.pl].filter(y => y.dn !== dn).map(y => y.dn);
+      const why = have[x.pl] ? x.pl + ' is an order here already'
+        : want[x.pl] > 1 || others.length ? x.pl + ' also has ' + others.join(', ') : '';
+      if (why) check.push({ dn: dn, spk: x.pl, why: why });
+      else change.push({ row: i, dn: dn, spk: x.pl, arn: x.arn, customer: String(r[col.customer] || ''), kind: x.parcel ? 'Small parcel' : 'Regular' });
+    });
+    return { change: change, check: check, openNotFound: openNotFound };
+  };
+  const answer = (pl, extra) => Object.assign({ ok: true, applied: Boolean(opts.apply), read: wh.records.length, morePages: Boolean(got.morePages),
+    changes: pl.change.map(c => ({ dn: c.dn, spk: c.spk, customer: c.customer })), check: pl.check, openNotFound: pl.openNotFound }, extra || {});
+
+  if (!opts.apply) return answer(planFor(readOrderRows_(getOrdersSheet_())));
+
+  const first = planFor(readOrderRows_(getOrdersSheet_()));
+  const backups = [];
+  if (first.change.length) {
+    try {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+      [ACTIVE_WH_.ordersSheet, ACTIVE_WH_.stateSheet, ACTIVE_WH_.pickSheet].forEach(name => {
+        const sheet = ss.getSheetByName(name);
+        if (sheet) backups.push(sheet.copyTo(ss).setName(name + ' before SPK ' + stamp).getName());
+      });
+    } catch (e) {
+      return { ok: false, error: 'The copies could not be made, so nothing was changed: ' + (e && e.message || e) };
+    }
+  }
+
+  // 1) Orders, in one go
+  let done;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    done = planFor(rows);
+    if (done.change.length) {
+      const spkOf = {};
+      done.change.forEach(c => {
+        spkOf[c.dn] = c.spk;
+        const r = rows[c.row];
+        r[0] = c.spk;
+        r[col.dn] = joinNumbers_([r[col.dn], c.dn]);
+        r[col.arn] = joinNumbers_([r[col.arn], c.arn]);
+        r[col.shipKind] = c.kind;
+      });
+      rows.forEach(r => {
+        const list = parseCombined_(r[col.combinedOrders]);
+        if (!list.some(x => spkOf[normalizeOrderNumber_(x.orderNumber)])) return;
+        r[col.combinedOrders] = formatCombined_(list.map(x => ({ orderNumber: spkOf[normalizeOrderNumber_(x.orderNumber)] || x.orderNumber, cartons: x.cartons })));
+      });
+      // The switch is noted first: from here on every save with an old number is put right
+      PropertiesService.getScriptProperties().setProperty(dnSwitchProp_(), String(Date.now()));
+      const write = (k, wide) => sheet.getRange(2, col[k] + 1, rows.length, wide).setNumberFormat('@').setValues(rows.map(r => r.slice(col[k], col[k] + wide)));
+      // DN # first: if a write fails halfway, every order still has its number
+      write('dn', 3);
+      write('combinedOrders', 1);
+      write('orderNumber', 1);
+      SpreadsheetApp.flush();
+      console.log('wmsSwitchToSpk: ' + by + ' changed ' + done.change.length + ' order(s) in ' + ACTIVE_WH_.ordersSheet);
+    }
+  } catch (err) {
+    return { ok: false, error: 'Stopped: ' + err + '. Press Change DN to SPK… again; copies are in ' + backups.join(', ') };
+  } finally {
+    lock.releaseLock();
+  }
+
+  // 2) The staging board and 3) the pick plan. Also run when no order changed, so pressing it again finishes a run that stopped here.
+  const warn = [];
+  let pallets = 0, lists = 0;
+  const byDn = dnToOrder_();
+  let saved = false;
+  for (let attempt = 0; attempt < 3 && !saved; attempt++) {
+    const cur = loadBoardState_();
+    if (!cur.ok) break;
+    if (!cur.stateJson) { saved = true; break; }
+    const state = JSON.parse(cur.stateJson);
+    pallets = renameBoardOrders_(state, byDn);
+    if (!pallets) { saved = true; break; }
+    saved = Boolean(saveBoardState_(JSON.stringify(state), cur.updatedAt || '').ok);
+  }
+  if (!saved) warn.push('the staging board was busy');
+  if (!lock.tryLock(20000)) warn.push('the pick plan was busy');
+  else {
+    try {
+      const sheet = getPickSheet_();
+      let rows = readPickRows_(sheet);
+      const st = readPickDoc_(rows, 'status');
+      if (st && st.value && typeof st.value === 'object') {
+        lists = renameStatusLists_(st.value, byDn);
+        if (lists) { writePickDoc_(sheet, rows, 'status', st.value); rows = readPickRows_(sheet); }
+      }
+      const pl = readPickDoc_(rows, 'plan');
+      if (pl && pl.value && renamePlanOrders_(pl.value, byDn)) writePickDoc_(sheet, rows, 'plan', pl.value);
+      SpreadsheetApp.flush();
+    } catch (err) {
+      warn.push('the pick plan: ' + err);
+    } finally {
+      lock.releaseLock();
+    }
+  }
+  return answer(done, { pallets: saved ? pallets : 0, lists: lists, backups: backups, warning: warn.length ? 'Not finished: ' + warn.join('; ') + '. Press it again.' : '' });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Carriers from the shipping label report: ARN + carrier.
+// ---------------------------------------------------------------------------------------------
+/** Same form on both sides: no spaces, upper case, no leading zeros (Excel drops them). */
+const arnKey_ = v => String(v == null ? '' : v).toUpperCase().replace(/[\s#]+/g, '').replace(/^0+(?=.)/, '');
+
+/**
+ * items: [{ arn, carrier }]. Fills Carrier on every order with that ARN (ARN column, or Reference when its type is ARN).
+ * options: { apply, replace, by }. Without replace only blank carriers are filled. Never filled: cancelled orders, orders
+ * whose ARNs have different carriers in the file, orders with a Carrier Split; a shipped order keeps the carrier it has.
+ */
+function fillCarriersByArn_(items, options) {
+  const opts = options || {};
+  const by = String(opts.by || '').trim().slice(0, 80);
+  if (opts.apply && !by) return { ok: false, needName: true, error: 'Name is required' };
+  if (!Array.isArray(items) || !items.length) return { ok: false, error: 'No ARN in the file' };
+  if (items.length > 20000) return { ok: false, error: 'At most 20,000 rows at a time' };
+  const byArn = {}, shown = {};
+  items.forEach(it => {
+    const k = arnKey_(it && it.arn), c = String((it && it.carrier) || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!k || !c) return;
+    shown[k] = shown[k] || String(it.arn).trim();
+    const list = byArn[k] = byArn[k] || [];
+    if (!list.some(x => x.toLowerCase() === c.toLowerCase())) list.push(c);
+  });
+  if (!Object.keys(byArn).length) return { ok: false, error: 'No row has both an ARN and a carrier' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
+  try {
+    const sheet = getOrdersSheet_();
+    const rows = readOrderRows_(sheet);
+    const col = {};
+    ORDER_FIELDS_.forEach((f, i) => { col[f.key] = i; });
+    const now = new Date();
+    const fills = [], replaces = [], check = [], used = {}, changed = [];
+    let same = 0, cancelled = 0;
+    rows.forEach((r, i) => {
+      const ord = normalizeOrderNumber_(r[0]);
+      if (!ord || isParcelPalletNumber_(ord)) return;
+      const arns = listField_(r[col.arn]).concat(/arn/i.test(String(r[col.refType] || '')) ? listField_(r[col.reference]) : []).map(arnKey_).filter((x, n, a) => byArn[x] && a.indexOf(x) === n);
+      if (!arns.length) return;
+      arns.forEach(a => { used[a] = true; });
+      if (r[col.status] === 'Cancelled') { cancelled++; return; }
+      const carriers = [];
+      arns.forEach(a => byArn[a].forEach(c => { if (!carriers.some(x => x.toLowerCase() === c.toLowerCase())) carriers.push(c); }));
+      const was = String(r[col.carrier] || '').trim();
+      const row = { orderNumber: ord, dn: String(r[col.dn] || ''), arn: arns.map(a => shown[a]).join(', '), carrier: carriers.join(' + '), was: was };
+      if (carriers.length > 1) { check.push(Object.assign(row, { why: 'More than one carrier in the file' })); return; }
+      if (was.toLowerCase() === carriers[0].toLowerCase()) { same++; return; }
+      if (String(r[col.carrierSplit] || '').trim()) { check.push(Object.assign(row, { why: 'This pick list has a Carrier Split' })); return; }
+      if (was && (r[col.shippedDate] || r[col.wmsShippedAt])) { check.push(Object.assign(row, { why: 'Shipped with ' + was })); return; }
+      (was ? replaces : fills).push(row);
+      if (was && !opts.replace) return;
+      r[col.carrier] = carriers[0];
+      if (was) r[col.scac] = '';   // it was the other carrier's
+      fillParcelPickupDate_(r, col);
+      r[col.updatedAt] = now;
+      changed.push(i);
+    });
+    if (opts.apply && changed.length) {
+      ['carrier', 'scac', 'shipDate'].forEach(k => sheet.getRange(2, col[k] + 1, rows.length, 1).setNumberFormat('@').setValues(rows.map(r => [r[col[k]]])));
+      sheet.getRange(2, col.updatedAt + 1, rows.length, 1).setValues(rows.map(r => [r[col.updatedAt]]));
+      SpreadsheetApp.flush();
+      console.log('fillCarriersByArn: ' + by + ' set ' + changed.length + ' carrier(s) in ' + ACTIVE_WH_.ordersSheet);
+    }
+    return { ok: true, applied: Boolean(opts.apply), updated: opts.apply ? changed.length : 0, fills: fills, replaces: replaces, check: check, same: same, cancelled: cancelled,
+      arns: Object.keys(byArn).length, notFound: Object.keys(byArn).filter(a => !used[a]).map(a => shown[a]) };
+  } catch (err) {
+    return { ok: false, error: String(err) };
   } finally {
     lock.releaseLock();
   }
@@ -2408,6 +2794,7 @@ function wmsPullFetch_(options) {
     }
     got.records = wh.records;
     got.otherWarehouse = wh.otherWarehouse;
+    if (!opts.test) got.numbersFilled = pullNumbers_(cfg, got.records);
     // Created date range (e.g. yesterday → today). A pick list stays whole: if any DN on it is in range, all come in.
     if (opts.createdFrom || opts.createdTo) {
       const cr = wmsByCreated_(cfg, got.records, opts.createdFrom, opts.createdTo);
@@ -2525,25 +2912,30 @@ function wmsExistingOrderNumbers_() {
 }
 
 /**
- * Adds order_number to each record — what Order Intake uses as the Order #:
- *  - regular orders: the DN number (outbound_no)
- *  - small parcel (UPS / FedEx / USPS / DHL): the pick list number (SPK…, pickinglist_no_byproduct), so CS can follow
- *    the picking. DNs on the same pick list become ONE order: cartons + pallets added up, the DNs listed in parcel_dns.
- * Small parcel orders without a pick list yet (not committed in the WMS) are left for a later pull, and a pick list
- * whose DN is already in Order Intake is left out, so the same shipment is never entered twice.
+ * Adds order_number to each record — what Order Intake uses as the Order #: the pick list number on the printed list
+ * (SPK…, pickinglist_no_byproduct). DNs on the same pick list become ONE order: cartons + pallets added up. The DNs come
+ * along in dn_no, the ARNs (reference_no2) in arn_no, and ship_kind says Regular or Small parcel.
+ * Only a WMS that sends no pick list field keeps the DN as Order #. Small parcel without a pick list yet (not committed in
+ * the WMS) is left for a later pull, and a pick list whose DN is in Order Intake under that DN is left out, so the same
+ * shipment is never entered twice.
  */
 function wmsOrderNumbers_(cfg, records, existing) {
   const dnField = cfg.orderKeyField || 'outbound_no';
   const plField = cfg.groupField || 'pickinglist_no_byproduct';
-  const stats = { parcelOrders: 0, parcelDns: 0, waitingForPickList: 0, alreadyAsDn: 0 };
+  const stats = { pickLists: 0, dns: 0, parcelOrders: 0, waitingForPickList: 0, alreadyAsDn: 0, regularSeveralDns: [] };
   const has = existing || {};
   const out = [];
   const groups = {};
+  const kind = r => (wmsIsSmallParcel_(r) ? 'Small parcel' : 'Regular');
   records.forEach(r => {
-    const dn = String(r[dnField] == null ? '' : r[dnField]).trim();
-    if (!(plField in r) || !wmsIsSmallParcel_(r)) { r.order_number = dn; out.push(r); return; }
     const pl = wmsPickList_(r, plField);
-    if (!pl) { stats.waitingForPickList++; return; }
+    if (!pl) {
+      if (plField in r && wmsIsSmallParcel_(r)) { stats.waitingForPickList++; return; }
+      r.order_number = String(r[dnField] == null ? '' : r[dnField]).trim();
+      r.dn_no = ''; r.arn_no = joinNumbers_([r.reference_no2]); r.ship_kind = kind(r);
+      out.push(r);
+      return;
+    }
     if (!groups[pl]) { groups[pl] = []; out.push({ __group: pl }); }
     groups[pl].push(r);
   });
@@ -2554,17 +2946,23 @@ function wmsOrderNumbers_(cfg, records, existing) {
     if (!r.__group) { result.push(r); return; }
     const list = groups[r.__group];
     const dns = uniq(list, dnField);
-    if (dns.some(d => has[normalizeOrderNumber_(d)])) { stats.alreadyAsDn++; return; }
+    if (dns.some(d => has[normalizeOrderNumber_(d)] && d !== r.__group)) { stats.alreadyAsDn++; return; }
     const m = Object.assign({}, list[0]);
     m.order_number = r.__group;
-    m.parcel_dns = list.length > 1 || dns.length ? 'DNs: ' + dns.join(', ') : '';
-    m.ttl_box = list.reduce((t, x) => t + num(x.ttl_box), 0);
-    m.ttl_pallet = list.reduce((t, x) => t + num(x.ttl_pallet), 0);
-    ['po_no', 'outbound_note', 'bol_no'].forEach(k => { if (k in m) m[k] = uniq(list, k).join(', '); });
-    const dates = uniq(list, 'ship_no_later').sort();
-    if (dates.length) m.ship_no_later = dates[0];   // the earliest ship-by date
-    stats.parcelOrders++;
-    stats.parcelDns += list.length;
+    m.dn_no = joinNumbers_(dns.filter(d => d !== r.__group));
+    m.arn_no = joinNumbers_(uniq(list, 'reference_no2'));
+    m.ship_kind = list.some(wmsIsSmallParcel_) ? 'Small parcel' : 'Regular';
+    if (list.length > 1) {
+      m.ttl_box = list.reduce((t, x) => t + num(x.ttl_box), 0);
+      m.ttl_pallet = list.reduce((t, x) => t + num(x.ttl_pallet), 0);
+      ['po_no', 'outbound_note', 'bol_no'].forEach(k => { if (k in m) m[k] = uniq(list, k).join(', '); });
+      const dates = uniq(list, 'ship_no_later').sort();
+      if (dates.length) m.ship_no_later = dates[0];   // the earliest ship-by date
+      if (m.ship_kind === 'Regular') stats.regularSeveralDns.push(r.__group);
+    }
+    stats.pickLists++;
+    stats.dns += list.length;
+    if (m.ship_kind === 'Small parcel') stats.parcelOrders++;
     result.push(m);
   });
   return { records: result, stats: stats };
@@ -2720,14 +3118,15 @@ function wmsFillPickers_(options) {
     if (wh.hasField && !cfg.whNo) return { ok: false, needWarehouse: true, warehouses: wh.warehouses, error: 'Choose the WMS warehouse (wh_no) first' };
     got.records = wh.records;
     stats = wmsAddPickers_(cfg, secret, got.records, got.extraAnswers[0]);
-    got.records = wmsOrderNumbers_(cfg, got.records, {}).records;   // SPK… for small parcel, DN otherwise
+    got.records = wmsOrderNumbers_(cfg, got.records, {}).records;
   } catch (e) {
     return { ok: false, error: String(e && e.message || e) };
   }
   const pickerByOrder = {};
   got.records.forEach(r => {
     const k = normalizeOrderNumber_(r.order_number);
-    if (k && r.picker_name) pickerByOrder[k] = String(r.picker_name).slice(0, 80);
+    if (!k || !r.picker_name) return;
+    [k].concat(listField_(r.dn_no).map(normalizeOrderNumber_)).forEach(n => { pickerByOrder[n] = String(r.picker_name).slice(0, 80); });   // also orders still under their DN
   });
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
@@ -2780,7 +3179,8 @@ function setOrderPicker_(orderNumbers, picker, by) {
   const value = cleanOrderValue_(ORDER_FIELDS_[col.picker], picker == null ? '' : picker);
   if (!value) return { ok: false, error: 'No picker name' };
   const want = {};
-  orderNumbers.forEach(n => { const k = normalizeOrderNumber_(n); if (k) want[k] = true; });
+  const lately = dnSwitchedLately_() ? dnToOrder_() : {};
+  orderNumbers.forEach(n => { const k = normalizeOrderNumber_(n); if (k) want[lately[k] || k] = true; });
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: 'Busy — try again' };
   try {
@@ -3227,6 +3627,7 @@ function savePickPlan_(plan, by) {
     runs: (Array.isArray(p.runs) ? p.runs : []).slice(-50),
     adjust: cleanPickAdjust_(p.adjust)
   };
+  if (dnSwitchedLately_()) renamePlanOrders_(clean, dnToOrder_());
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) return { ok: false, error: 'Busy — try again' };
   try {
@@ -3279,7 +3680,7 @@ function savePickSettings_(settings, by) {
  * (assignedAt/By, pickedAt/By, packedAt/By), so earlier steps are not lost when the next one is scanned.
  */
 function setPickStatus_(listId, status, by, pallets, driver) {
-  const id = pickText_(listId).trim();
+  const id = currentListId_(pickText_(listId).trim());
   const st = String(status || '').toLowerCase();
   if (!id) return { ok: false, error: 'Pick list is missing' };
   if (PICK_STATUSES_.indexOf(st) === -1) return { ok: false, error: 'Status must be ' + PICK_STATUSES_.join(', ') };
@@ -3385,7 +3786,7 @@ function syncReadyToOrders_(map, lists, listId) {
  * (assignedAt); this stamps paperBackAt / paperBackBy on the same status entry. undo: true takes the stamp off.
  */
 function setPicklistBack_(listId, by, undo) {
-  const want = pickText_(listId).trim().toUpperCase().replace(/\s+/g, '');
+  let want = pickText_(listId).trim().toUpperCase().replace(/\s+/g, '');
   const who = pickText_(by).trim();
   if (!want) return { ok: false, error: 'Scan or type a picklist number' };
   if (!who && !undo) return { ok: false, error: 'Enter your name first' };
@@ -3396,7 +3797,11 @@ function setPicklistBack_(listId, by, undo) {
     const rows = readPickRows_(sheet);
     const doc = readPickDoc_(rows, 'status');
     const map = doc && doc.value && typeof doc.value === 'object' ? doc.value : {};
-    const id = Object.keys(map).find(k => k.toUpperCase() === want);
+    let id = Object.keys(map).find(k => k.toUpperCase() === want);
+    if (!id) {   // a DN scanned or typed: the list goes by its SPK
+      const spk = dnToOrder_()[want];
+      if (spk) { want = spk; id = Object.keys(map).find(k => k.toUpperCase() === spk); }
+    }
     if (!id) {
       const parts = Object.keys(map).filter(k => k.toUpperCase().replace(/-\d{1,2}$/, '') === want);
       if (parts.length) return { ok: false, error: 'Order ' + want + ' has ' + parts.length + ' picklists (' + parts.join(', ') + '). Scan the picklist number.', parts: parts };

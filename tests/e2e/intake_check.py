@@ -39,7 +39,7 @@ ONUS_ROWS = [  # shaped like the ONUS WMS Outbound Query answer (plain array)
     {'outbound_id': 434123, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201694', 'order_no': 'OB20261120241164', 'po_no': 'SF-RO-20261120-27140', 'outbound_status': 'ALLOCATED',
      'pickinglist_no_byproduct': 'SPK202611200082', 'owner_name': 'Etekcity Corp', 'ttl_box': 2, 'ttl_pallet': 1, 'carrier_name': 'UPS Ground', 'consignee_city': 'Reno', 'consignee_state': 'NV'},
     {'outbound_id': 434130, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201700', 'order_no': 'OB5', 'po_no': 'PO-LTL', 'outbound_status': 'ALLOCATED', 'pickinglist_no_byproduct': 'SPK202611200090',
-     'owner_name': 'Etekcity Corp', 'ttl_box': 60, 'ttl_pallet': 6, 'carrier_name': 'Saia'},
+     'owner_name': 'Etekcity Corp', 'ttl_box': 60, 'ttl_pallet': 6, 'carrier_name': 'Saia', 'reference_no2': '900700'},
     {'outbound_id': 434127, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN2611201698', 'order_no': 'OB2', 'po_no': 'PO-2', 'outbound_status': 'SHIPPED', 'owner_name': 'Etekcity Corp', 'ttl_pallet': 1},
     {'outbound_id': 434128, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-E2E-1', 'order_no': 'OB3', 'po_no': 'PO-3', 'outbound_status': 'PICKING', 'pickinglist_no_byproduct': 'SPK-E2E-1', 'owner_name': 'NOT THIS', 'ttl_pallet': 50},
     {'outbound_id': 434129, 'created_at': TODAY_WMS, 'wh_no': 'ONUS-ONT', 'outbound_no': 'DN-OLD-7', 'order_no': 'OB4', 'outbound_status': 'SHIPPED', 'owner_name': 'NOT THIS EITHER', 'pickinglist_no_byproduct': 'SPK-OLD-7'},
@@ -629,7 +629,7 @@ async def main():
         async with pg.expect_download() as dl:
             await pg.click('#rep-csv')
         csv_text = open(await (await dl.value).path(), encoding='utf-8-sig').read()
-        record('Lifecycle CSV export', csv_text.startswith('Order #,Customer,Created by,Last edited by') and 'DN-OLD-7' in csv_text and 'Release to shipped (h)' in csv_text and 'Cartons shipped' in csv_text, csv_text[:120])
+        record('Lifecycle CSV export', csv_text.startswith('Order #,DN #,ARN,Customer,Created by,Last edited by') and 'DN-OLD-7' in csv_text and 'Release to shipped (h)' in csv_text and 'Cartons shipped' in csv_text, csv_text[:120])
 
         # --- Staging app and board untouched --------------------------------------------------
         st = req({'fn': 'loadBoardState', 'key': 'ont-e2e', 'warehouse': 'ONT'})
@@ -769,22 +769,22 @@ async def main():
                await pg.evaluate("[...document.querySelectorAll('#wms-created-range .chip-btn.on')].map(b => b.dataset.range).join()") == '2d'
                and 'DN-OLD-CREATED' not in json.dumps(await pg.evaluate("imp.sheets.WMS")) and 'created' in (await pg.text_content('#imp-file-name') or ''),
                await pg.text_content('#imp-file-name'))
-        record('ONUS pull: Order # = DN, or the SPK pick list for small parcel', mapped.get('orderNumber') == 'order_number' and mapped.get('customer') == 'owner_name'
-               and mapped.get('pallets') == 'ttl_pallet' and mapped.get('destination') == 'consignee_city + consignee_state' and 'status' not in mapped, mapped)
+        record('ONUS pull: Order # = the SPK, with its DN, ARN and kind', mapped.get('orderNumber') == 'order_number' and mapped.get('customer') == 'owner_name'
+               and mapped.get('pallets') == 'ttl_pallet' and mapped.get('destination') == 'consignee_city + consignee_state' and 'status' not in mapped and [mapped.get(k) for k in ('dn', 'arn', 'shipKind')] == ['dn_no', 'arn_no', 'ship_kind'], mapped)
         await pg.click('#imp-preview-btn'); await pg.wait_for_timeout(400)
         counts = await pg.get_attribute('#imp-counts', 'data-summary') or ''
-        record('ONUS pull: SHIPPED left out, existing DN-E2E-1 skipped, 2 new (1 SPK + 1 LTL DN)', counts.startswith('2 new') and '1 skip' in counts, counts)
+        record('ONUS pull: SHIPPED left out, SPK of DN-E2E-1 (here under its DN) left out, 2 new SPKs', counts.startswith('2 new') and '0 skip' in counts, counts)
         before2 = {r[0]: r for r in dump()['Orders'][1:]}
         await pg.click('#imp-go-btn'); await pg.wait_for_timeout(2000)
         rows2 = dump()['Orders']; after2 = {r[0]: r for r in rows2[1:]}
         o = dict(zip(rows2[0], after2.get('SPK202611200082', [])))
-        ltl = dict(zip(rows2[0], after2.get('DN2611201700', [])))
+        ltl = dict(zip(rows2[0], after2.get('SPK202611200090', [])))
         record('ONUS pull: UPS DNs saved as ONE order under the SPK pick list number, nothing else changed', all(after2.get(k) == v for k, v in before2.items()) and len(after2) == len(before2) + 2
                and 'DN2611201697' not in after2 and 'DN2611201694' not in after2
                and o.get('Customer') == 'Etekcity Corp' and o.get('Pallets') == 4 and o.get('Cartons') == 14 and o.get('Carrier') == 'UPS Ground'
-               and 'DNs: DN2611201697, DN2611201694' in str(o.get('Notes')) and o.get('Reference') == 'SF-RO-20261120-27139, SF-RO-20261120-27140' and o.get('Destination') == 'Reno, NV' and o.get('Source') == 'WMS pull'
+               and o.get('DN #') == 'DN2611201697, DN2611201694' and 'DNs:' not in str(o.get('Notes')) and o.get('Ship Kind') == 'Small parcel' and o.get('Reference') == 'SF-RO-20261120-27139, SF-RO-20261120-27140' and o.get('Destination') == 'Reno, NV' and o.get('Source') == 'WMS pull'
                and o.get('Picker') == 'Maria L', o)
-        record('ONUS pull: LTL order keeps its DN number', ltl.get('Pallets') == 6 and ltl.get('Carrier') == 'Saia', ltl)
+        record('ONUS pull: LTL goes by its SPK, with its DN and ARN kept, and is not small parcel', ltl.get('DN #') == 'DN2611201700' and ltl.get('ARN') == '900700' and ltl.get('Ship Kind') == 'Regular' and not ltl.get('Schedule Pickup Date') and ltl.get('Pallets') == 6 and ltl.get('Carrier') == 'Saia', ltl)
         record('ONUS pull: Released to Warehouse = committed date (pick task created), window from its time',
                str(o.get('Released to Warehouse', '')).startswith('2026-11-24') and o.get('Release Window') == '10:00am-12:00pm'
                and str(ltl.get('Released to Warehouse', '')).startswith('2026-11-24') and ltl.get('Release Window') == '12:30pm-14:00pm',

@@ -77,6 +77,11 @@ jobs:
         working-directory: tests/e2e
         run: python3 ready_date_check.py
 
+      - name: Scan an SPK, get its DN
+        if: success() || failure()
+        working-directory: tests/e2e
+        run: python3 spk_scan_check.py
+
       # 只截图、不判断对错，截图放进下面的 Artifacts 里人工查看
       - name: Dashboard screenshots
         if: success() || failure()
