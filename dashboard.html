@@ -814,7 +814,7 @@
 
     /** Same Apps Script web app the staging board uses. */
     /** Version of this page — raised with every change. */
-    const APP_VERSION = '1.76';
+    const APP_VERSION = '1.77';
     const CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbyoegTKM7CG9WgCv5tfF0LONRXQ-26Smp45Ct9j1iqOCr6qSTATPl87NxeCQPRcX_MUnw/exec';
     const REFRESH_MS = 10000;
     const STALE_AFTER_MS = 60000;
@@ -1685,6 +1685,6 @@
     setInterval(refresh, REFRESH_MS);
     setInterval(() => { renderChrome(); renderSync(); }, 1000);
 </script>
-<script src="help.js" data-page="dashboard" data-float data-after="#fx-btn" defer></script>
+<script src="help.js" data-page="dashboard" data-after="#fx-btn" defer></script>
 </body>
 </html>
